@@ -34,6 +34,7 @@ import {
   graphPullSource,
   type Mapping,
   type PushDoor,
+  type ReconcileOutcome,
   reconcileListing,
 } from "../../src/source/index.ts";
 import { type PackDeps, registerGraphTools, TOOL_NAMES } from "../../src/tools/index.ts";
@@ -209,6 +210,7 @@ const noteRecord = (n: Note) => {
     title: n.title,
     body: n.body,
     url: null,
+    updatedAt: "2026-03-01T00:00:00.000Z",
     meta: { people: n.people, project: n.project },
   };
   return { ...fields, nativeId: n.id, contentHash: contentHashOf(fields) };
@@ -230,7 +232,7 @@ export function notesConnector(store: () => readonly Note[] = () => NOTES): Conn
     async fetch(ref) {
       const n = store().find((x) => x.id === ref.externalId);
       if (!n) throw new Error(`gone: ${ref.externalId}`);
-      return { ...noteRecord(n), updatedAt: "2026-03-01T00:00:00.000Z" };
+      return noteRecord(n);
     },
   };
 }
@@ -243,7 +245,7 @@ export async function syncNotes(
   c: AppConfig,
   openLock: () => LockSession,
   store: () => readonly Note[] = () => NOTES,
-): Promise<{ report: PullReport; reconcile: unknown }> {
+): Promise<{ report: PullReport; reconcile: ReconcileOutcome | null }> {
   const deps = { now: () => Date.now(), randomUUID: () => crypto.randomUUID() };
   const lock = await acquireRunLock(openLock, c.lock, "notes-sync", {
     ...deps,
@@ -251,9 +253,9 @@ export async function syncNotes(
     clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
     sleep: (ms) => Bun.sleep(ms),
   });
-  lock.startKeepalive();
-  let reconcile: unknown = null;
+  let reconcile: ReconcileOutcome | null = null;
   try {
+    lock.startKeepalive();
     const w = unit(c);
     const source = graphPullSource({
       spec: c.spec,
@@ -290,6 +292,12 @@ export async function syncNotes(
             });
             await ctx.ensureExclusive();
           });
+          // On the run row, so a refused pass is visible and alertable.
+          const r = reconcile;
+          if (r && "refused" in r) ctx.count(`archive_refused_${r.refused}`);
+          else if (r) {
+            for (const [k, n] of Object.entries(r)) if (n > 0) ctx.count(k, n);
+          }
         },
       },
       { runs: deps },

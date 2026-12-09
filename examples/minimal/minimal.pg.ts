@@ -200,8 +200,17 @@ describe("day one", () => {
     expect(await count("entities", "slug = 'notes-inventory-md' AND archived_at IS NOT NULL")).toBe(
       1,
     );
+    const lastCounts = async () =>
+      (
+        await tx.sql.unsafe<{ counts: string }>(
+          `SELECT counts::text AS counts FROM ${T("runs")} WHERE job = 'notes-sync' ORDER BY started_at DESC LIMIT 1`,
+        )
+      )[0]?.counts;
+    expect(JSON.parse((await lastCounts()) ?? "{}")).toMatchObject({ archived: 1 });
     const { reconcile: empty } = await syncNotes(tx, c, openLock, () => []);
     expect(empty).toMatchObject({ refused: "empty" });
+    // A refused pass is on the run row, not only in a return value.
+    expect(JSON.parse((await lastCounts()) ?? "{}")).toMatchObject({ archive_refused_empty: 1 });
   });
 
   test("7. a holder pushes through the push door: verdicts, then a manifest with stale ids", async () => {
@@ -217,13 +226,19 @@ describe("day one", () => {
     // One bad record is that record's error, never the batch's: a malformed
     // one is refused before any write, and a mapping that throws mid-write
     // rolls back only its own savepoint.
-    const noSpeakers = { id: "chat/x-throws", body: "x", title: "x", meta: {} };
-    const good = { id: "chat/x-good", body: "y", title: "y", meta: { speakers: ["Ines Okafor"] } };
-    const at = "2026-03-05T00:00:00.000Z";
+    const updatedAt = "2026-03-05T00:00:00.000Z";
+    const noSpeakers = { id: "chat/x-throws", body: "x", title: "x", updatedAt, meta: {} };
+    const good = {
+      id: "chat/x-good",
+      body: "y",
+      title: "y",
+      updatedAt,
+      meta: { speakers: ["Ines Okafor"] },
+    };
     const mixed = await receivePush(begin, door, [
-      { ...noSpeakers, contentHash: contentHashOf(noSpeakers), updatedAt: at },
-      { ...good, body: 5 as unknown as string, contentHash: "0", updatedAt: at },
-      { ...good, contentHash: contentHashOf(good), updatedAt: at },
+      { ...noSpeakers, contentHash: contentHashOf(noSpeakers) },
+      { ...good, body: 5 as unknown as string, contentHash: "0" },
+      { ...good, contentHash: contentHashOf(good) },
     ]);
     expect(mixed.results.map((r) => r.status)).toEqual(["error", "error", "indexed"]);
     expect(await count("entities", "slug = 'chat-x-throws'")).toBe(0);

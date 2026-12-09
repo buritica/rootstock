@@ -44,11 +44,20 @@ describe("paragraphChunker", () => {
     }
   });
 
-  test("packs paragraphs up to maxChars; an oversized one stands alone; blank cuts to nothing", () => {
+  test("packs paragraphs up to maxChars; splits an oversized one at whitespace; blank cuts to nothing", () => {
     const c = paragraphChunker(12);
     expect(c.cut("aaaa\n\nbbbb").map((p) => p.text)).toEqual(["aaaa\n\nbbbb"]);
-    expect(c.cut("aaaaaaaaaaaaaaaa\n\nbb").map((p) => p.text)).toEqual(["aaaaaaaaaaaaaaaa", "bb"]);
+    expect(c.cut("aaaaaaaaaaaaaaaa\n\nbb").map((p) => p.text)).toEqual([
+      "aaaaaaaaaaaa",
+      "aaaa\n\nbb",
+    ]);
+    expect(c.cut("one two three four five").map((p) => p.text)).toEqual([
+      "one two",
+      "three four",
+      "five",
+    ]);
     expect(c.cut("  \n\n \n")).toEqual([]);
+    for (const p of c.cut("x".repeat(50))) expect(p.text.length).toBeLessThanOrEqual(12);
   });
 });
 

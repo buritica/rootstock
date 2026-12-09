@@ -133,9 +133,12 @@ write the record's own ref (`addRef` on the source's surface with the
 record's id and content hash): both doors refuse a record whose mapping does
 not, because the ref is what the skip and the listing rules read.
 
-`contentHashOf({ title, body, url, meta })` is the content hash: sha256 of
-the key-sorted JSON of exactly the fields a mapping may read. A change to any
-of them is a change; nothing a mapping reads can change behind a skip.
+`contentHashOf({ title, body, url, updatedAt, meta })` is the content hash:
+sha256, lowercase hex, of the UTF-8 bytes of `JSON.stringify` over exactly
+the fields a mapping may read, every object's keys sorted by code unit, a
+missing title, url or updatedAt as null and a missing meta as `{}`. A change
+to any of them is a change; nothing a mapping reads can change behind a
+skip. A holder in another language must produce the same bytes.
 
 - **Pull door.** `graphPullSource({ connector, mapping, ... })` is a
   `runPull` source: the stored `content_hash` skips an unchanged record
@@ -152,15 +155,19 @@ of them is a change; nothing a mapping reads can change behind a skip.
   `receivePush` takes records (`id`, `contentHash` from `contentHashOf` over
   the fields as sent, `updatedAt`, `body`, optional title, url and meta),
   checks each record's shape, size and hash before any write, and answers a
-  verdict per record in the push's order: `indexed`, `unchanged`, `retry` (it
-  lost a lock race; push it again) or `error` (the record is bad). One bad
-  record never fails the batch; each writes in its own savepoint.
+  verdict per record in the push's order: `indexed`, `unchanged`, `retry`
+  (lock contention or a database failure; push it again) or `error` (the
+  record is bad: malformed, refused, or its mapping threw). One bad record
+  never fails the batch; each writes in its own savepoint. A verdict's reason
+  is short and never carries database text; `onRecordError` hands the app
+  the cause to log.
   `receiveManifest` takes the holder's complete
   listing (with `emptied` for a legitimately empty one), reconciles the
   surface by it, and answers `stale`: the ids whose content the app does not
   hold at that hash, so a holder with no state pushes only those. A manifest
   is the whole surface, never a page: one larger than the app's
-  `maxEntries` is refused.
+  `maxEntries`, or with any malformed entry, is refused whole, since it is
+  the one input that archives.
 - **Pull feeds** (a holder serves an append-only, cursor-paged feed that the
   app pulls: opaque cursor, a lookahead `hasMore`, edits and deletes as their
   own event stream, a bearer token or no endpoint) are a documented pattern
@@ -182,12 +189,18 @@ of them is a change; nothing a mapping reads can change behind a skip.
   when the body's hash or the chunker version changed, and then upserts by
   position and drops the tail, so a chunk whose text did not move keeps its
   vectors. The default is `paragraphChunker(maxChars)`; rootstock's older
-  splitters need an adapter to the `Chunker` shape (not in v0).
+  splitters need an adapter to the `Chunker` shape (not in v0). A block
+  longer than `maxChars` is split at whitespace, so no chunk is too long to
+  embed. In v0 a chunker or mapping change reaches a record only when its
+  content changes: both doors skip unchanged records. A re-cut pass is
+  wave 2.
 - `embedChunks` embeds chunks that have no vector for the model or whose
   vector was made from other text, for active entities only, calls the model
   outside any transaction, and writes each vector only if the chunk still
   hashes to what was embedded (a refused write, including a chunk deleted
-  meanwhile, is counted, and the chunk stays a candidate).
+  meanwhile, is counted, and the chunk stays a candidate). A vector of the
+  wrong width or with a non-finite value is skipped and counted
+  (`badVectors`); the rest of the pass goes on.
 - The embedder is injected (`model`, `dims`, `embed`). `hashEmbedder` is a
   deterministic stand-in for tests.
 - Embedding bookkeeping (ceilings, census, run records) is a separate
@@ -318,6 +331,16 @@ numbered by its line:
   keepalive and runs `reconcileListing` from `listingSeen` in `beforeSettle`
   would remove another 40 lines and the last place an app can get listing
   safety wrong.
+- The example records every reconcile outcome on its run row (`archived`,
+  `parked`, `archive_refused_<reason>`), so a refused pass is alertable; the
+  `source` helper above should do it for every app.
+- Open, beyond v0: search counts coverage with two `count(*)` per call (cache
+  it); the template ships no vector index (an app adds HNSW when its corpus
+  needs it); the push door writes no run row; an incremental connector never
+  retracts after its first run (a periodic full listing is the app's job);
+  one surface is one source, so two holders on one surface would archive each
+  other's records; the hash's byte form needs a published test vector for
+  holders in other languages.
 - Open with the write unit work (wave 2): the "only ref" check under the
   lock, `lock_timeout` scoped to the unit's own lock statement, several
   write-unit calls in one transaction (each door makes one per record) and
@@ -334,4 +357,4 @@ numbered by its line:
 | D154 | An edge's `role` is a column, checked by the vocabulary's role rule | Yes |
 | D155 | The pull runner hands `load`, `tryRepoint` and `planLoad` the savepoint's `Sql` handle (additive, next release) | Yes |
 | D156 | The new layers stay unexported until this document is signed off; they become subpaths in the first wave 2 release | Yes |
-| D158 | The content hash both doors skip on covers every field a mapping reads (`contentHashOf` over title, body, url and meta), not the body alone; holders compute the same function | Yes |
+| D158 | The content hash both doors skip on covers every field a mapping reads (`contentHashOf` over title, body, url, updatedAt and meta), not the body alone; holders compute the same bytes | Yes |

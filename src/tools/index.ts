@@ -75,6 +75,8 @@ export interface PackDeps {
   readonly sql: Sql;
   readonly spec: GraphSpec;
   readonly embedder: Embedder | null;
+  /** Hears a query the search could not embed (it answers lexically); log it. */
+  readonly onEmbedError?: (error: unknown) => void;
   readonly limits: {
     readonly searchMax: number;
     readonly bodyMaxChars: number;
@@ -137,6 +139,7 @@ export async function searchTool(
   const r = await search(d.sql, d.spec, query, {
     limit,
     embedder: d.embedder,
+    ...(d.onEmbedError ? { onEmbedError: d.onEmbedError } : {}),
     ...(input.kinds ? { kinds: input.kinds } : {}),
   });
   const extra = strategies.extraLegs ? await strategies.extraLegs(query, app) : {};
@@ -225,11 +228,14 @@ export async function contextPackTool(d: PackDeps, input: { kind: string; slug: 
   return {
     pack,
     ...env(citations, { body: p.bodyTruncated, nodes: p.neighborhood.truncated }, [
+      "pack.entity.slug",
       "pack.entity.name",
       "pack.entity.description",
       "pack.entity.body",
       "pack.entity.attrs",
+      "pack.neighborhood.nodes[].slug",
       "pack.neighborhood.nodes[].name",
+      "pack.neighborhood.edges[].role",
     ]),
   };
 }
@@ -239,7 +245,10 @@ export async function resolveTool(
   input: { kind: string; name: string; slug?: string },
 ) {
   const r = await resolve(d.sql, d.spec, input);
-  return { ...r, ...env([], {}, ["candidates[].name"]) };
+  return {
+    ...r,
+    ...env([], {}, ["match.slug", "candidates[].slug", "candidates[].name"]),
+  };
 }
 
 export async function historyTool(d: PackDeps, input: { kind: string; slug: string }) {
@@ -248,7 +257,7 @@ export async function historyTool(d: PackDeps, input: { kind: string; slug: stri
   const entries = await history(d.sql, d.spec, e.id, d.limits.historyMax + 1);
   return {
     entries: entries.slice(0, d.limits.historyMax),
-    ...env([], { entries: entries.length > d.limits.historyMax }, []),
+    ...env([], { entries: entries.length > d.limits.historyMax }, ["entries[].summary"]),
   };
 }
 

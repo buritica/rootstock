@@ -61,11 +61,11 @@ export const CHAT: readonly ChatDay[] = [
 ];
 
 export function pushRecordOf(day: ChatDay) {
-  const fields = { body: day.body, title: day.id, meta: { speakers: day.speakers } };
-  return {
-    id: day.id,
-    ...fields,
-    contentHash: contentHashOf(fields),
+  const fields = {
+    body: day.body,
+    title: day.id,
     updatedAt: "2026-03-04T00:00:00.000Z",
+    meta: { speakers: day.speakers },
   };
+  return { id: day.id, ...fields, contentHash: contentHashOf(fields) };
 }

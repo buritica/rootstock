@@ -12,7 +12,7 @@
  * that reads a source the app cannot reach (a person's machine) uses. Both
  * doors share one listing-safety rule, `decideArchival`.
  */
-import type { Sql, TxSql } from "../db/index.ts";
+import { pgCode, type Sql, type TxSql } from "../db/index.ts";
 import { type Chunker, writeChunks } from "../graph/chunks.ts";
 import { type GraphSpec, graphSpec, table } from "../graph/schema.ts";
 import { iso, stableJson } from "../graph/sql.ts";
@@ -20,6 +20,7 @@ import {
   type EntityKey,
   WriteContentionError,
   type WriteOp,
+  WriteRefusedError,
   type WriteUnit,
 } from "../graph/write.ts";
 import { sha256Hex } from "../hash/index.ts";
@@ -90,18 +91,27 @@ export interface HashedFields {
   readonly title?: string | null;
   readonly body: string;
   readonly url?: string | null;
+  readonly updatedAt?: string | null;
   readonly meta?: Readonly<Record<string, unknown>>;
 }
 
 /**
  * The hash a holder or connector computes over a record: sha256, lowercase
- * hex, of the key-sorted JSON of `{title, body, url, meta}` (a missing title
- * or url is null, a missing meta is `{}`). Both doors skip on it and refuse a
- * record whose hash does not match, so it must cover what the mapping reads.
+ * hex, of the UTF-8 bytes of `JSON.stringify` over
+ * `{body, meta, title, updatedAt, url}` with every object's keys sorted by
+ * code unit (a missing title, url or updatedAt is null, a missing meta is
+ * `{}`). Both doors skip on it and refuse a record whose hash does not
+ * match, so it covers everything a mapping may read.
  */
 export function contentHashOf(r: HashedFields): string {
   return sha256Hex(
-    stableJson({ title: r.title ?? null, body: r.body, url: r.url ?? null, meta: r.meta ?? {} }),
+    stableJson({
+      title: r.title ?? null,
+      body: r.body,
+      url: r.url ?? null,
+      updatedAt: r.updatedAt ?? null,
+      meta: r.meta ?? {},
+    }),
   );
 }
 
@@ -392,7 +402,7 @@ export async function reconcileListing(
 
 export interface PushRecord {
   readonly id: string;
-  /** sha256 of `body`, computed by the holder; a mismatch is that record's error. */
+  /** `contentHashOf` over the record's fields as sent; a mismatch is that record's error. */
   readonly contentHash: string;
   readonly updatedAt: string;
   readonly body: string;
@@ -425,6 +435,37 @@ export interface PushDoor {
   /** Longest record id and body accepted, in characters. */
   readonly maxIdChars: number;
   readonly maxBodyChars: number;
+  /**
+   * Hears every record that answered `retry` or `error`, with the cause, so
+   * the app can log it: the holder gets only a short reason.
+   */
+  readonly onRecordError?: (id: string, status: "retry" | "error", error: unknown) => void;
+}
+
+function positiveInts(where: string, limits: Readonly<Record<string, number>>): void {
+  for (const [k, v] of Object.entries(limits)) {
+    if (!Number.isInteger(v) || v < 1)
+      throw new Error(`${where}: ${k} must be a positive integer, got ${v}`);
+  }
+}
+
+/**
+ * What a failed record's write means for the holder. A refusal, a broken
+ * value or a mapping that throws is the record's own fault (`error`); lock
+ * contention and any other database failure (a timeout, a lost connection)
+ * is worth sending again (`retry`). The reason is short and never carries
+ * database text.
+ */
+function verdictOf(err: unknown): { status: "retry" | "error"; reason: string } {
+  if (err instanceof WriteContentionError) return { status: "retry", reason: "write contention" };
+  if (err instanceof WriteRefusedError) return { status: "error", reason: err.message };
+  const code = pgCode(err);
+  if (code !== undefined) {
+    return code.startsWith("23") || code.startsWith("22")
+      ? { status: "error", reason: `the database refused the record (SQLSTATE ${code})` }
+      : { status: "retry", reason: `database error (SQLSTATE ${code})` };
+  }
+  return { status: "error", reason: "the record could not be mapped or written" };
 }
 
 /**
@@ -437,6 +478,11 @@ export async function receivePush(
   door: PushDoor,
   records: readonly PushRecord[],
 ): Promise<{ results: PushResult[]; counts: Record<PushStatus, number> }> {
+  positiveInts("push", {
+    maxRecords: door.maxRecords,
+    maxIdChars: door.maxIdChars,
+    maxBodyChars: door.maxBodyChars,
+  });
   if (records.length > door.maxRecords) {
     throw new Error(`push: ${records.length} records, at most ${door.maxRecords} per push`);
   }
@@ -481,11 +527,9 @@ export async function receivePush(
         await tx.savepoint((sp) => loadRecord(sp, door, record, true));
         results[at] = { id: r.id, status: "indexed" };
       } catch (err) {
-        results[at] = {
-          id: r.id,
-          status: err instanceof WriteContentionError ? "retry" : "error",
-          reason: err instanceof Error ? err.message : String(err),
-        };
+        const v = verdictOf(err);
+        results[at] = { id: r.id, ...v };
+        door.onRecordError?.(r.id, v.status, err);
       }
     }
   });
@@ -543,10 +587,28 @@ export async function receiveManifest(
   if (!Number.isInteger(door.maxStale) || door.maxStale < 0) {
     throw new Error(`manifest: maxStale must be a non-negative integer, got ${door.maxStale}`);
   }
+  positiveInts("manifest", { maxEntries: door.maxEntries, maxIdChars: door.maxIdChars });
+  if (!Array.isArray(manifest.entries)) throw new Error("manifest: entries must be an array");
   if (manifest.entries.length > door.maxEntries) {
     throw new Error(
       `manifest: ${manifest.entries.length} entries, at most ${door.maxEntries}; a manifest is the whole surface, never a page`,
     );
+  }
+  // The manifest is the one input that archives: a malformed entry refuses
+  // the whole manifest rather than read as "absent".
+  for (const e of manifest.entries) {
+    if (
+      typeof e !== "object" ||
+      e === null ||
+      typeof e.id !== "string" ||
+      e.id.length === 0 ||
+      e.id.length > door.maxIdChars ||
+      typeof e.contentHash !== "string"
+    ) {
+      throw new Error(
+        "manifest: every entry needs a string id (within maxIdChars) and contentHash",
+      );
+    }
   }
   const reconciled = await reconcileListing(tx, {
     ...door,

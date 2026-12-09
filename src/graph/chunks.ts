@@ -28,13 +28,39 @@ export interface Embedder {
 }
 
 /**
- * Paragraph chunker: blank-line blocks packed greedily up to `maxChars`
- * (a longer block stands alone). Offsets are UTF-16, `[start, end)`.
+ * Cuts `body[start, end)` into pieces of at most `max` characters, breaking at
+ * the last whitespace inside each window (or hard at `max` when there is
+ * none), trimmed, offsets exact.
+ */
+function split(body: string, start: number, end: number, max: number): ChunkPiece[] {
+  const out: ChunkPiece[] = [];
+  let a = start;
+  while (a < end) {
+    while (a < end && /\s/.test(body.charAt(a))) a++;
+    if (a >= end) break;
+    let b = Math.min(a + max, end);
+    if (b < end) {
+      const ws = body.slice(a, b + 1).search(/\s\S*$/);
+      if (ws > 0) b = a + ws;
+    }
+    let e = b;
+    while (e > a && /\s/.test(body.charAt(e - 1))) e--;
+    out.push({ text: body.slice(a, e), charStart: a, charEnd: e });
+    a = b;
+  }
+  return out;
+}
+
+/**
+ * Paragraph chunker: blank-line blocks packed greedily up to `maxChars`; a
+ * longer block is split at whitespace, so no piece exceeds `maxChars` (an
+ * embedder never gets a text it must refuse). Offsets are UTF-16,
+ * `[start, end)`.
  */
 export function paragraphChunker(maxChars: number): Chunker {
   if (!Number.isInteger(maxChars) || maxChars < 1) throw new Error("paragraphChunker: maxChars");
   return Object.freeze({
-    version: `paragraph-v1:${maxChars}`,
+    version: `paragraph-v2:${maxChars}`,
     cut(body: string): ChunkPiece[] {
       const blocks: ChunkPiece[] = [];
       const re = /[^\n]+(?:\n(?!\s*\n)[^\n]*)*/g;
@@ -42,7 +68,7 @@ export function paragraphChunker(maxChars: number): Chunker {
         const text = m[0].trim();
         if (text === "") continue;
         const start = (m.index ?? 0) + m[0].indexOf(text);
-        blocks.push({ text, charStart: start, charEnd: start + text.length });
+        blocks.push(...split(body, start, start + text.length, maxChars));
       }
       const out: ChunkPiece[] = [];
       for (const b of blocks) {
@@ -117,6 +143,12 @@ export interface EmbedReport {
   readonly written: number;
   /** Rows whose chunk changed between the read and the write: left for the next pass. */
   readonly guardRejected: number;
+  /**
+   * Vectors the embedder answered with the wrong width or a non-finite
+   * value: not written, counted, and the rest of the pass goes on. A steady
+   * non-zero count is an embedder problem to alert on.
+   */
+  readonly badVectors: number;
 }
 
 /**
@@ -152,16 +184,18 @@ export async function embedChunks(
       ORDER BY c.entity_id, c.idx LIMIT $2`,
     [embedder.model, opts.limit],
   );
-  if (due.length === 0) return { candidates: 0, written: 0, guardRejected: 0 };
+  if (due.length === 0) return { candidates: 0, written: 0, guardRejected: 0, badVectors: 0 };
   const vectors = await embedder.embed(due.map((d) => d.text));
   if (vectors.length !== due.length)
     throw new Error("embedChunks: embedder returned a different count");
   let written = 0;
+  let badVectors = 0;
   for (const [i, d] of due.entries()) {
     const vec = vectors[i] as readonly number[];
-    if (vec.length !== spec.dims) throw new Error(`embedChunks: a vector has ${vec.length} dims`);
-    if (!vec.every(Number.isFinite))
-      throw new Error("embedChunks: a vector holds a non-finite value");
+    if (vec.length !== spec.dims || !vec.every(Number.isFinite)) {
+      badVectors++;
+      continue;
+    }
     let rows: readonly unknown[];
     try {
       rows = await sql.unsafe(
@@ -181,5 +215,10 @@ export async function embedChunks(
     }
     if (rows.length > 0) written++;
   }
-  return { candidates: due.length, written, guardRejected: due.length - written };
+  return {
+    candidates: due.length,
+    written,
+    guardRejected: due.length - written - badVectors,
+    badVectors,
+  };
 }
