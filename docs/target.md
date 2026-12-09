@@ -12,8 +12,9 @@ keeps only its vocabulary beyond the core, its mappings from source records
 to graph writes, its prompts and rules, its policy numbers, its domain tools
 and its eval questions.
 
-The new layers (`src/graph`, `src/source`, `src/tools`) are not package
-exports yet. They become subpaths once this document is signed off.
+The new layers (`src/graph`, `src/source`, `src/tools`) become package
+subpaths as each lands; the first is `@buritica/rootstock/source/notion`
+(§4, Connectors).
 
 ## 1. Graph schema
 
@@ -168,6 +169,12 @@ skip. A holder in another language must produce the same bytes.
   is the whole surface, never a page: one larger than the app's
   `maxEntries`, or with any malformed entry, is refused whole, since it is
   the one input that archives.
+- **Connectors.** `@buritica/rootstock/source/notion` is the first:
+  `notionConnector` lists one Notion data source by last edit from a
+  watermark and fetches each row as a record (body from its blocks, or its
+  properties when the blocks are empty; meta carries the properties, the
+  parent, mentioned user ids and heading anchors). The client and renderer
+  under it are exported on their own for an app whose listing is its own.
 - **Pull feeds** (a holder serves an append-only, cursor-paged feed that the
   app pulls: opaque cursor, a lookahead `hasMore`, edits and deletes as their
   own event stream, a bearer token or no endpoint) are a documented pattern
