@@ -1,7 +1,52 @@
 export { type Bm25Query, type Bm25QueryInput, bm25Query } from "./bm25-query.ts";
 export {
+  type Bm25AtBoot,
+  type Bm25ScopedInput,
+  bm25Fragment,
+  bm25IndexesFound,
+  bm25Scoped,
+  bm25ScopedResult,
+  decideBm25,
+} from "./bm25-scoped.ts";
+export {
+  empty,
+  type Fragment,
+  ident,
+  isFragment,
+  join,
+  sql,
+  type Trusted,
+  toParts,
+  trusted,
+} from "./fragment.ts";
+export { cutLeg, type Leg } from "./leg.ts";
+export {
+  type AllThenAnyOptions,
+  type AnySpelling,
+  allThenAny,
+  type LexicalDocument,
+  type LexicalForm,
+  type LexicalPreference,
+  type LexicalRankedInput,
+  type LexicalRun,
+  lexemesOf,
+  lexicalRanked,
+  regconfig,
+  type TsqueryOptions,
+  tsquery,
+  tsqueryAll,
+  tsqueryAnyOfLexemes,
+} from "./lexical.ts";
+export {
   type Fused,
   type RankedList,
   type RrfOptions,
   reciprocalRankFusion,
 } from "./rrf.ts";
+export {
+  type Grouped,
+  groupByBest,
+  type VectorRankedInput,
+  vectorLiteral,
+  vectorRanked,
+} from "./vector.ts";
