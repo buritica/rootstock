@@ -591,7 +591,7 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
           if (tryRepoint !== undefined && !known.has(doc.externalId)) {
             let claimed = false;
             try {
-              claimed = await t.savepoint((_sp, n) => tryRepoint.call(source, n, doc, ctx));
+              claimed = await t.savepoint((sp, n) => tryRepoint.call(source, n, doc, ctx, sp));
             } catch (error) {
               emit({
                 type: "runner.repoint_failed",
@@ -616,7 +616,7 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
           }
           // h
           try {
-            await t.savepoint((_sp, n) => source.load(n, doc, ctx));
+            await t.savepoint((sp, n) => source.load(n, doc, ctx, sp));
           } catch (err) {
             await put(id, doc, describe(err));
             return isQuota(err) ? "hit" : hitOr("none");
@@ -1017,8 +1017,8 @@ export async function planPull<R extends PullRef, D extends PullDoc, N>(
           await t`SET TRANSACTION READ ONLY`;
           for (const p of toPlan) {
             try {
-              const detail = await t.savepoint((_sp, n) =>
-                planLoad.call(source, n, p.doc, PLAN_CTX),
+              const detail = await t.savepoint((sp, n) =>
+                planLoad.call(source, n, p.doc, PLAN_CTX, sp),
               );
               if (detail !== undefined) p.item.detail = detail;
             } catch (err) {
