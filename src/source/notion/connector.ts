@@ -125,7 +125,7 @@ export function notionConnector(o: NotionConnectorOptions): Connector {
       // same rule, so a trashed page is never indexed as live.
       if (page.archived) {
         throw new Error(
-          `notion fetch (${o.dataSourceId}): page ${ref.externalId} is in Notion's trash`,
+          `notion read (${o.dataSourceId}): page ${ref.externalId} is in Notion's trash`,
         );
       }
       const blocks = await o.client.fetchBlocks(page.id);
