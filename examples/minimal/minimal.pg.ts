@@ -171,11 +171,16 @@ describe("day one", () => {
       const held = new Promise<void>((r) => {
         release = r;
       });
+      let locked = () => {};
+      const hasLock = new Promise<void>((r) => {
+        locked = r;
+      });
       const holder = other.transactor.begin(async (t: TxSql) => {
         await unit(c).apply(t, "other", [{ ...person, description: "held" }]);
+        locked(); // apply returned: its advisory locks are held until this transaction ends
         await held;
       });
-      await Bun.sleep(100);
+      await Promise.race([hasLock, holder]);
       const impatient = writeUnit(c.spec, { audit: true, lockTimeoutMs: 50 });
       try {
         await expect(
@@ -261,6 +266,34 @@ describe("day one", () => {
     // The second corpus day and chat/x-good are absent from the manifest.
     expect(manifest.reconciled).toEqual({ archived: 2, parked: 0, unparked: 0 });
     expect(manifest.stale).toEqual(["chat/new"]);
+
+    // A mapping that moves a ref to another entity retires the one it left.
+    const renaming = {
+      ...door,
+      mapping: (r: { nativeId: string; title: string; body: string; contentHash: string }) => {
+        const e = { kind: "artifact", slug: `renamed-${r.title}` };
+        return {
+          ops: [
+            { op: "upsertEntity" as const, ...e, name: r.title, body: r.body },
+            {
+              op: "addRef" as const,
+              entity: e,
+              surface: "chat",
+              nativeId: r.nativeId,
+              contentHash: r.contentHash,
+            },
+          ],
+        };
+      },
+    };
+    const named = (title: string) => {
+      const f = { body: "z", title, updatedAt, meta: {} };
+      return { id: "chat/rename", ...f, contentHash: contentHashOf(f) };
+    };
+    expect((await receivePush(begin, renaming, [named("a")])).counts.indexed).toBe(1);
+    expect((await receivePush(begin, renaming, [named("b")])).counts.indexed).toBe(1);
+    expect(await count("entities", "slug = 'renamed-a' AND archived_at IS NOT NULL")).toBe(1);
+    expect(await count("entities", "slug = 'renamed-b' AND archived_at IS NULL")).toBe(1);
   });
 
   test("8. chunks are stamped and embedded outside any transaction, once", async () => {

@@ -194,6 +194,7 @@ async function loadRecord(
     );
   }
   const results = await o.unit.apply(tx, o.actor, mapped.ops);
+  await retireRepointed(tx, o, results);
   if (mapped.chunk) {
     const ent = mapped.chunk.entity;
     const hit = mapped.ops.findIndex(
@@ -203,6 +204,39 @@ async function loadRecord(
     if (!id) throw new Error(`mapping chunks ${ent.kind}/${ent.slug}, which its ops do not upsert`);
     await writeChunks(tx, o.spec, id, mapped.chunk.body, o.chunker);
   }
+}
+
+/**
+ * A ref the mapping moved to another entity leaves the old one behind; retire
+ * it once nothing else points at it (`unlessActiveRefs`, checked under its
+ * lock), so a renamed record never stays searchable twice.
+ */
+async function retireRepointed(
+  tx: TxSql,
+  o: { readonly spec: GraphSpec; readonly unit: WriteUnit; readonly actor: string },
+  results: readonly { readonly repointedFrom?: string }[],
+): Promise<void> {
+  const ids = [...new Set(results.flatMap((r) => (r.repointedFrom ? [r.repointedFrom] : [])))];
+  if (ids.length === 0) return;
+  const rows = await tx.unsafe<{ id: string; kind: string; slug: string }>(
+    `SELECT id, kind, slug FROM ${table(o.spec, "entities")}
+      WHERE archived_at IS NULL AND id IN (SELECT (jsonb_array_elements_text($1::text::jsonb))::uuid)
+      ORDER BY id`,
+    [JSON.stringify(ids)],
+  );
+  if (rows.length === 0) return;
+  await o.unit.apply(
+    tx,
+    o.actor,
+    rows.map((r) => ({
+      op: "archiveEntity" as const,
+      kind: r.kind,
+      slug: r.slug,
+      id: r.id,
+      unlessActiveRefs: true,
+      reason: "its ref moved to another entity",
+    })),
+  );
 }
 
 async function storedHashes(
@@ -456,14 +490,21 @@ function positiveInts(where: string, limits: Readonly<Record<string, number>>): 
  * is worth sending again (`retry`). The reason is short and never carries
  * database text.
  */
+const TRANSIENT = new Set(["08", "40", "53", "55", "57", "58"]);
+
 function verdictOf(err: unknown): { status: "retry" | "error"; reason: string } {
   if (err instanceof WriteContentionError) return { status: "retry", reason: "write contention" };
   if (err instanceof WriteRefusedError) return { status: "error", reason: err.message };
   const code = pgCode(err);
   if (code !== undefined) {
-    return code.startsWith("23") || code.startsWith("22")
-      ? { status: "error", reason: `the database refused the record (SQLSTATE ${code})` }
-      : { status: "retry", reason: `database error (SQLSTATE ${code})` };
+    // Only failures that a later attempt can outlive are worth a retry:
+    // connection (08), rollback (40), resources (53), not-ready/lock (55),
+    // operator intervention such as a timeout or shutdown (57), system (58).
+    // Anything else (a refused value, a schema the code is ahead of) fails the
+    // same way every time, so retrying it forever helps nobody.
+    return TRANSIENT.has(code.slice(0, 2))
+      ? { status: "retry", reason: `database error (SQLSTATE ${code})` }
+      : { status: "error", reason: `the database refused the record (SQLSTATE ${code})` };
   }
   return { status: "error", reason: "the record could not be mapped or written" };
 }
