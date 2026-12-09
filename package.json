@@ -43,7 +43,8 @@
     "./retrieval": "./src/retrieval/index.ts",
     "./serve": "./src/serve/index.ts",
     "./serve/auth": "./src/serve/auth/index.ts",
-    "./usage": "./src/usage/index.ts"
+    "./usage": "./src/usage/index.ts",
+    "./source/notion": "./src/source/notion/index.ts"
   },
   "scripts": {
     "prepare": "git config core.hooksPath .githooks",
