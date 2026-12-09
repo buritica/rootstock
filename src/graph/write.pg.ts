@@ -8,11 +8,13 @@ import {
   acquireLocks,
   acyclicRule,
   type CoreOp,
+  contentionCode,
   defineVocabulary,
   type Extension,
   edgeReaches,
   graphSchemaSql,
   graphSpec,
+  type LockKey,
   type OpResult,
   sortLockKeys,
   stableJson,
@@ -273,8 +275,18 @@ describe("surface refs", () => {
     const mark = await auditCount();
     const created = await one(ref);
     expect(created.change).toBe("created");
+    const ingested = async () =>
+      (
+        await rows<{ t: string }>(
+          `SELECT ingested_at::text AS t FROM ${T("surface_refs")} WHERE id = $1::uuid`,
+          [created.id],
+        )
+      )[0]?.t;
+    const stamp = await ingested();
     expect(await one(ref)).toEqual({ op: "addRef", id: created.id, change: "unchanged" });
+    expect(await ingested()).toBe(stamp);
     expect((await one({ ...ref, touch: true })).change).toBe("touched");
+    expect(await ingested()).not.toBe(stamp);
     expect((await one({ ...ref, contentHash: "h2" })).change).toBe("updated");
 
     const moved = await one({ ...ref, entity: key("person", b), contentHash: "h2" });
@@ -372,8 +384,19 @@ describe("edges", () => {
     expect(created.change).toBe("created");
     expect(await one(edge)).toEqual({ op: "relate", id: created.id, change: "unchanged" });
     expect((await one({ ...edge, role: "founder" })).change).toBe("updated");
+    // A role the op does not state keeps the stored one; a stated blank is refused.
     const { role: _role, ...roleless } = edge;
-    await expect(run([roleless])).rejects.toThrow(/needs a role/);
+    expect((await one({ ...roleless, attrs: { since: 2020 } })).change).toBe("updated");
+    expect((await one({ ...roleless, attrs: { since: 2020, gone: undefined } })).change).toBe(
+      "unchanged",
+    );
+    await expect(run([{ ...edge, role: " " }])).rejects.toThrow(/needs a role/);
+    const [stored] = await rows<{ role: string; attrs: string }>(
+      `SELECT role, attrs::text AS attrs FROM ${T("relationships")} WHERE id = $1::uuid`,
+      [created.id],
+    );
+    expect(stored?.role).toBe("founder");
+    expect(JSON.parse(stored?.attrs ?? "null")).toEqual({ since: 2020 });
 
     const archive = { op: "archiveEdge", source: edge.source, target: edge.target } as const;
     const archived = await one({ ...archive, relType: "AFFILIATED_WITH" });
@@ -383,14 +406,31 @@ describe("edges", () => {
     const again = await one(edge);
     expect(again.change).toBe("created");
     expect(again.id).not.toBe(created.id);
-    expect((await auditsSince(mark)).map((a) => a.action)).toEqual([
+    const audits = await auditsSince(mark);
+    expect(audits.map((a) => a.action)).toEqual([
       "relationship.create",
+      "relationship.update",
       "relationship.update",
       "relationship.archive",
       "relationship.create",
     ]);
+    expect(undoOf(audits[1])).toEqual({
+      relationshipId: created.id,
+      prior: { role: "employee", attrs: {} },
+    });
+    expect(undoOf(audits[3])).toMatchObject({
+      relationshipId: created.id,
+      relType: "AFFILIATED_WITH",
+      prior: { archivedAt: null, role: "founder", attrs: { since: 2020 } },
+    });
     await expect(run([{ ...edge, source: key("person", "nobody-here") }])).rejects.toThrow(
       /^relate source: no active person/,
+    );
+    // On the create path the role rule has nothing stored to fall back on.
+    const lone = slug("lone");
+    await one(person(lone));
+    await expect(run([{ ...roleless, source: key("person", lone) }])).rejects.toThrow(
+      /needs a role/,
     );
   });
 
@@ -467,6 +507,102 @@ describe("edges", () => {
 
     await expect(run([about(x, x)])).rejects.toThrow(/is desired twice/);
   });
+
+  test("reconcileEdges retires before it relates, leaves other edge types alone, and a delete's undo carries the row", async () => {
+    const [child, p1, p2, owner] = [slug("kid"), slug("p1"), slug("p2"), slug("own")];
+    const project = (s: string) =>
+      ({ op: "upsertEntity", kind: "project", slug: s, name: s }) as const;
+    // One parent at a time: a rule that reads the source's other edges.
+    const oneParent = writeUnit(spec, {
+      ...base,
+      edgeRules: {
+        CHILD_OF: {
+          async check(t, { source }) {
+            const [held] = await t.unsafe<{ id: string }>(
+              `SELECT id FROM ${T("relationships")}
+                WHERE source_id = $1::uuid AND rel_type = 'CHILD_OF' AND archived_at IS NULL`,
+              [source.id],
+            );
+            if (held) throw new WriteRefusedError("already has a parent");
+          },
+        },
+      },
+    });
+    const parent = (to: string, policy: "archive" | "delete") =>
+      ({
+        op: "reconcileEdges",
+        source: key("project", child),
+        relTypes: ["CHILD_OF"],
+        desired: [{ target: key("project", to), relType: "CHILD_OF" }],
+        policy,
+        sourceRef: { surface: "notes", nativeId: child },
+      }) as const;
+    await run(
+      [
+        project(child),
+        project(p1),
+        project(p2),
+        person(owner),
+        { op: "addRef", entity: key("project", child), surface: "notes", nativeId: child },
+        {
+          op: "relate",
+          source: key("project", child),
+          target: key("person", owner),
+          relType: "OWNED_BY",
+        },
+        parent(p1, "delete"),
+      ],
+      oneParent,
+    );
+    const [first] = await rows<{ id: string; ref: string | null; created_at: string }>(
+      `SELECT r.id, r.source_ref_id AS ref,
+              to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at
+         FROM ${T("relationships")} r WHERE r.rel_type = 'CHILD_OF'
+          AND r.source_id = (SELECT id FROM ${T("entities")} WHERE slug = $1)`,
+      [child],
+    );
+    expect(first?.ref).not.toBeNull();
+
+    const mark = await auditCount();
+    const moved = await one(parent(p2, "delete"), oneParent, "mover");
+    expect(moved.edges?.map((e) => e.change)).toEqual(["deleted", "created"]);
+    const audits = await auditsSince(mark);
+    expect(audits.map((a) => a.action)).toEqual(["relationship.delete", "relationship.create"]);
+    expect(undoOf(audits[0])).toMatchObject({
+      relationshipId: first?.id,
+      relType: "CHILD_OF",
+      prior: {
+        archivedAt: null,
+        role: null,
+        attrs: {},
+        sourceRefId: first?.ref,
+        actor: ACTOR,
+        createdAt: first?.created_at,
+      },
+    });
+    // The OWNED_BY edge is outside relTypes and still there.
+    const left = await rows<{ rel_type: string }>(
+      `SELECT rel_type FROM ${T("relationships")}
+        WHERE source_id = (SELECT id FROM ${T("entities")} WHERE slug = $1) ORDER BY 1`,
+      [child],
+    );
+    expect(left.map((r) => r.rel_type)).toEqual(["CHILD_OF", "OWNED_BY"]);
+
+    await expect(
+      run([{ ...parent(p1, "archive"), sourceRef: { surface: "notes", nativeId: "never-added" } }]),
+    ).rejects.toThrow(/sourceRef notes:never-added is not an active ref/);
+    await expect(
+      run([
+        {
+          ...parent(p1, "archive"),
+          desired: [{ target: key("person", owner), relType: "OWNED_BY" }],
+        },
+      ]),
+    ).rejects.toThrow(/OWNED_BY is not in relTypes/);
+    expect(() =>
+      writeUnit(spec, { ...base, edgeRules: { NOPE: { check: async () => {} } } }),
+    ).toThrow(/not an edge type/);
+  });
 });
 
 describe("proposals and extensions", () => {
@@ -484,6 +620,22 @@ describe("proposals and extensions", () => {
     const first = await one(ask(a, b));
     expect(first.change).toBe("created");
     expect(await one(ask(b, a))).toEqual({ op: "propose", id: first.id, change: "unchanged" });
+    const [stored] = await rows<{ c: string }>(
+      `SELECT candidates::text AS c FROM ${T("proposals")} WHERE id = $1::uuid`,
+      [first.id],
+    );
+    expect(JSON.parse(stored?.c ?? "null")).toEqual([key("person", a), key("person", b)]);
+    const mark = await auditCount();
+    const other = await one({ ...ask(a, b), type: "split" });
+    expect(other.change).toBe("created");
+    const [audit] = await auditsSince(mark);
+    expect(audit).toMatchObject({ action: "proposal.create", entity_id: null });
+    expect(undoOf(audit)).toEqual({ proposalId: other.id, prior: null });
+    // A decided proposal no longer answers the question.
+    await tx.sql.unsafe(`UPDATE ${T("proposals")} SET status = 'rejected' WHERE id = $1::uuid`, [
+      String(first.id),
+    ]);
+    expect((await one(ask(a, b))).change).toBe("created");
   });
 
   test("an extension writes under the call's locks and audit sink, and only under its own keys", async () => {
@@ -509,7 +661,7 @@ describe("proposals and extensions", () => {
     const [ea] = await run([person(a), person(b)]);
     const mark = await auditCount();
     const r = await one({ op: "extension", name: "note", input: { slug: a } }, unit);
-    expect(r).toMatchObject({ op: "extension", value: ea?.id });
+    expect(r).toEqual({ op: "extension", id: null, change: "applied", value: ea?.id });
     expect((await auditsSince(mark)).map((x) => [x.action, x.diff_summary])).toEqual([
       ["entity.update", "updated description"],
       ["note.add", `by ${ACTOR}`],
@@ -526,6 +678,62 @@ describe("proposals and extensions", () => {
     await expect(run([{ op: "extension", name: "nope", input: {} }], unit)).rejects.toThrow(
       /unknown extension op "nope"/,
     );
+  });
+
+  test("an extension's many audit rows land in order in one statement, and its reads need its keys", async () => {
+    const a = slug("many");
+    const [ea] = await run([person(a)]);
+    const many: Extension<{ slug: string; peek?: string }, number> = {
+      keys: (input) => [["person", input.slug]],
+      async apply(ctx, input) {
+        if (input.peek) await ctx.entity(key("person", input.peek));
+        await ctx.audits([]);
+        await ctx.audits([
+          { action: "x.one", entityId: String(ea?.id), entityKind: "person", slug: input.slug },
+          { action: "x.two", entityId: null, undo: { nested: { b: 1, a: [1, { d: 1, c: 2 }] } } },
+          { action: "x.three", entityId: null, summary: "third" },
+        ]);
+        return 3;
+      },
+    };
+    const unit = writeUnit(spec, { ...base, extensions: { many } });
+    const mark = await auditCount();
+    await one({ op: "extension", name: "many", input: { slug: a } }, unit);
+    const audits = await auditsSince(mark);
+    expect(audits.map((x) => [x.action, x.entity_id, x.undo, x.diff_summary])).toEqual([
+      ["x.one", String(ea?.id), null, null],
+      ["x.two", null, '{"nested": {"a": [1, {"c": 2, "d": 1}], "b": 1}}', null],
+      ["x.three", null, null, "third"],
+    ]);
+    expect(audits.every((x) => x.actor === ACTOR)).toBe(true);
+
+    await expect(
+      run([{ op: "extension", name: "many", input: { slug: a, peek: "someone-else" } }], unit),
+    ).rejects.toThrow(/a key it did not declare — the read would run without its lock/);
+    const quiet = writeUnit(spec, { audit: false, lockTimeoutMs: 2_000, extensions: { many } });
+    const before = await auditCount();
+    await one({ op: "extension", name: "many", input: { slug: a } }, quiet);
+    expect(await auditCount()).toBe(before);
+  });
+
+  test("contention raised inside an op is WriteContentionError; any other database error comes through", async () => {
+    const failing: Extension<{ code: string }, never> = {
+      keys: () => [["test", "failing"]],
+      apply(_ctx, input) {
+        throw Object.assign(new Error("driver text"), { code: input.code });
+      },
+    };
+    const unit = writeUnit(spec, { ...base, extensions: { failing } });
+    for (const code of ["40P01", "40001", "55P03"]) {
+      const attempt = run([{ op: "extension", name: "failing", input: { code } }], unit);
+      await expect(attempt).rejects.toBeInstanceOf(WriteContentionError);
+      await expect(attempt).rejects.toMatchObject({ sqlState: code });
+    }
+    const other = run([{ op: "extension", name: "failing", input: { code: "23503" } }], unit);
+    await expect(other).rejects.toThrow("driver text");
+    await expect(other).rejects.not.toBeInstanceOf(WriteContentionError);
+    expect(contentionCode({ code: "40P01" })).toBe("40P01");
+    expect(contentionCode({ code: "23505" })).toBeUndefined();
   });
 });
 
@@ -544,9 +752,100 @@ describe("locks and transactions", () => {
       ["person", "b"],
     ]);
     expect(sortLockKeys([...keys].reverse())).toEqual(sorted);
+    // Two keys that read the same as text are still two locks.
+    expect(
+      sortLockKeys([
+        ["a b", "c"],
+        ["a", "b c"],
+      ]),
+    ).toHaveLength(2);
+    // A missing part would reach the database as NULL and lock nothing.
+    expect(() => sortLockKeys([["ledger", undefined as unknown as string]])).toThrow(
+      WriteRefusedError,
+    );
     expect(stableJson({ b: 1, a: { d: 1, c: [2, { z: 1, y: 2 }] } })).toBe(
       '{"a":{"c":[2,{"y":2,"z":1}],"d":1},"b":1}',
     );
+  });
+
+  test("every op names every key it reads or writes under", async () => {
+    const e = key("person", "a");
+    const o = key("org", "o");
+    const ref = { surface: "notes", nativeId: "n1" };
+    const E: LockKey = ["person", "a"];
+    const O: LockKey = ["org", "o"];
+    const N: LockKey = ["surface:notes", "n1"];
+    const table: [WriteOp, LockKey[]][] = [
+      [person("a"), [E]],
+      [{ op: "updateEntity", ...e }, [E]],
+      [{ op: "archiveEntity", ...e }, [E]],
+      [{ op: "unarchiveEntity", ...e, id: "00000000-0000-4000-8000-000000000000" }, [E]],
+      [{ op: "addRef", entity: e, ...ref }, [E, N]],
+      [{ op: "relate", source: e, target: o, relType: "OWNED_BY", sourceRef: ref }, [E, O, N]],
+      [{ op: "archiveEdge", source: e, target: o, relType: "OWNED_BY" }, [E, O]],
+      [
+        {
+          op: "reconcileEdges",
+          source: e,
+          relTypes: ["OWNED_BY"],
+          desired: [{ target: o, relType: "OWNED_BY" }],
+          policy: "archive",
+          sourceRef: ref,
+        },
+        [E, O, N],
+      ],
+      // The slot only: the owner is whatever the read returns.
+      [{ op: "archiveRef", ...ref }, [N]],
+      [
+        { op: "propose", type: "merge", summary: "s", evidence: "e", candidates: [e, o] },
+        [["proposal", "merge"], E, O],
+      ],
+    ];
+    for (const [op, keys] of table) expect(w.keysOf(op)).toEqual(keys);
+    const ext = writeUnit(spec, {
+      ...base,
+      extensions: { x: { keys: () => [["ledger", "s"]], apply: async () => null } },
+    });
+    expect(ext.keysOf({ op: "extension", name: "x", input: {} })).toEqual([["ledger", "s"]]);
+    await expect(tx.begin((t: TxSql) => acquireLocks(t, [], Number.NaN))).rejects.toThrow(
+      /positive integer/,
+    );
+  });
+
+  test("a held ref slot refuses an addRef to it; a refusal by the vocabulary comes before any wait", async () => {
+    const s = slug("slot");
+    await one(person(s));
+    const other = openSecond();
+    const impatient = writeUnit(spec, { audit: true, lockTimeoutMs: 50 });
+    const ref = { op: "addRef", entity: key("person", s), surface: "notes", nativeId: s } as const;
+    try {
+      let release = () => {};
+      const held = new Promise<void>((r) => {
+        release = r;
+      });
+      let taken = () => {};
+      const locked = new Promise<void>((r) => {
+        taken = r;
+      });
+      const holder = other.transactor.begin(async (t: TxSql) => {
+        await acquireLocks(t, [["surface:notes", s]], 2_000);
+        taken();
+        await held;
+      });
+      try {
+        await locked;
+        await expect(run([ref], impatient)).rejects.toBeInstanceOf(WriteContentionError);
+        // Checked before the lock: refused, not timed out.
+        await expect(
+          run([ref, { op: "upsertEntity", kind: "spaceship", slug: "x", name: "X" }], impatient),
+        ).rejects.toBeInstanceOf(WriteRefusedError);
+      } finally {
+        release();
+        await holder;
+      }
+    } finally {
+      await other.close();
+    }
   });
 
   test("a held key refuses the second writer within the timeout; acquireLocks holds the same key", async () => {
@@ -614,8 +913,21 @@ describe("locks and transactions", () => {
       });
       await inserted;
       const attempt = run([person(s, { description: "mine" })]);
-      // Let the unit reach its INSERT and block there before the intruder commits.
-      await Bun.sleep(300);
+      // Wait until the unit is blocked on its INSERT, then let the intruder commit.
+      const watcher = openSecond();
+      try {
+        for (let i = 0; i < 300; i++) {
+          const waiting = await watcher.transactor.sql.unsafe<{ n: number }>(
+            `SELECT count(*)::int AS n FROM pg_stat_activity
+              WHERE wait_event_type = 'Lock' AND query LIKE $1`,
+            [`INSERT INTO "${sc}"."entities"%`],
+          );
+          if (Number(waiting[0]?.n) > 0) break;
+          await Bun.sleep(10);
+        }
+      } finally {
+        await watcher.close();
+      }
       release();
       await intruder;
       await expect(attempt).rejects.toBeInstanceOf(WriteContentionError);
