@@ -16,10 +16,13 @@
     "allow": [
       "Bash(gh pr merge * --squash*)",
       "Bash(gh api -X PUT repos/buritica/rootstock/pulls/*/merge -f merge_method=squash*)",
-      "Bash(python3 \"$CLAUDE_PLUGIN_ROOT/scripts/record-gate.py\" --init *)",
-      "Bash(python3 \"$CLAUDE_PLUGIN_ROOT/scripts/record-gate.py\" --record *)",
-      "Bash(python3 \"$CLAUDE_PLUGIN_ROOT/scripts/record-gate.py\" --status *)",
-      "Bash(python3 \"$CLAUDE_PLUGIN_ROOT/scripts/record-gate.py\" --oneline *)"
+      "Bash(python3 \"${SDLC_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/scripts/record-gate.py\" --init*)",
+      "Bash(python3 \"${SDLC_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/scripts/record-gate.py\" --record*)",
+      "Bash(python3 \"${SDLC_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/scripts/record-gate.py\" --verify*)",
+      "Bash(python3 \"${SDLC_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/scripts/record-gate.py\" --status*)",
+      "Bash(python3 \"${SDLC_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/scripts/record-gate.py\" --oneline*)",
+      "Bash(python3 \"${SDLC_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/scripts/record-gate.py\" --set-base*)",
+      "Bash(python3 \"${SDLC_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/scripts/record-gate.py\" --unroute*)"
     ],
     "deny": [
       "Bash(gh pr merge *--admin*)",
