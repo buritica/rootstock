@@ -40,7 +40,7 @@ import { runGoldenCli, type GoldenSuite } from "@buritica/rootstock/golden";
 | `golden/bun-test` | v0.0.1 | Registers golden suites as `bun test` cases |
 | `retrieval` | v0.9.0 | Hybrid search pieces: `bm25Query` builds a top-K BM25 statement for a `lakebase_bm25` index (the `lakebase_text` Postgres extension), with an optional candidate `budget` (a `set local` run first, since the index caps candidates before SQL `limit`), and `reciprocalRankFusion` merges ranked lists whose scores are not comparable. The database needs the extension and a `lakebase_bm25` index built after the table is populated |
 | `runner` | v0.17.0 | The pull runner (`runPull`: fetch outside the transaction, a batch transaction per batch with its cursor, quarantine, a quota breaker, a run record, a `beforeSettle` hook for work that needs the whole listing), plan mode (`planPull`) and the queue drain (`drainQueue`) |
-| `serve` | v0.17.0 | An MCP server behind one `handle(req)`: `createMcpService` runs auth, Host/Origin checks, body limits, the refusal and serving buckets and a deadline in front of the SDK's entry, with every response byte that differs between servers named in a profile; one `registerTool` seam checks scopes, charges the per-tool buckets, concurrency groups and turn budget, and records every call; `installSeams` does the same for a stdio server; liveness, cached readiness probes and a draining shutdown; `serveSlice` for config |
+| `serve` | v0.17.1 | An MCP server behind one `handle(req)`: `createMcpService` runs auth, Host/Origin checks, body limits, the refusal and serving buckets and a deadline in front of the SDK's entry, with every response byte that differs between servers named in a profile; one `registerTool` seam checks scopes, charges the per-tool buckets, concurrency groups and turn budget, and records every call; `installSeams` does the same for a stdio server; liveness, cached readiness probes and a draining shutdown; `serveSlice` for config |
 | `serve/auth` | v0.17.0 | `defineAuth`: one Better Auth instance as an MCP OAuth resource server (JWT, the MCP and CIMD plugins, magic link or Google sign-in, listed redirects, its rate limiter always on), the routes `serve` mounts, `verify` for the MCP path and `assertStoreReady` for startup |
 | `usage` | v0.17.0 | What a tool call cost and who made it: `postgresCallLog` batches call records into a table you name (rootstock's migration creates `rootstock.mcp_calls`) without ever delaying a call and prunes it to the slice's `callLog.retention` (0.14.0), `prometheusToolMetrics` counts handler calls, `createSpendCeiling` keeps a daily per-caller total (tokens or dollars) and refuses past it, `usageWiring` binds pricing (the `runs` price table) and error classes into `serve`; `usageSlice` for config |
 
@@ -583,6 +583,13 @@ process.on("SIGTERM", async () => {
   exact bytes. Every field is required; nothing defaults, except the
   optional switches added since 0.17.0 (`logRequestId`, `jwksCacheMs`),
   whose absence keeps 0.16.0's behavior.
+- **Both entries serve 2026-07-28 clients** (0.17.1). The JSON transport answers a
+  2025-era request itself, byte for byte as before, and hands a request
+  that claims a later revision (the `MCP-Protocol-Version` header or the
+  per-request `_meta` envelope) to the SDK's modern-only handler, with JSON
+  answers and the same deadline. Only such a header lets a request skip
+  the transport's Accept check; a 2025-era or unparsable body still gets
+  the 406.
 - **A tool's throw can stay on the server.** `toolThrow: "generic"` answers
   a handler's throw with `{"error":"<tool> failed"}` (`isError: true`), so a
   database driver's message (SQL, parameters) never reaches the client;
