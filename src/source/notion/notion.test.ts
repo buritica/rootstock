@@ -1,0 +1,599 @@
+import { describe, expect, test } from "bun:test";
+import { contentHashOf } from "../index.ts";
+import {
+  bodyOf,
+  bodyWithAnchors,
+  createNotionClient,
+  type NotionBlock,
+  type NotionClientOptions,
+  type NotionHttpClient,
+  NotionNotFoundError,
+  type NotionPage,
+  normalizeProperty,
+  notionConnector,
+  propertiesBody,
+  sourceStatusOf,
+  titleOf,
+} from "./index.ts";
+
+type Route = (req: { method: string; path: string; body: unknown }) => Response;
+
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  });
+
+interface Harness {
+  client: NotionHttpClient;
+  requests: { method: string; path: string; body: unknown }[];
+  logs: [string, Readonly<Record<string, unknown>>][];
+  sleeps: number[];
+}
+
+function harness(route: Route, o: Partial<NotionClientOptions> = {}): Harness {
+  const requests: Harness["requests"] = [];
+  const logs: Harness["logs"] = [];
+  const sleeps: number[] = [];
+  const client = createNotionClient({
+    token: "t",
+    http: async (url, init) => {
+      const u = new URL(url);
+      const req = {
+        method: init.method ?? "GET",
+        path: u.pathname.replace(/^\/v1/, "") + u.search,
+        body: init.body ? JSON.parse(String(init.body)) : null,
+      };
+      requests.push(req);
+      return route(req);
+    },
+    limiter: { take: async () => {} },
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
+    nowMs: () => Date.parse("2026-03-01T00:00:00.000Z"),
+    timeoutSignal: () => undefined,
+    log: (e, f) => logs.push([e, f]),
+    ...o,
+  });
+  return { client, requests, logs, sleeps };
+}
+
+const rt = (text: string, href?: string) => ({
+  plain_text: text,
+  href: href ?? null,
+  type: "text",
+});
+const block = (id: string, type: string, payload: object, hasChildren = false) => ({
+  id,
+  type,
+  has_children: hasChildren,
+  [type]: payload,
+});
+
+/** Serves `/blocks/<id>/children` from a map of pages of results. */
+function blocksRoute(
+  children: Record<string, unknown[][]>,
+  errors: Record<string, () => Response> = {},
+) {
+  return (req: { path: string }) => {
+    const m = /^\/blocks\/([^/?]+)\/children/.exec(req.path);
+    if (!m) return json({ object: "error" }, 404);
+    const id = m[1] as string;
+    const err = errors[id];
+    if (err) return err();
+    const pages = children[id] ?? [[]];
+    const cursor = new URLSearchParams(req.path.split("?")[1]).get("start_cursor");
+    const i = cursor === null ? 0 : Number(cursor);
+    return json({
+      results: pages[i] ?? [],
+      has_more: i + 1 < pages.length,
+      next_cursor: i + 1 < pages.length ? String(i + 1) : null,
+    });
+  };
+}
+
+const TREE = {
+  page: [
+    [
+      block("h1", "heading_1", { rich_text: [rt("Title")] }),
+      block("b1", "bulleted_list_item", { rich_text: [rt("outer")] }, true),
+    ],
+    [
+      block("t1", "to_do", { rich_text: [rt("done")], checked: true }),
+      block("c1", "code", { rich_text: [rt("let x = 1")], language: "ts" }),
+      block("img", "image", { caption: [rt("a chart")] }),
+      block("cp", "child_page", { title: "Sub page" }, true),
+      block("dv", "divider", {}),
+    ],
+  ],
+  b1: [[block("b2", "bulleted_list_item", { rich_text: [rt("inner")] })]],
+};
+
+describe("fetchBlocks", () => {
+  test("silent plain walk: nested text in reading order, child pages not entered, blocks carry only the four fields", async () => {
+    const h = harness(blocksRoute(TREE), { blocks: { omissions: "silent" } });
+    const blocks = await h.client.fetchBlocks("page");
+    expect(blocks.map((b) => [b.id, b.plainText])).toEqual([
+      ["h1", "Title"],
+      ["b1", "outer"],
+      ["b2", "inner"],
+      ["t1", "done"],
+      ["c1", "let x = 1"],
+      ["img", ""],
+      ["cp", "Sub page"],
+      ["dv", ""],
+    ]);
+    for (const b of blocks) expect(Object.keys(b)).toEqual(["id", "type", "plainText", "mentions"]);
+    expect(h.requests.map((r) => r.path)).toEqual([
+      "/blocks/page/children?page_size=100",
+      "/blocks/b1/children?page_size=100",
+      "/blocks/page/children?page_size=100&start_cursor=1",
+    ]);
+    expect(bodyOf(blocks)).toBe("# Title\n\nouter\n\ninner\n\ndone\n\nlet x = 1\n\nSub page");
+  });
+
+  test("visible markdown walk: markers for what was not read, markup for lists, to-dos, code, dividers", async () => {
+    const h = harness(blocksRoute(TREE), { blocks: { markup: "markdown" } });
+    const blocks = await h.client.fetchBlocks("page");
+    expect(blocks.find((b) => b.id === "img")).toMatchObject({
+      plainText: "_[unsupported block: image]_ a chart",
+      omitted: "unsupported",
+    });
+    expect(bodyOf(blocks, { markup: "markdown" })).toBe(
+      [
+        "# Title",
+        "- outer",
+        "  - inner",
+        "- [x] done",
+        "```ts\nlet x = 1\n```",
+        "_[unsupported block: image]_ a chart",
+        "Sub page",
+        "---",
+      ].join("\n\n"),
+    );
+  });
+
+  test("depth limit, refused and unshared subtrees: the walk goes on, logs once per page, and marks each when visible", async () => {
+    const children = {
+      page: [
+        [
+          block("deep", "toggle", { rich_text: [rt("deep")] }, true),
+          block("ai", "ai_block", { rich_text: [rt("ai")] }, true),
+          block("sync", "synced_block", {}, true),
+          block("after", "paragraph", { rich_text: [rt("after")] }),
+        ],
+      ],
+      deep: [[block("deeper", "paragraph", { rich_text: [rt("deeper")] }, true)]],
+    };
+    const errors = {
+      ai: () =>
+        json(
+          { message: "Block type ai_block is not supported via the API for your bot type" },
+          400,
+        ),
+      sync: () =>
+        json(
+          {
+            code: "object_not_found",
+            message: "Make sure the relevant pages and databases are shared with your integration",
+          },
+          404,
+        ),
+    };
+    for (const omissions of ["visible", "silent"] as const) {
+      const h = harness(blocksRoute(children, errors), { blocks: { maxDepth: 2, omissions } });
+      const blocks = await h.client.fetchBlocks("page");
+      const markers = blocks.filter((b) => b.type === "omission").map((b) => [b.id, b.omitted]);
+      expect(markers).toEqual(
+        omissions === "visible"
+          ? [
+              ["deeper:omitted", "depth"],
+              ["ai:omitted", "refused"],
+              ["sync:omitted", "inaccessible"],
+            ]
+          : [],
+      );
+      expect(blocks.at(-1)?.id).toBe("after");
+      expect(h.logs.map(([e]) => e)).toEqual([
+        "notion.blocks_truncated",
+        "notion.blocks_unsupported",
+        "notion.blocks_inaccessible",
+      ]);
+    }
+  });
+
+  test("a 404 on the page itself still throws", async () => {
+    const h = harness(() => json({ code: "object_not_found" }, 404));
+    await expect(h.client.fetchBlocks("gone")).rejects.toBeInstanceOf(NotionNotFoundError);
+  });
+
+  test("meeting notes: the transcription's containers get Notes and Transcript headings, anchored to the container", async () => {
+    const children = {
+      page: [
+        [
+          block(
+            "tr",
+            "transcription",
+            { children: { notes_block_id: "n-1", transcript_block_id: "x-1" } },
+            true,
+          ),
+        ],
+      ],
+      tr: [
+        [
+          block("n-1", "paragraph", { rich_text: [] }, true),
+          block("x-1", "paragraph", { rich_text: [] }, true),
+        ],
+      ],
+      "n-1": [[block("n2", "paragraph", { rich_text: [rt("note")] })]],
+      "x-1": [[block("x2", "paragraph", { rich_text: [rt("speech")] })]],
+    };
+    const h = harness(blocksRoute(children));
+    const { body, anchors } = bodyWithAnchors(await h.client.fetchBlocks("page"));
+    expect(body).toBe("## Notes\n\nnote\n\n## Transcript\n\nspeech");
+    expect(anchors).toEqual([
+      [0, "n1"],
+      [16, "x1"],
+    ]);
+  });
+
+  test("links keep their URL, split runs join, a bare URL stays bare; user mentions are collected", async () => {
+    const children = {
+      page: [
+        [
+          block("p", "paragraph", {
+            rich_text: [
+              rt("see "),
+              rt("the ", "https://a.example/doc"),
+              rt("doc", "https://a.example/doc"),
+              rt(" and "),
+              rt("https://b.example", "https://b.example"),
+              {
+                plain_text: "@Ana",
+                type: "mention",
+                mention: { type: "user", user: { id: "u1" } },
+              },
+            ],
+          }),
+        ],
+      ],
+    };
+    const h = harness(blocksRoute(children));
+    const [b] = await h.client.fetchBlocks("page");
+    expect(b?.plainText).toBe("see [the doc](https://a.example/doc) and https://b.example@Ana");
+    expect(b?.mentions).toEqual([{ type: "user", userId: "u1" }]);
+  });
+});
+
+describe("request envelope", () => {
+  test("a 429 waits Retry-After without spending an attempt; a 5xx backs off and retries", async () => {
+    let n = 0;
+    const h = harness(() => {
+      n += 1;
+      if (n === 1) return json({}, 429, { "retry-after": "3" });
+      if (n === 2) return new Response("<html>bad gateway</html>", { status: 502 });
+      return json({ data_sources: [{ id: "ds" }, {}] });
+    });
+    expect(await h.client.listDataSources("db")).toEqual(["ds"]);
+    expect(h.sleeps).toEqual([3000, 2000]);
+    expect(h.logs.map(([e]) => e)).toEqual(["notion.rate_limited", "notion.transient"]);
+  });
+
+  test("a 4xx fails on the first try with the app's own hint", async () => {
+    const h = harness(() => json({ message: "API token is invalid." }, 401), {
+      name: "my-ingest",
+      wording: { httpHints: { 401: "rotate the token in the vault" } },
+    });
+    await expect(h.client.fetchPage("p")).rejects.toThrow(
+      "notion GET /pages/p failed: 401  — rotate the token in the vault. Notion said:",
+    );
+    expect(h.requests).toHaveLength(1);
+  });
+
+  test("throttled past the budget halts, naming the client", async () => {
+    const h = harness(() => json({}, 429), { name: "my-ingest" });
+    await expect(h.client.describeDataSource("ds")).rejects.toThrow(
+      "my-ingest: GET /data_sources/ds rate-limited 3 times",
+    );
+  });
+
+  test("every request is a read: GET, or a POST that pages a query or search", async () => {
+    const h = harness((req) =>
+      req.path.startsWith("/pages/")
+        ? json({ id: "p", properties: {} })
+        : req.path.startsWith("/blocks/") && !req.path.includes("children")
+          ? json({ parent: { type: "page_id", page_id: "x" } })
+          : json({ results: [], has_more: false, next_cursor: null, data_sources: [] }),
+    );
+    const c = h.client;
+    await Promise.all([
+      c.listDataSources("d"),
+      c.query("d", null),
+      c.queryEdited("d", null),
+      c.describeDataSource("d"),
+      c.searchDataSources(null),
+      c.searchPages(null),
+      c.fetchPage("p"),
+      c.fetchBlockParent("b"),
+      c.fetchBlocks("p"),
+    ]);
+    for (const r of h.requests) {
+      if (r.method === "GET") continue;
+      expect(r.method).toBe("POST");
+      expect(r.path).toMatch(/^\/(data_sources\/d\/query|search)$/);
+    }
+  });
+});
+
+describe("pages and properties", () => {
+  test("fetchPage normalizes properties, folds archived and in_trash, keeps the parent verbatim, and dates a page with no edit time by the clock", async () => {
+    const h = harness(() =>
+      json({
+        id: "p-1",
+        in_trash: true,
+        properties: {
+          Name: { type: "title", title: [rt("Alpha")] },
+          Status: { type: "select", select: { name: "Live" } },
+          Files: { type: "files", files: [] },
+        },
+        parent: { type: "data_source_id", data_source_id: "ds", database_id: "db" },
+      }),
+    );
+    expect(await h.client.fetchPage("p-1")).toEqual({
+      id: "p-1",
+      url: "https://www.notion.so/p1",
+      lastEditedTime: "2026-03-01T00:00:00.000Z",
+      archived: true,
+      properties: {
+        Name: { type: "title", plainText: "Alpha" },
+        Status: { type: "select", name: "Live" },
+      },
+      parent: {
+        type: "data_source_id",
+        databaseId: "db",
+        dataSourceId: "ds",
+        pageId: undefined,
+        blockId: undefined,
+      },
+    });
+  });
+
+  test("normalizeProperty reads every supported type and drops empty scalars", () => {
+    const cases: [unknown, unknown][] = [
+      [
+        { type: "people", people: [{ id: "u" }, {}] },
+        { type: "people", userIds: ["u"] },
+      ],
+      [
+        { type: "date", date: { start: "2026-01-01" } },
+        { type: "date", start: "2026-01-01", end: null },
+      ],
+      [
+        { type: "multi_select", multi_select: [{ name: "a" }, { name: "b" }] },
+        { type: "multi_select", names: ["a", "b"] },
+      ],
+      [
+        { type: "number", number: 0 },
+        { type: "scalar", text: "0" },
+      ],
+      [{ type: "checkbox", checkbox: false }, null],
+      [
+        { type: "checkbox", checkbox: true },
+        { type: "scalar", text: "yes" },
+      ],
+      [
+        { type: "unique_id", unique_id: { prefix: "T", number: 7 } },
+        { type: "scalar", text: "T-7" },
+      ],
+      [
+        { type: "formula", formula: { type: "boolean", boolean: false } },
+        { type: "scalar", text: "false" },
+      ],
+      [
+        {
+          type: "rollup",
+          rollup: {
+            type: "array",
+            array: [
+              { type: "title", title: [rt("x")] },
+              { type: "number", number: 2 },
+            ],
+          },
+        },
+        { type: "scalar", text: "x, 2" },
+      ],
+      [{ type: "email", email: "  " }, null],
+      [{ type: "button" }, null],
+    ];
+    for (const [raw, want] of cases) expect(normalizeProperty(raw)).toEqual(want as never);
+  });
+
+  test("title, status and properties body read by type", () => {
+    const page: NotionPage = {
+      id: "p",
+      url: "u",
+      lastEditedTime: "t",
+      properties: {
+        Lang: { type: "select", name: "es" },
+        Status: { type: "select", name: "Draft" },
+        Name: { type: "title", plainText: "  " },
+        Owner: { type: "people", userIds: ["u1", "u2"] },
+        Note: { type: "rich_text", plainText: " hi " },
+      },
+    };
+    expect(titleOf(page)).toBe("(untitled)");
+    expect(titleOf(page, "untitled page")).toBe("untitled page");
+    expect(sourceStatusOf(page)).toBe("Draft");
+    expect(propertiesBody(page, new Map([["u2", "Bea"]]))).toBe(
+      "Lang: es\nStatus: Draft\nOwner: Bea\nNote: hi",
+    );
+  });
+
+  test("markdown quotes every line and numbers list items as 1.", () => {
+    const blocks: NotionBlock[] = [
+      { id: "q", type: "quote", plainText: "one\ntwo", mentions: [] },
+      { id: "n", type: "numbered_list_item", plainText: "first", mentions: [], depth: 1 },
+      { id: "m", type: "numbered_list_item", plainText: "sub", mentions: [], depth: 2 },
+    ];
+    expect(bodyOf(blocks, { markup: "markdown" })).toBe("> one\n> two\n\n1. first\n\n  1. sub");
+  });
+
+  test("plain markup ignores markdown-only fields, so a plain body never changes with them", () => {
+    const blocks: NotionBlock[] = [
+      { id: "a", type: "to_do", plainText: "x", mentions: [], checked: true, depth: 2 },
+      { id: "b", type: "divider", plainText: "", mentions: [] },
+    ];
+    expect(bodyOf(blocks)).toBe("x");
+  });
+});
+
+describe("notionConnector", () => {
+  const page = (id: string, edited: string, extra: Partial<NotionPage> = {}): NotionPage => ({
+    id,
+    url: `https://n.example/${id}`,
+    lastEditedTime: edited,
+    properties: { Name: { type: "title", plainText: id.toUpperCase() } },
+    parent: { type: "data_source_id", dataSourceId: "ds" },
+    ...extra,
+  });
+  function fakeClient(pages: NotionPage[][], malformed = 0) {
+    const calls: string[] = [];
+    const client: Pick<NotionHttpClient, "queryEdited" | "fetchPage" | "fetchBlocks"> = {
+      async queryEdited(_ds, cursor) {
+        calls.push(`query ${cursor}`);
+        const i = cursor === null ? 0 : Number(cursor);
+        return {
+          malformed: i === 0 ? malformed : 0,
+          results: pages[i] ?? [],
+          hasMore: i + 1 < pages.length,
+          nextCursor: i + 1 < pages.length ? String(i + 1) : null,
+        };
+      },
+      async fetchPage(id) {
+        calls.push(`page ${id}`);
+        return page(id, "2026-01-01T00:00:00.000Z");
+      },
+      async fetchBlocks(id) {
+        calls.push(`blocks ${id}`);
+        return id === "bare"
+          ? []
+          : [
+              { id: "h", type: "heading_2", plainText: "Part", mentions: [] },
+              {
+                id: "p",
+                type: "paragraph",
+                plainText: "text",
+                mentions: [{ type: "user", userId: "u1" }],
+              },
+            ];
+      },
+    };
+    return { client, calls };
+  }
+  const PAGES = [
+    [
+      page("e", "2026-03-05T10:00:00.000Z"),
+      page("trash", "2026-03-05T09:00:00.000Z", { archived: true }),
+      page("d", "2026-03-04T10:00:00.000Z"),
+    ],
+    [
+      page("undated", ""),
+      page("c", "2026-03-04T10:00:00.000Z"),
+      page("b", "2026-03-03T10:00:00.000Z"),
+    ],
+    [page("a", "2026-03-01T10:00:00.000Z")],
+  ];
+
+  test("from no cursor: every live row, oldest first, an undated row pinned first; trashed rows absent", async () => {
+    const { client } = fakeClient(PAGES);
+    const listing = await notionConnector({ client, dataSourceId: "ds" }).list(null);
+    expect(listing.refs.map((r) => [r.externalId, r.cursor])).toEqual([
+      ["undated", "1970-01-01T00:00:00.000Z"],
+      ["a", "2026-03-01T10:00:00.000Z"],
+      ["b", "2026-03-03T10:00:00.000Z"],
+      ["c", "2026-03-04T10:00:00.000Z"],
+      ["d", "2026-03-04T10:00:00.000Z"],
+      ["e", "2026-03-05T10:00:00.000Z"],
+    ]);
+    expect(listing.excluded).toBeUndefined();
+  });
+
+  test("from a watermark: stops at the first older row, keeps the watermark's own minute (>=)", async () => {
+    const { client, calls } = fakeClient(PAGES);
+    const listing = await notionConnector({ client, dataSourceId: "ds" }).list(
+      "2026-03-04T10:00:00.000Z",
+    );
+    expect(listing.refs.map((r) => r.externalId)).toEqual(["undated", "c", "d", "e"]);
+    expect(listing.refs[0]?.cursor).toBe("2026-03-04T10:00:00.000Z");
+    expect(calls).toEqual(["query null", "query 1"]);
+  });
+
+  test("malformed rows are excluded, so the listing cannot archive; a walk past the ceiling refuses", async () => {
+    const { client } = fakeClient(PAGES, 2);
+    expect((await notionConnector({ client, dataSourceId: "ds" }).list(null)).excluded).toEqual([
+      { reason: "malformed row", count: 2 },
+    ]);
+    await expect(
+      notionConnector({ client, dataSourceId: "ds", maxQueryPages: 2 }).list(null),
+    ).rejects.toThrow("walk exceeded 2 query pages");
+  });
+
+  test("fetch: listed page reused, body and meta from the blocks, hash over every field the mapping reads", async () => {
+    const { client, calls } = fakeClient(PAGES);
+    const c = notionConnector({ client, dataSourceId: "ds" });
+    const [ref] = (await c.list("2026-03-05T10:00:00.000Z")).refs;
+    calls.length = 0;
+    const r = await c.fetch(ref as never);
+    expect(calls).toEqual(["blocks e"]);
+    expect(r).toMatchObject({
+      nativeId: "e",
+      title: "E",
+      body: "## Part\n\ntext",
+      url: "https://n.example/e",
+      updatedAt: "2026-03-05T10:00:00.000Z",
+      meta: {
+        mentions: ["u1"],
+        anchors: [[0, "h"]],
+        parent: { type: "data_source_id", dataSourceId: "ds" },
+      },
+    });
+    expect(r.contentHash).toBe(contentHashOf(r));
+  });
+
+  test("fetch: a page read on a cache miss that is in the trash is refused", async () => {
+    const { client } = fakeClient(PAGES);
+    const c = notionConnector({
+      client: { ...client, fetchPage: async (id) => page(id, "t", { archived: true }) },
+      dataSourceId: "ds",
+    });
+    await expect(c.fetch({ externalId: "gone", cursor: null })).rejects.toThrow(
+      "in Notion's trash",
+    );
+  });
+
+  test("fetch: an unlisted id reads its page; a bodyless row's body is its properties", async () => {
+    const { client, calls } = fakeClient(PAGES);
+    const r = await notionConnector({ client, dataSourceId: "ds" }).fetch({
+      externalId: "bare",
+      cursor: null,
+    });
+    expect(calls).toEqual(["page bare", "blocks bare"]);
+    expect(r.body).toBe("");
+    const withProps = fakeClient(PAGES);
+    const p = await notionConnector({
+      client: {
+        ...withProps.client,
+        fetchPage: async () => ({
+          ...page("bare", "t"),
+          properties: {
+            Name: { type: "title", plainText: "B" },
+            Use: { type: "rich_text", plainText: "design" },
+          },
+        }),
+      },
+      dataSourceId: "ds",
+    }).fetch({ externalId: "bare", cursor: null });
+    expect(p.body).toBe("Use: design");
+  });
+});

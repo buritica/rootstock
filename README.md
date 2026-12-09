@@ -40,12 +40,13 @@ import { runGoldenCli, type GoldenSuite } from "@buritica/rootstock/golden";
 | `golden/bun-test` | v0.0.1 | Registers golden suites as `bun test` cases |
 | `graph` | next | The target graph layer (`docs/target.md`): the vocabulary, the schema template, chunks and reads, and the write unit (`writeUnit`): every graph write checked against the vocabulary, taken under one sorted set of transaction advisory locks with a bounded wait, compared before it is written, and audited with its undo payload when the audit sink is on. Edge rules, app extensions and a reverse body patch are options |
 | `retrieval` | v0.9.0 | Hybrid search pieces: `bm25Query` builds a top-K BM25 statement for a `lakebase_bm25` index (the `lakebase_text` Postgres extension), with an optional candidate `budget` (a `set local` run first, since the index caps candidates before SQL `limit`), and `reciprocalRankFusion` merges ranked lists whose scores are not comparable. The database needs the extension and a `lakebase_bm25` index built after the table is populated |
-| `runner` | v0.15.0 | The pull runner (`runPull`: fetch outside the transaction, a batch transaction per batch with its cursor, quarantine, a quota breaker, a run record, a `beforeSettle` hook for work that needs the whole listing), plan mode (`planPull`) and the queue drain (`drainQueue`) |
+| `runner` | v0.17.0 | The pull runner (`runPull`: fetch outside the transaction, a batch transaction per batch with its cursor, quarantine, a quota breaker, a run record, a `beforeSettle` hook for work that needs the whole listing), plan mode (`planPull`) and the queue drain (`drainQueue`) |
 | `source` | next | Sources on the target (`docs/target.md` §4): a connector and mapping on `runPull`, a push door, and listing reconciliation that archives behind a brake |
-| `serve` | v0.13.1 | An MCP server behind one `handle(req)`: `createMcpService` runs auth, Host/Origin checks, body limits, the refusal and serving buckets and a deadline in front of the SDK's entry, with every response byte that differs between servers named in a profile; one `registerTool` seam checks scopes, charges the per-tool buckets, concurrency groups and turn budget, and records every call; `installSeams` does the same for a stdio server; liveness, cached readiness probes and a draining shutdown; `serveSlice` for config |
-| `serve/auth` | v0.12.0 | `defineAuth`: one Better Auth instance as an MCP OAuth resource server (JWT, the MCP and CIMD plugins, magic link or Google sign-in, listed redirects, its rate limiter always on), the routes `serve` mounts, `verify` for the MCP path and `assertStoreReady` for startup |
+| `source/notion` | v0.17.2 | The Notion connector on the source contract (`docs/target.md` §4): `createNotionClient` (every call a read, paced by your bucket, 429s waited and 5xx retried through `retry`'s envelope; the HTTP call, clock and timeout signal injected), a depth-first block walk that labels Notion AI meeting notes and keeps going past refused or unshared subtrees, `bodyOf`/`bodyWithAnchors` (headings as Markdown lines with their offsets; `markup: "markdown"` adds list, to-do, code, quote and divider markup), visible omission markers by default (`omissions: "silent"` drops them), the property normalizer and readers (`titleOf`, `sourceStatusOf`, `dateOf`, `aiSummaryOf`, `propertiesBody`), and `notionConnector`: one data source listed by last edit from a watermark (`>=`, early stop, oldest first) with records hashed by `contentHashOf` |
+| `serve` | v0.17.1 | An MCP server behind one `handle(req)`: `createMcpService` runs auth, Host/Origin checks, body limits, the refusal and serving buckets and a deadline in front of the SDK's entry, with every response byte that differs between servers named in a profile; one `registerTool` seam checks scopes, charges the per-tool buckets, concurrency groups and turn budget, and records every call; `installSeams` does the same for a stdio server; liveness, cached readiness probes and a draining shutdown; `serveSlice` for config |
+| `serve/auth` | v0.17.0 | `defineAuth`: one Better Auth instance as an MCP OAuth resource server (JWT, the MCP and CIMD plugins, magic link or Google sign-in, listed redirects, its rate limiter always on), the routes `serve` mounts, `verify` for the MCP path and `assertStoreReady` for startup |
 | `tools` | next | The default MCP tool pack and its one result envelope (`docs/target.md` §7), with five levels an app extends it at |
-| `usage` | v0.14.0 | What a tool call cost and who made it: `postgresCallLog` batches call records into a table you name (rootstock's migration creates `rootstock.mcp_calls`) without ever delaying a call and prunes it to the slice's `callLog.retention` (0.14.0), `prometheusToolMetrics` counts handler calls, `createSpendCeiling` keeps a daily per-caller total (tokens or dollars) and refuses past it, `usageWiring` binds pricing (the `runs` price table) and error classes into `serve`; `usageSlice` for config |
+| `usage` | v0.17.0 | What a tool call cost and who made it: `postgresCallLog` batches call records into a table you name (rootstock's migration creates `rootstock.mcp_calls`) without ever delaying a call and prunes it to the slice's `callLog.retention` (0.14.0), `prometheusToolMetrics` counts handler calls, `createSpendCeiling` keeps a daily per-caller total (tokens or dollars) and refuses past it, `usageWiring` binds pricing (the `runs` price table) and error classes into `serve`; `usageSlice` for config |
 
 More arrive in phases. Phase 1 extractions must be byte-identical: each
 consumer adopts a module only where its goldens stay unchanged. Changes that
@@ -240,6 +241,11 @@ forward on 0.8.x only: an older line can never ship a migration there.
 - **Write cursors under the run lock.** `setCursor` has no compare-and-set:
   two writers race and the last one wins. Hold the run lock for the source
   whose cursor you advance.
+- **Import legacy cursors once.** `importCursors(sql, table, [{ name, value }],
+  { overwrite? })` writes them in one statement (all or none), keeps a name
+  that already has a cursor unless `overwrite: true`, and returns `{ inserted,
+  kept, overwritten }`. Entries are checked as `setCursor` checks them, and a
+  repeated name refuses, before any I/O.
 
 ### Run record
 
@@ -315,7 +321,10 @@ forward on 0.8.x only: an older line can never ship a migration there.
   without calling it clears the count; other throws leave it. At the
   breaker's limit the batch commits through that ref, the cursor lands on
   it, and the run settles `failed` (`quota`), even when that ref was the
-  listing's last. Nothing already paid for is rolled back.
+  listing's last. Nothing already paid for is rolled back. `quota: {
+  breaker: "<name>", isQuota }` is shorthand for a `make` that builds
+  `consecutiveBreaker(name, runs, deps.runs)`; either way each run gets a
+  fresh breaker.
 - **Work that needs the listing to be over goes in `beforeSettle`.**
   Retracting what a source no longer lists can only run once the listing is
   done. `beforeSettle(ctx)` runs once, after every batch committed and the
@@ -327,6 +336,9 @@ forward on 0.8.x only: an older line can never ship a migration there.
   running). `ctx.count(name, n)` and `ctx.meter(...)` land on the row when it
   settles (`counts`, `tokens`); unlike a load's context, a bad call throws,
   and so does a count of the runner's own `fetched` or `repointed`.
+  `ctx.reason(text)` gives a run that settles `ok` a row `reason` (what the
+  hook declined to do, say); the last call wins, and a failed run keeps its
+  failure's reason.
 - **The hook is not called on a failed run.** It is called on an empty
   listing, and on an incremental run whose listing started from a cursor:
   `ctx.backfill` flags a window, but only the source knows whether any other
@@ -343,7 +355,11 @@ forward on 0.8.x only: an older line can never ship a migration there.
   context refuses calls after the hook returns.
 - **Meter from the load.** `ctx.meter` and `ctx.count` forward to the run
   at once. A refusal from `runs` emits `runner.settle_refused` and never
-  fails the load. They are not undone when the batch rolls back.
+  fails the load. They are not undone when the batch rolls back. Code deep
+  in a load that has no `ctx` reads it with `currentLoadContext()` (set
+  around each `load`, `tryRepoint` and `planLoad` call, across their
+  awaits), or meters with `meterCurrent(model, input, output, opts?)`, which
+  does nothing outside a load or in a plan.
 - **`quarantined` counts duplicates too.** A repeat of an id already
   processed in the run counts as quarantined without a quarantine row, so
   the report's `quarantined` can exceed the rows written to the table.
@@ -376,7 +392,9 @@ forward on 0.8.x only: an older line can never ship a migration there.
   `planLoad` gets the docs that would load inside a READ ONLY transaction,
   opened after the batch's fetches, that always rolls back. `maxRefs` plans
   only the first refs (`truncated: true`); `cursor.wouldStore` is then the
-  cursor after the planned refs, not what a full run would store.
+  cursor after the planned refs, not what a full run would store. A plan's
+  source needs no `load` (`PlanSource`). `PULL_BOUNDS` holds the bounds both
+  functions accept for `batchSize` and `fetchConcurrency`.
 - **`drainQueue` holds one lock per source.** It takes each source's lock
   without waiting (a refusal `isHeld` recognises skips the source; any other
   propagates), claims a batch, and acks or fails each row, with one archival
@@ -386,7 +404,9 @@ forward on 0.8.x only: an older line can never ship a migration there.
   row whose ack or fail was contended, stay claimed until the claim expires
   (`leftClaimed` counts them). A throw from `record.start` ends the source
   as a `queue` failure, its claimed rows likewise left claimed. A lock
-  whose teardown throws emits `drain.release_failed` and pages.
+  whose teardown throws emits `drain.release_failed` and pages, and no
+  later source is drained (`drain.sources_stopped`, reason
+  `release-failed`).
   Failing a held row charges it an attempt and its backoff, as a reclaim
   would, so a stop near `maxAttempts` can dead-letter rows no handler saw.
 - **A killed drain's record is settled by the next drain that claims rows.**
@@ -564,7 +584,16 @@ process.on("SIGTERM", async () => {
   that differs between servers: the SDK entry (JSON transport or the
   stateless handler), which non-POST methods authenticate first, body
   limits per caller kind, the deadline, Host/Origin rules and each refusal's
-  exact bytes. Every field is required; nothing defaults.
+  exact bytes. Every field is required; nothing defaults, except the
+  optional switches added since 0.17.0 (`logRequestId`, `jwksCacheMs`),
+  whose absence keeps 0.16.0's behavior.
+- **Both entries serve 2026-07-28 clients** (0.17.1). The JSON transport answers a
+  2025-era request itself, byte for byte as before, and hands a request
+  that claims a later revision (the `MCP-Protocol-Version` header or the
+  per-request `_meta` envelope) to the SDK's modern-only handler, with JSON
+  answers and the same deadline. Only such a header lets a request skip
+  the transport's Accept check; a 2025-era or unparsable body still gets
+  the 406.
 - **A tool's throw can stay on the server.** `toolThrow: "generic"` answers
   a handler's throw with `{"error":"<tool> failed"}` (`isError: true`), so a
   database driver's message (SQL, parameters) never reaches the client;
@@ -595,13 +624,53 @@ process.on("SIGTERM", async () => {
 - **A deadline needs the JSON transport.** `deadlineMs` with
   `entry.kind: "handler"` is refused at `createMcpService`; set it to null
   there.
-- **No `serve.started` line, no request id.** The service logs no start
-  line and `serve.request` carries no request id, because either would move
-  a consumer's existing log goldens. `hooks.requestFields` adds fields of
-  your own.
+- **No `serve.started` line; a request id only when asked.** The service
+  logs no start line, and by default `serve.request` carries no request id,
+  because either would move a consumer's existing log goldens.
+  `profile.logRequestId: true` (0.17.0) puts `requestId` (the tools'
+  `ctx.requestId`, minted as the exchange starts) on the lines that end an
+  MCP-path exchange: `serve.request`, `serve.request_failed`,
+  `serve.bad_request`, `serve.unauthorized` and `serve.auth_threw`.
+  `hooks.requestFields` adds fields of your own.
+- **Severity is a lookup, not a field.** Log payloads carry no level.
+  `eventSeverity(event)` (from `serve` or `usage`, 0.17.0) answers `"error"`
+  for `ERROR_EVENTS` (a lost answer, record or send: `serve.request_failed`,
+  `serve.uncaught`, `serve.auth_threw`, `serve.tool_threw`,
+  `usage.sink_failed`, `usage.call_log_failed`, `usage.call_log_dropped`,
+  `usage.call_log_prune_failed`, `usage.spend_record_failed`,
+  `usage.spend_write_failed`, `auth.magic_link_send_failed`), `"warn"` for a
+  degraded path that lost nothing (a probe failing, a rate limit, a scope
+  resolve falling back) and `"info"` otherwise. Call it with rootstock's
+  name: an event renamed through `logNames` is not recognized.
+- **`resolveScopes` runs after the serving check** (0.17.0): a caller over
+  its serving bucket gets the 429 without a resolve.
 - **`handle` answers `null` for a path it does not own** when the profile
   sets `passUnknown`; otherwise it answers the profile's 404. Mount
   `liveness` and `readiness` on your own routes, before `handle`.
+- **Readiness fails closed.** A gating probe that answers nothing (a
+  timeout, a throw, a skip while one is pending) reads `"unreachable"` and
+  answers 503, as `db` does; its next answer logs `serve.ready_recovered`
+  with `{ probe }`. A non-gating probe that answers nothing is omitted.
+  `timing.logRepeatMs` (default 0, every failure logs) throttles a probe's
+  failure logs: the first of a streak logs, repeats inside the window are
+  counted into the next log's `suppressed`.
+- **A migrations field is three calls.** `migrationsReader(transactor,
+  config.migrate, sources, { statementTimeoutMs?, okTtlMs?, clock? })`
+  (`./migrate`) reads the status through any transactor, optionally in one
+  read-only transaction with `SET LOCAL statement_timeout`, optionally
+  reusing a ready status for `okTtlMs`; `migrationsProbe` turns it into the
+  field. For another database, `probePool({ client: config.client, connect:
+  { driver: "bun-sql", open: (o) => new SQL(url, o) }, reader })` opens a
+  dedicated client from the `probe` profile and returns `{ read, close }`:
+
+  ```ts
+  const auth = probePool({
+    client: config.client,
+    connect: { driver: "bun-sql", open: (o) => new SQL(authUrl, o) },
+    reader: (t) => migrationsProbe(migrationsReader(t, config.migrate, authSources)),
+  });
+  readiness({ ...rest, probes: { authMigrations: { read: auth.read, gates: true } } });
+  ```
 - **Every tool goes through one seam.** `registerTools` gets an `McpServer`
   whose `registerTool` checks the caller's scopes against `toolScopes`,
   charges the per-tool bucket, concurrency group and turn budget, and hands
@@ -611,7 +680,15 @@ process.on("SIGTERM", async () => {
 - **Auth routes are served for you.** With `auth`, the profile's
   `authPrefixes` (the well-known metadata and Better Auth's API, `/jwks`
   unmetered), `/login`, `/consent` and the assets go to the auth layer, and
-  `profile.mcpPath` runs `auth.verify`. `credentials` admits static bearer
+  `profile.mcpPath` runs `auth.verify`. `profile.jwksCacheMs` (0.17.0,
+  default 0, off) keeps the JWKS route's 200 in memory: one read of the
+  auth store per TTL, concurrent misses sharing it, a failed read never
+  kept, each answer sent with `Cache-Control: public, max-age=<TTL s>`; a
+  rotated key reaches verifiers after at most the TTL. Better Auth 1.7.17's
+  verifier keeps a fetched JWKS for five minutes, but its `/jwks` endpoint
+  reads the store on every hit. `defineAuth`'s `cimdFetch` (0.17.0) replaces
+  the CIMD plugin's SSRF-safe fetcher (the default), for tests or a runtime
+  with its own network boundary. `credentials` admits static bearer
   tokens ahead of OAuth. A `node:http` server that serves Better Auth itself
   (`toNodeHandler(auth.instance)`) wraps each response with
   `auth.wrapNodeAuthResponse` to get the same headers and 429 log. Better
@@ -700,6 +777,37 @@ process.on("SIGTERM", async () => {
   `exhausted`), which the slice does not hold. The slice refuses
   some values the runtime would take but that never work (a fractional
   bucket capacity, a probe timeout under 1 ms).
+
+## Upgrading to 0.17.0
+
+Every new switch is optional and off by default. These change behavior on a
+plain bump:
+
+- **Readiness fails closed (D116).** A gating probe that gives no answer
+  (timeout, throw, or skipped while a slow read is pending) now reads
+  `"unreachable"` and makes `/ready` answer 503. Before, it was left out and
+  readiness stayed 200. Non-gating probes are still left out.
+- **A drain stops at the first lock-release failure (D118).** After
+  `drain.release_failed`, later sources are not drained
+  (`drain.sources_stopped`, reason `release-failed`).
+- **Migration sources must be in id order (#38).** `validateSources`, and so
+  `status`, `apply` and the readiness migrations probe, refuse a filename or
+  rootstock tracker whose migrations are not sorted by id
+  (`ERR_ROOTSTOCK_MIG_SRC`). `sqlFolder` and `rootstockSource` already sort;
+  a hand-built or concatenated list must be sorted.
+- **`forEachBounded` drains on an iterable throw (#28).** A throw from the
+  iterable's `next()` (or a malformed result) now waits for in-flight items,
+  then rejects with that error. Before, it rejected at once while items still
+  ran. Arrays never throw from `next()`.
+- **OAuth scopes resolve after the serving check.** A request refused by the
+  serving bucket no longer calls `resolveScopes`.
+
+New, opt-in: `logRequestId` and `jwksCacheMs` on the serve profile,
+`logRepeatMs` on probe timing, `eventSeverity` / `ERROR_EVENTS` for log
+sinks, `migrationsReader` and `isMigrationReady` (`migrate`), `probePool`
+(`serve`), `cimdFetch` on `defineAuth`, `BeforeSettleContext.reason`,
+`currentLoadContext` / `meterCurrent`, `PULL_BOUNDS`, plan-only sources,
+`quota: { breaker, isQuota }`, and `importCursors` (`queue`).
 
 ## Rules
 

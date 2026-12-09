@@ -65,9 +65,20 @@ const parts = (n: unknown): number => (intIn(n, 0, Number.MAX_SAFE_INTEGER) ? n 
 /** The drain's state shared across sources: one cap, one contention streak. */
 interface Shared {
   archived: number;
-  capped: boolean;
   contendedRun: number;
+  /**
+   * The contention brake tripped. Kept apart from `stop`: the row loop jams
+   * on it even after the cap has tripped.
+   */
   jammed: boolean;
+  /**
+   * Why no later source is drained. `archival-cap` overwrites any other stop;
+   * otherwise the first one recorded stays, so a jam in a source's row loop
+   * outranks a release failure at that source's teardown.
+   */
+  stop?: "archival-cap" | "queue-jammed" | "release-failed";
+  /** The source whose teardown recorded `release-failed`, for `drain.sources_stopped`'s `after`. */
+  releaseFailed?: string;
 }
 
 /**
@@ -83,7 +94,7 @@ export async function drainQueue<T, L extends DrainLock>(
 ): Promise<DrainReport> {
   check(input);
   const emit = (e: RunnerEvent): void => safeHook(deps.onEvent, e);
-  const shared: Shared = { archived: 0, capped: false, contendedRun: 0, jammed: false };
+  const shared: Shared = { archived: 0, contendedRun: 0, jammed: false };
   const drains: SourceDrain[] = [];
   let status: 0 | 1 = 0;
 
@@ -92,11 +103,14 @@ export async function drainQueue<T, L extends DrainLock>(
       emit({ type: "drain.no_handler", source: src.source });
       continue;
     }
-    if (shared.capped || shared.jammed || input.interrupted()) {
+    if (shared.stop !== undefined || input.interrupted()) {
       emit({
         type: "drain.sources_stopped",
         source: src.source,
-        reason: shared.capped ? "archival-cap" : shared.jammed ? "queue-jammed" : "interrupted",
+        reason: shared.stop ?? "interrupted",
+        ...(shared.stop === "release-failed" && shared.releaseFailed !== undefined
+          ? { after: shared.releaseFailed }
+          : {}),
       });
       status = 1;
       break;
@@ -170,7 +184,7 @@ async function drainSource<T, L extends DrainLock>(
         : firstFailure(drain, {
             stopped: state.stopped,
             jammed: state.jammed,
-            capped: shared.capped,
+            capped: shared.stop === "archival-cap",
             allFailed,
             archived: shared.archived,
             cap: i.maxArchivals,
@@ -196,6 +210,8 @@ async function drainSource<T, L extends DrainLock>(
     }
   })();
   // Teardown never throws past the drain: a lost report would hide acked rows.
+  // A failed one stops the drain before the next source: the lock may still
+  // be held, so the drain pages rather than take on more work beside it.
   let clean = true;
   try {
     lock.stopKeepalive();
@@ -208,6 +224,10 @@ async function drainSource<T, L extends DrainLock>(
   } catch (error) {
     clean = false;
     emit({ type: "drain.release_failed", source, error });
+  }
+  if (!clean && shared.stop === undefined) {
+    shared.stop = "release-failed";
+    shared.releaseFailed = source;
   }
   return page || !clean;
 }
@@ -260,7 +280,10 @@ async function rowLoop<T, L extends DrainLock>(
       if (pgCode(err) !== "55P03") throw err;
       drain.contended += 1;
       shared.contendedRun += 1;
-      if (shared.contendedRun >= i.contendedBrake) shared.jammed = true;
+      if (shared.contendedRun >= i.contendedBrake) {
+        shared.jammed = true;
+        shared.stop ??= "queue-jammed";
+      }
       emit({ type: "drain.row_contended", source, key: row.key, operation });
       return undefined;
     }
@@ -297,8 +320,8 @@ async function rowLoop<T, L extends DrainLock>(
     drain.archived += n;
   };
   const trip = (remaining: number): void => {
-    if (shared.capped || shared.archived < i.maxArchivals) return;
-    shared.capped = true;
+    if (shared.stop === "archival-cap" || shared.archived < i.maxArchivals) return;
+    shared.stop = "archival-cap";
     emit({
       type: "drain.archival_cap",
       source,
@@ -322,8 +345,9 @@ async function rowLoop<T, L extends DrainLock>(
         remaining: rows.length - at,
       });
     }
-    if (shared.capped || state.stopped || state.fatal.set) {
-      const why: HeldWhy = shared.capped ? "capped" : state.stopped ? "interrupted" : "aborted";
+    const capped = shared.stop === "archival-cap";
+    if (capped || state.stopped || state.fatal.set) {
+      const why: HeldWhy = capped ? "capped" : state.stopped ? "interrupted" : "aborted";
       await failRow(row, i.heldClass[why]);
       continue;
     }

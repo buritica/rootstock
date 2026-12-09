@@ -11,6 +11,7 @@ test("queue exports exactly the frozen surface", async () => {
     "extendClaim",
     "fail",
     "getCursor",
+    "importCursors",
     "listDead",
     "queueErrorCode",
     "queueSlice",

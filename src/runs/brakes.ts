@@ -1,4 +1,4 @@
-import { intIn, own, q } from "../internal/slice.ts";
+import { declaredEntry, intIn, q } from "../internal/slice.ts";
 import { refusals } from "./errors.ts";
 import { type BrakeJudgement, emitter, type RunsDeps, type ScopeJudgement } from "./events.ts";
 import type { RunRow } from "./record.ts";
@@ -18,7 +18,7 @@ export function declared<T>(
   map: Readonly<Record<string, T>>,
   name: string,
 ): T {
-  const entry = typeof name === "string" ? own(map, name) : undefined;
+  const entry = declaredEntry(map, name);
   if (entry === undefined) {
     throw refusals.input(
       `${fn}(${q(name)}): not a ${what} this slice declares — declared: ${Object.keys(map).join(", ")}`,

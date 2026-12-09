@@ -231,6 +231,12 @@ describe("defineAuth refuses at build", () => {
     expect(err.message).toContain("is not a known key");
   });
 
+  test("cimdFetch, when given, must be a function", () => {
+    const err = build("owner", (o) => ({ ...o, cimdFetch: "fetch" as never }));
+    expect(err.code).toBe(CODE);
+    expect(err.message).toContain("cimdFetch must be a function");
+  });
+
   test("a social client secret is never echoed", () => {
     const err = build("social", (o) => ({ ...o, signIn: { ...o.signIn, clientId: "" } }));
     expect(err.message).not.toContain("client-secret-value");

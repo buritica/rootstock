@@ -11,7 +11,8 @@ to graph writes, its prompts and rules, its policy numbers, its domain tools
 and its eval questions.
 
 The layers are the package subpaths `@buritica/rootstock/graph`, `/source`
-and `/tools`.
+and `/tools`; connectors sit under `/source`, the first being
+`/source/notion` (§4, Connectors).
 
 ## 1. Graph schema
 
@@ -209,6 +210,12 @@ skip. A holder in another language must produce the same bytes.
   is the whole surface, never a page: one larger than the app's
   `maxEntries`, or with any malformed entry, is refused whole, since it is
   the one input that archives.
+- **Connectors.** `@buritica/rootstock/source/notion` is the first:
+  `notionConnector` lists one Notion data source by last edit from a
+  watermark and fetches each row as a record (body from its blocks, or its
+  properties when the blocks are empty; meta carries the properties, the
+  parent, mentioned user ids and heading anchors). The client and renderer
+  under it are exported on their own for an app whose listing is its own.
 - **Pull feeds** (a holder serves an append-only, cursor-paged feed that the
   app pulls: opaque cursor, a lookahead `hasMore`, edits and deletes as their
   own event stream, a bearer token or no endpoint) are a documented pattern
@@ -267,6 +274,29 @@ BM25 is a strategy an app selects where its database supports it. The
 result also carries `fused` (reciprocal rank fusion by entity; each hit
 carries the best-ranked passage any leg found for it), `truncated` per leg
 and `coverage` (active chunks, embedded, whether the query was embedded).
+
+**Builders for an app's own tables** (`@buritica/rootstock/retrieval`). An
+app that has not moved onto the target schema still builds its legs from
+the same pieces, so the forms above mean one thing everywhere. Each builder
+returns a fragment (text with `$n` placeholders and its bound values) that
+composes through the `sql` tag and runs on any client (`unsafe(text, params)`,
+or `toParts` for a query builder):
+
+| Piece | What it is |
+|---|---|
+| `tsquery(q, form, { config, normalize, anySpelling })` | `all` is `plainto_tsquery`; `any` ORs the same lexemes. Spellings of `any`: `cast` (default, what `search` runs), `reparse` (re-normalizes each lexeme through `to_tsquery`), and `tsqueryAnyOfLexemes` (one `plainto_tsquery` per lexeme from `lexemesOf`, which keeps a compound word's own AND). They can match differently, so an app names the one its goldens were recorded with. The query text is always bound. |
+| `lexicalRanked` | One lexical leg: match on any configuration's tsvector, rank by the best (`ts_rank_cd` by default, or `ts_rank`, with an optional normalization flag), ordered by rank then the app's tiebreak. |
+| `allThenAny` | Runs `all`, then `any` only when `all` matched nothing; answers with the form that ran. An app can veto the fallback (a one-word miss is an honest miss) or make it best-effort (a timed-out fallback keeps the empty `all` answer). |
+| `vectorRanked`, `vectorLiteral` | One vector leg: cosine over a `vector` or `halfvec` column, ordered by the distance expression itself so an ANN index can serve it; the score is the distance or `1 - distance`. The literal refuses a non-finite value or a wrong width. |
+| `groupByBest` | Ranked rows (chunks) collapsed to one entry per owner (document), in the order of each owner's best row, keeping up to N members. |
+| `cutLeg`, `Leg` | A leg fetched with `limit + 1`, cut to `limit`, with `truncated`; the leg's shape in the envelope (`items`, `truncated`, and `mode` on a lexical leg). |
+| `bm25Scoped`, `bm25ScopedResult`, `decideBm25`, `bm25IndexesFound` | BM25, a strategy for a database host that ships the extension (D160), never the default: the index's top-K with the app's scope applied on the join after it (inside, the scope only spends the candidate budget), `incomplete` when the scope cut a full top-K short, and the boot decision (use it, fall back where the extension cannot exist, refuse to start where it should exist and does not). |
+
+Legs stay separate lists; fusion (`reciprocalRankFusion`) is its own list
+and never replaces them. Moving an app onto a builder changes no answer,
+and its goldens prove it. A different default (an app switching `all` to
+`all-then-any`, a different `any` spelling, BM25 on) is a measured change of
+its own (§8, D148).
 
 Graph reads: `readEntity`, `neighborhood` (both directions, depth 1 or 2,
 capped in nodes and in edges read per hop), `contextPack` (entity, body cut to a limit, neighbors, citations),

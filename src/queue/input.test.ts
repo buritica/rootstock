@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Sql, Transactor } from "../db/index.ts";
-import { getCursor, setCursor, touchCursor } from "./cursors.ts";
+import { getCursor, importCursors, setCursor, touchCursor } from "./cursors.ts";
 import { RootstockQueueError } from "./errors.ts";
 import type { QueueEvent } from "./events.ts";
 import { QUEUE_INPUT } from "./fixtures.test-support.ts";
@@ -480,6 +480,22 @@ describe("QI1: cursor reasons", () => {
     await expect(touchCursor(noSql, jsonT, "n", { n: Number.NaN })).rejects.toThrow(
       "rootstock queue: cursor value must be a JSON value",
     );
+  });
+
+  test("importCursors: non-array entries is a plain INPUT refusal, not a name reason", async () => {
+    const events: QueueEvent[] = [];
+    let err: unknown;
+    try {
+      await importCursors(noSql, jsonT, "x" as never, {}, { onEvent: (e) => events.push(e) });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(RootstockQueueError);
+    const q = err as RootstockQueueError;
+    expect(q.code).toBe("ERR_ROOTSTOCK_QUEUE_INPUT");
+    expect(q.reason).toBeUndefined();
+    expect(q.detail).toBe('importCursors(): entries must be an array of { name, value } — got "x"');
+    expect(events).toEqual([]);
   });
 
   test("a text cursor value or a name with a lone surrogate refuses", async () => {

@@ -23,6 +23,11 @@ export function isPositiveInteger(v: unknown): v is number {
   return typeof v === "number" && Number.isInteger(v) && v > 0;
 }
 
+/** A non-negative safe integer. */
+export function isNonNegativeInteger(v: unknown): v is number {
+  return typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+}
+
 /** Never throws: an error's class for a log line, never its message. */
 export function className(err: unknown): string {
   try {
