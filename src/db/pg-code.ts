@@ -33,3 +33,37 @@ export function pgCode(err: unknown): string | undefined {
     return undefined;
   }
 }
+
+/** SQLSTATEs of a lost connection (§20 A13). */
+const CONNECTION_STATE = /^(08...|57P0[1235]|25P03)$/;
+/** postgres.js and Bun.SQL codes, and socket errnos, of a lost connection with no SQLSTATE. */
+const CONNECTION_CODE =
+  /^(CONNECTION_(CLOSED|ENDED|DESTROYED)|CONNECT_TIMEOUT|ERR_POSTGRES_(CONNECTION_CLOSED|CONNECTION_TIMEOUT|IDLE_TIMEOUT|LIFETIME_TIMEOUT)|ECONNRESET|ECONNREFUSED|ECONNABORTED|EPIPE|ETIMEDOUT|ENOTCONN|EHOSTUNREACH|ENETUNREACH)$/;
+
+/**
+ * Whether `err` is a lost connection: a SQLSTATE of class 08, 57P01–03, 57P05 or 25P03 (the session was closed), or
+ * a postgres.js, Bun.SQL or socket code on its cause chain. Never throws.
+ */
+export function connectionLost(err: unknown): boolean {
+  // Driver and socket codes first: pgCode reads any 5-character code, EPIPE
+  // included, as a SQLSTATE.
+  let current: unknown = err;
+  for (let hop = 0; hop < 5; hop += 1) {
+    if (typeof current !== "object" || current === null) break;
+    try {
+      const { code, errno, cause } = current as {
+        code?: unknown;
+        errno?: unknown;
+        cause?: unknown;
+      };
+      if (typeof code === "string" && CONNECTION_CODE.test(code)) return true;
+      if (typeof errno === "string" && CONNECTION_CODE.test(errno)) return true;
+      if (cause === undefined || cause === current) break;
+      current = cause;
+    } catch {
+      break;
+    }
+  }
+  const state = pgCode(err);
+  return state !== undefined && CONNECTION_STATE.test(state);
+}

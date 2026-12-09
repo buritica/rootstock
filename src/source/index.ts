@@ -12,7 +12,7 @@
  * that reads a source the app cannot reach (a person's machine) uses. Both
  * doors share one listing-safety rule, `decideArchival`.
  */
-import { pgCode, type Sql, type TxSql } from "../db/index.ts";
+import { connectionLost, pgCode, type Sql, type TxSql } from "../db/index.ts";
 import { type Chunker, writeChunks } from "../graph/chunks.ts";
 import { type GraphSpec, graphSpec, table } from "../graph/schema.ts";
 import { iso, stableJson } from "../graph/sql.ts";
@@ -194,6 +194,7 @@ async function loadRecord(
     );
   }
   const results = await o.unit.apply(tx, o.actor, mapped.ops);
+  await retireRepointed(tx, o, results);
   if (mapped.chunk) {
     const ent = mapped.chunk.entity;
     const hit = mapped.ops.findIndex(
@@ -203,6 +204,60 @@ async function loadRecord(
     if (!id) throw new Error(`mapping chunks ${ent.kind}/${ent.slug}, which its ops do not upsert`);
     await writeChunks(tx, o.spec, id, mapped.chunk.body, o.chunker);
   }
+}
+
+/**
+ * A ref the mapping moved to another entity leaves the old one behind; retire
+ * it once no ref points at it (`unlessActiveRefs`, checked under its lock),
+ * unless the same call upserts it, so a renamed record never stays
+ * searchable twice. A second
+ * write-unit call: two renames crossing in opposite directions can contend,
+ * which answers `retry`, never a wrong write.
+ */
+async function retireRepointed(
+  tx: TxSql,
+  o: Pick<GraphSourceOptions, "spec" | "unit" | "actor">,
+  results: readonly {
+    readonly op: string;
+    readonly id: string | null;
+    readonly repointedFrom?: string;
+  }[],
+): Promise<void> {
+  // An entity this same call upserts is one the mapping still wants.
+  const kept = new Set(
+    results.flatMap((r) =>
+      r.id && (r.op === "upsertEntity" || r.op === "updateEntity" || r.op === "unarchiveEntity")
+        ? [r.id]
+        : [],
+    ),
+  );
+  const ids = [
+    ...new Set(
+      results.flatMap((r) =>
+        r.repointedFrom && !kept.has(r.repointedFrom) ? [r.repointedFrom] : [],
+      ),
+    ),
+  ];
+  if (ids.length === 0) return;
+  const rows = await tx.unsafe<{ id: string; kind: string; slug: string }>(
+    `SELECT id, kind, slug FROM ${table(o.spec, "entities")}
+      WHERE archived_at IS NULL AND id IN (SELECT (jsonb_array_elements_text($1::text::jsonb))::uuid)
+      ORDER BY id`,
+    [JSON.stringify(ids)],
+  );
+  if (rows.length === 0) return;
+  await o.unit.apply(
+    tx,
+    o.actor,
+    rows.map((r) => ({
+      op: "archiveEntity" as const,
+      kind: r.kind,
+      slug: r.slug,
+      id: r.id,
+      unlessActiveRefs: true,
+      reason: "its ref moved to another entity",
+    })),
+  );
 }
 
 async function storedHashes(
@@ -449,21 +504,44 @@ function positiveInts(where: string, limits: Readonly<Record<string, number>>): 
   }
 }
 
+/** SQLSTATEs a later attempt can outlive: serialization, deadlock, lock and resource waits, a timeout. */
+const RETRY = new Set([
+  "40001",
+  "40P01",
+  "55P03",
+  "55006",
+  "53100",
+  "53200",
+  "53300",
+  "57014",
+  "58030",
+]);
 /**
- * What a failed record's write means for the holder. A refusal, a broken
- * value or a mapping that throws is the record's own fault (`error`); lock
- * contention and any other database failure (a timeout, a lost connection)
- * is worth sending again (`retry`). The reason is short and never carries
- * database text.
+ * SQLSTATE classes that are the deployment's fault, not the record's, and
+ * hit every record alike: a dead transaction (25), a schema or privilege the
+ * code does not match (42, 3F, 28), a feature the database lacks (0A).
  */
-function verdictOf(err: unknown): { status: "retry" | "error"; reason: string } {
+const PUSH_WIDE = new Set(["25", "42", "3F", "28", "0A"]);
+
+/**
+ * What a failed record's write means for the holder. `fatal`: the push
+ * itself cannot go on (a lost connection, a dead transaction, a database
+ * the code does not match), so `receivePush` rethrows and the holder sees
+ * the whole push fail, never a corpus of records called bad. `retry`: lock
+ * contention or a transient wait; send it again. `error`: the record's own
+ * fault (refused, broken, its mapping threw, the database rejects its
+ * values). The reason is short and never carries database text.
+ */
+function verdictOf(err: unknown): { status: "retry" | "error" | "fatal"; reason: string } {
   if (err instanceof WriteContentionError) return { status: "retry", reason: "write contention" };
   if (err instanceof WriteRefusedError) return { status: "error", reason: err.message };
+  if (connectionLost(err)) return { status: "fatal", reason: "lost the database connection" };
   const code = pgCode(err);
   if (code !== undefined) {
-    return code.startsWith("23") || code.startsWith("22")
-      ? { status: "error", reason: `the database refused the record (SQLSTATE ${code})` }
-      : { status: "retry", reason: `database error (SQLSTATE ${code})` };
+    if (RETRY.has(code)) return { status: "retry", reason: `database error (SQLSTATE ${code})` };
+    if (PUSH_WIDE.has(code.slice(0, 2)))
+      return { status: "fatal", reason: `database error (SQLSTATE ${code})` };
+    return { status: "error", reason: `the database refused the record (SQLSTATE ${code})` };
   }
   return { status: "error", reason: "the record could not be mapped or written" };
 }
@@ -528,7 +606,9 @@ export async function receivePush(
         results[at] = { id: r.id, status: "indexed" };
       } catch (err) {
         const v = verdictOf(err);
-        results[at] = { id: r.id, ...v };
+        // The push cannot go on: fail it whole, so nothing reads as indexed.
+        if (v.status === "fatal") throw err;
+        results[at] = { id: r.id, status: v.status, reason: v.reason };
         door.onRecordError?.(r.id, v.status, err);
       }
     }
