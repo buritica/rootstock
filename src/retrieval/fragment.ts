@@ -20,9 +20,13 @@
  */
 import { quoteIdentifier } from "../db/quote-identifier.ts";
 
+const FRAGMENT = Symbol("rootstock.fragment");
+
+/** Build one with the `sql` tag, or {@link fragment} from text and params. */
 export interface Fragment {
   readonly text: string;
   readonly params: readonly unknown[];
+  readonly [FRAGMENT]: true;
 }
 
 const TRUSTED = Symbol("rootstock.trusted");
@@ -55,20 +59,42 @@ export function ident(name: string): Trusted {
   return trusted(parts.map(quoteIdentifier).join("."));
 }
 
+/**
+ * A fragment from statement text whose `$n` placeholders each name one of
+ * `params` (every one of them used), such as a statement another builder
+ * returned. The brand is why an ordinary object bound as a value is never
+ * mistaken for a fragment and spliced.
+ */
+export function fragment(text: string, params: readonly unknown[]): Fragment {
+  const used = new Set<number>();
+  for (const m of text.matchAll(PLACEHOLDER)) {
+    const n = Number(m[1]);
+    if (n < 1 || n > params.length) {
+      throw new Error(`rootstock sql: $${n} has no parameter (${params.length} given)`);
+    }
+    used.add(n);
+  }
+  if (used.size !== params.length) {
+    throw new Error(`rootstock sql: ${params.length - used.size} parameter(s) not in the text`);
+  }
+  return { text, params: [...params], [FRAGMENT]: true };
+}
+
 export function isFragment(value: unknown): value is Fragment {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as Fragment).text === "string" &&
-    Array.isArray((value as Fragment).params)
-  );
+  return typeof value === "object" && value !== null && FRAGMENT in value;
 }
 
 function isTrusted(value: unknown): value is Trusted {
   return typeof value === "object" && value !== null && TRUSTED in value;
 }
 
-function splice(into: { text: string; params: unknown[] }, value: unknown): void {
+type Building = { text: string; params: unknown[] };
+
+function done(b: Building): Fragment {
+  return { text: b.text, params: b.params, [FRAGMENT]: true };
+}
+
+function splice(into: Building, value: unknown): void {
   if (isTrusted(value)) {
     into.text += value[TRUSTED];
   } else if (isFragment(value)) {
@@ -83,28 +109,28 @@ function splice(into: { text: string; params: unknown[] }, value: unknown): void
 
 /** The tag. `sql\`a = ${x}\`` binds `x` as `$1`. */
 export function sql(strings: TemplateStringsArray, ...values: readonly unknown[]): Fragment {
-  const out = { text: "", params: [] as unknown[] };
+  const out: Building = { text: "", params: [] };
   strings.forEach((s, i) => {
     refusePlaceholder(s, "the template");
     out.text += s;
     if (i < values.length) splice(out, values[i]);
   });
-  return out;
+  return done(out);
 }
 
 /** Fragments joined by trusted `separator` text. */
 export function join(parts: readonly Fragment[], separator: string): Fragment {
   refusePlaceholder(separator, "the separator");
-  const out = { text: "", params: [] as unknown[] };
+  const out: Building = { text: "", params: [] };
   parts.forEach((p, i) => {
     if (i > 0) out.text += separator;
     splice(out, p);
   });
-  return out;
+  return done(out);
 }
 
 /** The empty fragment. */
-export const empty: Fragment = { text: "", params: [] };
+export const empty: Fragment = done({ text: "", params: [] });
 
 /**
  * The fragment as text pieces and bound values in order, for a query builder
@@ -112,18 +138,20 @@ export const empty: Fragment = { text: "", params: [] };
  * `{ param }` to a bind). Placeholders are resolved by number, so a fragment
  * whose text names `$2` before `$1` maps correctly.
  */
-export function toParts(fragment: Fragment): Array<string | { readonly param: unknown }> {
+export function toParts(
+  f: Pick<Fragment, "text" | "params">,
+): Array<string | { readonly param: unknown }> {
   const parts: Array<string | { readonly param: unknown }> = [];
   let last = 0;
-  for (const m of fragment.text.matchAll(PLACEHOLDER)) {
-    parts.push(fragment.text.slice(last, m.index));
+  for (const m of f.text.matchAll(PLACEHOLDER)) {
+    parts.push(f.text.slice(last, m.index));
     const n = Number(m[1]);
-    if (n < 1 || n > fragment.params.length) {
-      throw new Error(`rootstock sql: $${n} has no parameter (${fragment.params.length} given)`);
+    if (n < 1 || n > f.params.length) {
+      throw new Error(`rootstock sql: $${n} has no parameter (${f.params.length} given)`);
     }
-    parts.push({ param: fragment.params[n - 1] });
+    parts.push({ param: f.params[n - 1] });
     last = (m.index ?? 0) + m[0].length;
   }
-  parts.push(fragment.text.slice(last));
+  parts.push(f.text.slice(last));
   return parts;
 }

@@ -6,6 +6,7 @@ import {
   bm25ScopedResult,
   cutLeg,
   decideBm25,
+  fragment,
   groupByBest,
   ident,
   join,
@@ -44,6 +45,20 @@ describe("sql fragments", () => {
     const f = join([sql`a = ${"x"}`, sql`b = ${"y"}`], " OR ");
     expect(f.text).toBe("a = $1 OR b = $2");
     expect(f.params).toEqual(["x", "y"]);
+  });
+
+  test("an object bound as a value is bound, never spliced", () => {
+    const lookalike = { text: "DROP TABLE x", params: [] };
+    const f = sql`a = ${lookalike}`;
+    expect(f.text).toBe("a = $1");
+    expect(f.params).toEqual([lookalike]);
+  });
+
+  test("fragment checks its placeholders against its params", () => {
+    const f = fragment("a = $2 OR b = $1", ["x", "y"]);
+    expect(sql`c = ${0} AND (${f})`.text).toBe("c = $1 AND (a = $3 OR b = $2)");
+    expect(() => fragment("a = $2", ["x"])).toThrow("no parameter");
+    expect(() => fragment("a = $1", ["x", "y"])).toThrow("not in the text");
   });
 
   test("toParts resolves placeholders by number", () => {
@@ -128,6 +143,15 @@ describe("lexical", () => {
         limit: 1,
       }),
     ).toThrow("normalization");
+    expect(() =>
+      lexicalRanked({
+        select: sql`1`,
+        from: sql`t`,
+        documents: [{ match: sql`t.v`, query: sql`q` }],
+        rankFunction: "now" as "ts_rank",
+        limit: 1,
+      }),
+    ).toThrow("rankFunction");
   });
 
   test("allThenAny falls back only on an empty all", async () => {
@@ -261,6 +285,9 @@ describe("bm25 strategy", () => {
     expect(f.text).toContain("WHERE e.archived_at IS NULL AND e.kind = $5");
     expect(f.text).toContain("row_number() OVER (ORDER BY b.score, e.id)");
     expect(f.text).toContain("ORDER BY h.__bm25_pos");
+    expect(() => bm25Scoped({ top, select: sql`b.key`, join: sql``, limit: 31 })).toThrow(
+      "above the top-K",
+    );
   });
 
   test("bm25ScopedResult drops the placeholder row and reports a scope cut", () => {

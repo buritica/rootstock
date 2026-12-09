@@ -155,7 +155,13 @@ export function lexicalRanked(input: LexicalRankedInput): Fragment {
   if (n !== undefined && (!Number.isInteger(n) || n < 0 || n > 63)) {
     throw new Error(`rootstock lexical: normalization must be an integer 0..63, got ${n}`);
   }
-  const fn = trusted(input.rankFunction ?? "ts_rank_cd");
+  const rankFunction = input.rankFunction ?? "ts_rank_cd";
+  if (rankFunction !== "ts_rank" && rankFunction !== "ts_rank_cd") {
+    throw new Error(
+      `rootstock lexical: rankFunction must be ts_rank or ts_rank_cd, got ${rankFunction}`,
+    );
+  }
+  const fn = trusted(rankFunction);
   const as = trusted(checkedName("rankAs", input.rankAs ?? "rank"));
   const ranks = input.documents.map((d) =>
     n === undefined

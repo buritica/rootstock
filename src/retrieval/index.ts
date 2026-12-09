@@ -11,6 +11,7 @@ export {
 export {
   empty,
   type Fragment,
+  fragment,
   ident,
   isFragment,
   join,

@@ -14,20 +14,12 @@
  * statement is not executed in this repo's tests (see `bm25Query`).
  */
 import { type Bm25QueryInput, bm25Query } from "./bm25-query.ts";
-import { type Fragment, sql, toParts } from "./fragment.ts";
+import { type Fragment, fragment, sql } from "./fragment.ts";
 
 /** `bm25Query` as a fragment, so it composes with the `sql` tag. */
 export function bm25Fragment(input: Bm25QueryInput): Fragment {
   const q = bm25Query(input);
-  const out = { text: "", params: [] as unknown[] };
-  for (const part of toParts({ text: q.text, params: q.params })) {
-    if (typeof part === "string") out.text += part;
-    else {
-      out.params.push(part.param);
-      out.text += `$${out.params.length}`;
-    }
-  }
-  return out;
+  return fragment(q.text, q.params);
 }
 
 export interface Bm25ScopedInput {
@@ -57,6 +49,11 @@ export interface Bm25ScopedInput {
 export function bm25Scoped(input: Bm25ScopedInput): Fragment {
   if (!Number.isInteger(input.limit) || input.limit < 1) {
     throw new Error(`rootstock bm25Scoped: limit must be a positive integer, got ${input.limit}`);
+  }
+  if (input.limit > input.top.limit) {
+    throw new Error(
+      `rootstock bm25Scoped: limit ${input.limit} is above the top-K ${input.top.limit}: the list could never fill`,
+    );
   }
   const where = input.where ? sql`\n     WHERE ${input.where}` : sql``;
   const tiebreak = input.tiebreak ? sql`, ${input.tiebreak}` : sql``;
