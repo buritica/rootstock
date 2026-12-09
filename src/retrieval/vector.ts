@@ -9,6 +9,7 @@
  * a narrow scope never starves the list on an exact scan; with an ANN index,
  * turn on pgvector's iterative scan or a filtered list can come back short.
  */
+import { isIdentifier } from "../internal/slice.ts";
 import { type Fragment, sql, trusted } from "./fragment.ts";
 
 /**
@@ -51,8 +52,6 @@ export interface VectorRankedInput {
   readonly limit: number;
 }
 
-const NAME = /^[a-z_][a-z0-9_]*$/;
-
 /**
  * `SELECT <select>, <score>::float8 AS <scoreAs> FROM <from> [WHERE <where>]
  * ORDER BY <column> <=> $v::<cast>[, tiebreak] LIMIT <limit>`.
@@ -62,19 +61,17 @@ export function vectorRanked(input: VectorRankedInput): Fragment {
     throw new Error(`rootstock vector: limit must be a positive integer, got ${input.limit}`);
   }
   const scoreAs = input.scoreAs ?? input.score;
-  if (!NAME.test(scoreAs)) throw new Error(`rootstock vector: scoreAs ${JSON.stringify(scoreAs)}`);
+  if (!isIdentifier(scoreAs))
+    throw new Error(`rootstock vector: scoreAs ${JSON.stringify(scoreAs)}`);
   const literal = typeof input.vector === "string" ? input.vector : vectorLiteral(input.vector);
   const cast = trusted(input.cast === "halfvec" ? "halfvec" : "vector");
-  const distance = (v: Fragment) => sql`${input.column} <=> ${v}::${cast}`;
-  const score =
-    input.score === "distance"
-      ? sql`(${distance(sql`${literal}`)})`
-      : sql`(1 - (${distance(sql`${literal}`)}))`;
+  const distance = sql`${input.column} <=> ${literal}::${cast}`;
+  const score = input.score === "distance" ? sql`(${distance})` : sql`(1 - (${distance}))`;
   const where = input.where ? sql`\n WHERE ${input.where}` : sql``;
   const tiebreak = input.tiebreak ? sql`, ${input.tiebreak}` : sql``;
   return sql`SELECT ${input.select}, ${score}::float8 AS ${trusted(scoreAs)}
   FROM ${input.from}${where}
- ORDER BY ${distance(sql`${literal}`)}${tiebreak}
+ ORDER BY ${distance}${tiebreak}
  LIMIT ${input.limit}`;
 }
 
