@@ -22,10 +22,7 @@ import {
   type AuthInfo,
   createMcpHandler,
   isJsonContentType,
-  isLegacyRequest,
-  LATEST_PROTOCOL_VERSION,
   McpServer,
-  PROTOCOL_VERSION_META_KEY,
   readRequestBody,
   WebStandardStreamableHTTPServerTransport,
 } from "@modelcontextprotocol/server";
@@ -49,6 +46,15 @@ import {
 import { sourceKeyFor } from "./hardening.ts";
 import { hostGuard, unroutableRefusal } from "./host-check.ts";
 import { type BucketLimiter, createBucketLimiter, type Limits } from "./limits.ts";
+import {
+  acceptOk,
+  headerClaimsModern,
+  isModernRequest,
+  legacyAcceptRefuses,
+  MCP_PROTOCOL_SHAPE,
+  parseBody,
+  UNPARSABLE,
+} from "./protocol-era.ts";
 import {
   type Caller,
   type Clock,
@@ -127,13 +133,9 @@ export interface McpService {
 
 const POLL_MS = 50;
 const UA_MAX = 200;
-const MCP_PROTOCOL_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
 
 type Faces = { bearer: boolean; oauth: boolean };
 const ALL_FACES: Faces = Object.freeze({ bearer: true, oauth: true });
-
-/** A body that is empty or that JSON.parse refused. */
-const UNPARSABLE: unique symbol = Symbol("unparsable");
 
 /** For `finish` on a body serve built itself: the rejection is known, so nothing is read. */
 const NO_REJECTION = Object.freeze({ rejection: undefined });
@@ -210,50 +212,6 @@ async function rejectionOf(res: Response): Promise<string | undefined> {
   } catch {
     return undefined;
   }
-}
-
-function parseBody(text: string | undefined): unknown {
-  if (text === undefined || text.length === 0) return UNPARSABLE;
-  try {
-    return JSON.parse(text);
-  } catch {
-    return UNPARSABLE;
-  }
-}
-
-/** The streamable transport's Accept rule. */
-function acceptOk(r: Request): boolean {
-  const accept = r.headers.get("accept");
-  return accept?.includes("application/json") === true && accept.includes("text/event-stream");
-}
-
-/**
- * Whether the transport entry hands this request to the SDK's modern leg:
- * the SDK would not serve it as 2025-era, and the client says it speaks a
- * later revision (the per-request envelope claim, or the header). A body the
- * SDK's validation ladder rejects without either (an empty batch, a
- * malformed message) stays with the transport, whose answers are pinned.
- */
-async function isModernRequest(r: Request, parsed: unknown): Promise<boolean> {
-  if (parsed === UNPARSABLE || (await isLegacyRequest(r, parsed))) return false;
-  if (headerClaimsModern(r)) return true;
-  const claims = (m: unknown) => {
-    const meta = (m as { params?: { _meta?: unknown } } | null)?.params?._meta;
-    return typeof meta === "object" && meta !== null && PROTOCOL_VERSION_META_KEY in meta;
-  };
-  return Array.isArray(parsed) ? parsed.some(claims) : claims(parsed);
-}
-
-/**
- * Whether the MCP-Protocol-Version header names a revision past the 2025
- * era (2026-07-28 on). Only such a request may skip the transport entry's
- * pre-body Accept check: a 2025-era client never sends one, so its answers
- * keep their order and bytes.
- */
-function headerClaimsModern(r: Request): boolean {
-  const v = r.headers.get("mcp-protocol-version");
-  // Dates compare as strings; LATEST_PROTOCOL_VERSION is the SDK's newest 2025-era one.
-  return v !== null && MCP_PROTOCOL_SHAPE.test(v) && v > LATEST_PROTOCOL_VERSION;
 }
 
 function validate(o: McpServiceOptions): void {
@@ -497,9 +455,7 @@ export function createMcpService(o: McpServiceOptions): McpService {
 
     /** The 2025 transport's Accept rule, applied once the body says the request is 2025-era. */
     const legacyAccept = async (r: Request, parsed: unknown) =>
-      !acceptOk(r) && (parsed === UNPARSABLE || (await isLegacyRequest(r, parsed)))
-        ? notAcceptable()
-        : undefined;
+      (await legacyAcceptRefuses(r, parsed)) ? notAcceptable() : undefined;
     const limits = Object.values(profile.bodyLimit).filter((v): v is number => v !== null);
     // A factory throw, or any other fault the SDK handler reports, is kept on
     // the exchange (the latest wins: an early report can be a benign
@@ -543,15 +499,13 @@ export function createMcpService(o: McpServiceOptions): McpService {
     };
 
     if (kind === "handler") {
-      const handler = sdkHandler("stateless");
       return {
-        run: handler.run,
+        ...sdkHandler("stateless"),
         preBody: contentType,
         // An unparsable or 2025-era body goes to the legacy leg, whose
         // transport checks Accept before anything else.
         afterParse: legacyAccept,
         tooLarge,
-        close: handler.close,
       };
     }
     // The transport entry serves 2025-era requests itself, as it always has,
