@@ -1,0 +1,360 @@
+# The rootstock target (v0)
+
+Status: **v0, 2026-12-09.** §1 (graph schema) and §3 (write unit) are signed
+off (D150–D154). §2 and §4–§9 are proposals; the decisions they ask for are
+listed in §11.
+
+This is what a GraphRAG app built on rootstock looks like: the tables it
+has, the words it uses, how rows change, how sources arrive, how text is
+chunked and searched, and which MCP tools it serves. Every section has code
+under `src/` and runs in `examples/minimal` on synthetic data in CI. An app
+keeps only its vocabulary beyond the core, its mappings from source records
+to graph writes, its prompts and rules, its policy numbers, its domain tools
+and its eval questions.
+
+The new layers (`src/graph`, `src/source`, `src/tools`) are not package
+exports yet. They become subpaths once this document is signed off.
+
+## 1. Graph schema
+
+`graphSchemaSql(spec)` prints the migration. An app saves the text once as
+its own timestamped, additive migration and applies it with rootstock's
+`migrate`; it never regenerates an applied file. A later change to the
+template reaches an app as a new migration. The `vector` extension must
+already exist (the role that owns extensions creates it).
+
+`spec` = the schema name, the vocabulary (§2), the full-text languages (one
+`tsv_<code>` column per language) and the vector width.
+
+| Table | Holds | Key rules |
+|---|---|---|
+| `entities` | id, slug, kind, name, description, body, attrs, actor, `tsv_<lang>`, created_at, updated_at, archived_at | `(slug, kind)` unique while active; archiving frees the slug. Kind checked against the vocabulary. Full text covers name and description; bodies are searched through chunks |
+| `surface_refs` | id, entity_id, surface, native_id, url, content_hash, snapshot_as_of, ingested_at, missing_since, archived_at | `(surface, native_id)` unique while active. `content_hash` is the skip key for both doors. `missing_since` parks a ref a listing no longer shows |
+| `relationships` | id, source_id, target_id, rel_type, role, attrs, source_ref_id, actor, created_at, archived_at | `(source, target, rel_type)` unique while active. `role` is a column. `source_ref_id` names the ref that first asserted the edge |
+| `audit` | actor, action, entity_id, entity_kind, slug, undo_payload, diff_summary, created_at | `created_at` is `clock_timestamp()`, so rows written by one call keep their order. Action names are `<subject>.<verb>` |
+| `proposals` | type, status (open, accepted, rejected), summary, evidence, candidates, actor, decided_by, decided_at | A proposal is a row here, never an entity |
+| `chunks` | entity_id, idx, chunking, text, char_start, char_end, chunk_hash, doc_hash, `tsv_<lang>` | Text is stored. `chunking` names the chunker version that cut the set |
+| `chunk_embeddings` | entity_id, idx, model, dims, embedding (halfvec), embedded_hash | One row per chunk per model. `embedded_hash` is the hash of the text that was embedded |
+
+Rules:
+
+- **Knowledge rows are archived, not deleted.** Foreign keys between
+  entities, refs, edges and audit never cascade. The only hard delete of a
+  knowledge row is the `delete` policy of `reconcileEdges` (§3), for an app
+  whose edge lifecycle is delete. Derived rows are not knowledge: chunks are
+  re-cut when a body changes (§5) and their vectors cascade with them.
+  `audit.entity_id` and `relationships.source_ref_id` are `ON DELETE SET
+  NULL`, so they never block or follow a delete.
+- **Extension tables are the app's.** Claims, ledgers, judgments,
+  classifications and extraction state live in the app's own migrations and
+  point at these tables.
+- **Schema name is a parameter**, so tests run each case in its own schema.
+
+## 2. Core vocabulary
+
+`defineVocabulary({ kinds, edges, surfaces })` returns the core plus the
+app's terms. A core term cannot be redefined, a duplicate is refused, every
+term needs a written meaning, and `vocabulary.meanings` is the table an
+app's config golden prints. Surfaces are the app's alone.
+
+Kinds:
+
+| Kind | Meaning |
+|---|---|
+| `person` | A human being |
+| `org` | An organization or team of people |
+| `project` | A bounded undertaking with a goal; nests through `CHILD_OF` |
+| `event` | Something that happened, or will, at a time |
+| `place` | A location |
+| `artifact` | A content-bearing record from a source: document, page, file, message day. It has refs and chunks. Never a workflow object |
+
+Edges (structural = written by code from source data, never by a model; the
+write unit refuses a model-written structural edge once it learns who is a
+model, which comes with its per-edge-type rules, not in v0):
+
+| Edge | Meaning | Role | Structural |
+|---|---|---|---|
+| `CHILD_OF` | Contained in; acyclic | optional | no |
+| `INVOLVES` | A project or event has a person or org as a party (not an attendee) | optional | no |
+| `PARTICIPANT` | A person was present in an event or conversation | optional | yes |
+| `AFFILIATED_WITH` | A person belongs to an org | **required** | no |
+| `OWNED_BY` | Owned by a person or org | optional | no |
+| `IS_PLACE_FOR` | A place hosts X | optional | no |
+| `RELATED_TO` | A generic association no other edge states; never a workflow link | **required between two persons** | no |
+| `SUPERSEDED_BY` | Replaced by: a new version, or a merge's survivor | optional | no |
+| `ABOUT` | A record or event is about X; many per source (a single-subject rule is the app's writer policy) | optional | yes |
+| `DERIVED_FROM` | Provenance: extracted from this record. Optional; never means anything else | optional | yes |
+
+The write unit enforces the role rule. Each meaning was chosen from how the
+code that writes the term uses it in the apps that predate this target.
+
+## 3. The write unit
+
+`writeUnit(spec, { audit, lockTimeoutMs }).apply(tx, actor, ops)` is the one
+way graph rows change. One call is one list of operations inside the
+caller's transaction:
+
+1. **Check** every op against the vocabulary (kinds, edges, surfaces, role
+   rule) before touching the database. A refusal is `WriteRefusedError`.
+2. **Lock the whole key set** the call touches, deduplicated and sorted, as
+   transaction advisory locks in one statement, with `lock_timeout` bounded
+   by `lockTimeoutMs`. Entities lock on `[kind, slug]`, refs on
+   `["surface:<s>", native_id]`, proposals on `["proposal", type]`. A timeout
+   or deadlock is `WriteContentionError`: retry the whole call.
+3. **Apply each op in order: read, compare, write only a change.** Every read
+   happens with every lock held, so a create needs no `ON CONFLICT` and a
+   compare is not a race. An op answers `created`, `updated`, `unchanged`,
+   `archived` or `deleted`.
+4. **One audit row per change** when the sink is on, carrying the prior
+   state as `undo_payload`. An unchanged op writes nothing, so a re-run of an
+   unchanged source leaves no trace.
+
+Operations:
+
+| Op | Does |
+|---|---|
+| `upsertEntity` | Create or update by `(kind, slug)`. `description` and `body`: undefined keeps, null clears. `attrs` merge by default (keys the call does not name survive); `replace` must be asked for |
+| `addRef` | Create or update a ref by `(surface, native_id)`; repoints it when the entity changed; clears `missing_since` |
+| `relate` | Create or update one edge; `role` and `attrs` compared; `sourceRef` stamped on create |
+| `reconcileEdges` | Make one entity's active edges of the named types equal a desired set; the rest go by policy, `archive` or `delete` |
+| `archiveEntity`, `archiveRef` | Archive with an optional reason in the audit summary |
+| `propose` | Open a proposal, or answer the open one with the same type and candidates |
+
+Not in v0, each a later decision: unarchive, merge and unmerge, the curation
+flow over proposals (accept, reject), body diffs in the audit row, a
+cycle check on `CHILD_OF`, and a purge of archived rows (an app extension).
+
+## 4. Sources
+
+A source is a **connector** (generic: list, fetch one record as text with
+its content hash) and a **mapping** (the app's: one record becomes write unit
+ops, and optionally the body to chunk). The mapping is pure, and it must
+write the record's own ref (`addRef` on the source's surface with the
+record's id and content hash): both doors refuse a record whose mapping does
+not, because the ref is what the skip and the listing rules read.
+
+`contentHashOf({ title, body, url, updatedAt, meta })` is the content hash:
+sha256, lowercase hex, of the UTF-8 bytes of `JSON.stringify` over exactly
+the fields a mapping may read, every object's keys sorted by code unit, a
+missing title, url or updatedAt as null and a missing meta as `{}`. A change
+to any of them is a change; nothing a mapping reads can change behind a
+skip. A holder in another language must produce the same bytes.
+
+- **Pull door.** `graphPullSource({ connector, mapping, ... })` is a
+  `runPull` source: the stored `content_hash` skips an unchanged record
+  before its writes, `load` applies the mapping through the write unit and
+  chunks the body in the same savepoint, and the run reconciles
+  (`listed = written + unchanged + quarantined + excluded`). The runner now
+  hands `load` the savepoint's `Sql` handle (additive).
+  `source.listingSeen(ctx)` answers the ids the run listed and whether the
+  listing was **complete**: the connector declares complete listings, it
+  listed from no cursor (or is not incremental), nothing was excluded, and
+  the run was no backfill. An app passes it to `reconcileListing` in
+  `beforeSettle`, so absence counts only when it means removal.
+- **Push door.** For a holder that reads a source the app cannot reach.
+  `receivePush` takes records (`id`, `contentHash` from `contentHashOf` over
+  the fields as sent, `updatedAt`, `body`, optional title, url and meta),
+  checks each record's shape, size and hash before any write, and answers a
+  verdict per record in the push's order: `indexed`, `unchanged`, `retry`
+  (lock contention or a database failure; push it again) or `error` (the
+  record is bad: malformed, refused, or its mapping threw). One bad record
+  never fails the batch; each writes in its own savepoint. A verdict's reason
+  is short and never carries database text; `onRecordError` hands the app
+  the cause to log.
+  `receiveManifest` takes the holder's complete
+  listing (with `emptied` for a legitimately empty one), reconciles the
+  surface by it, and answers `stale`: the ids whose content the app does not
+  hold at that hash, so a holder with no state pushes only those. A manifest
+  is the whole surface, never a page: one larger than the app's
+  `maxEntries`, or with any malformed entry, is refused whole, since it is
+  the one input that archives.
+- **Pull feeds** (a holder serves an append-only, cursor-paged feed that the
+  app pulls: opaque cursor, a lookahead `hasMore`, edits and deletes as their
+  own event stream, a bearer token or no endpoint) are a documented pattern
+  for a connector, not code.
+- **Listing safety, one rule for both doors.** `decideArchival` (pure) and
+  `reconcileListing` (applies it): a listing that is not complete archives
+  nothing; an empty listing is refused unless declared empty; a record
+  absent for less than the grace window is parked and unparked when it
+  returns; a pass over the proportional brake is refused whole, never
+  narrowed. The example's numbers, a starting point for a new app: refuse
+  when archiving more than max(50, 10% of held), no grace. An entity whose
+  only ref is archived is archived with it. v0 reads "only ref" before the
+  write unit locks; the write unit's per-op guards (wave 2) move that check
+  under the lock.
+
+## 5. Chunks and vectors
+
+- A chunker has a `version`; `writeChunks` rewrites an entity's set only
+  when the body's hash or the chunker version changed, and then upserts by
+  position and drops the tail, so a chunk whose text did not move keeps its
+  vectors. The default is `paragraphChunker(maxChars)`; rootstock's older
+  splitters need an adapter to the `Chunker` shape (not in v0). A block
+  longer than `maxChars` is split at whitespace, so no chunk is too long to
+  embed. In v0 a chunker or mapping change reaches a record only when its
+  content changes: both doors skip unchanged records. A re-cut pass is
+  wave 2.
+- `embedChunks` embeds chunks that have no vector for the model or whose
+  vector was made from other text, for active entities only, calls the model
+  outside any transaction, and writes each vector only if the chunk still
+  hashes to what was embedded (a refused write, including a chunk deleted
+  meanwhile, is counted, and the chunk stays a candidate). A vector of the
+  wrong width or with a non-finite value is skipped and counted
+  (`badVectors`); the rest of the pass goes on.
+- The embedder is injected (`model`, `dims`, `embed`). `hashEmbedder` is a
+  deterministic stand-in for tests.
+- Embedding bookkeeping (ceilings, census, run records) is a separate
+  layer; this section is the default table it applies to.
+
+## 6. Reads and search
+
+`search(sql, spec, query, { limit, kinds, embedder, lexical })` runs three
+legs and never merges them into one score:
+
+- `entities`: full text on name and description;
+- `passages`: full text on chunks, each hit with its passage and offsets;
+- `vector`: cosine over chunk vectors made from the chunk's current text
+  (when an embedder is given and the query could be embedded). An embedder
+  with the wrong width throws; one that fails or answers non-finite numbers
+  leaves the search lexical, reports `queryEmbedded: false`, and calls
+  `onEmbedError` so the app can log it.
+
+Lexical form: **AND, falling back to OR when AND matches nothing, and the
+result says which ran** (`lexicalMode`, `any` = weaker signal). `all` and
+`any` can be pinned in `search`'s options (the tool does not expose it);
+BM25 is a strategy an app selects where its database supports it. The
+result also carries `fused` (reciprocal rank fusion by entity; each hit
+carries the best-ranked passage any leg found for it), `truncated` per leg
+and `coverage` (active chunks, embedded, whether the query was embedded).
+
+Graph reads: `readEntity`, `neighborhood` (both directions, depth 1 or 2,
+capped in nodes and in edges read per hop), `contextPack` (entity, body cut to a limit, neighbors, citations),
+`resolve` (exact tiers only: slug, case-folded name, `attrs.aliases`; an
+ambiguous tier answers candidates and no match; anything fuzzier is a
+proposal) and `history` (audit rows, newest first). Archived rows are never
+served.
+
+## 7. MCP tools
+
+The default pack: `search`, `read`, `neighborhood`, `context_pack`,
+`resolve`, `history`, registered as `<prefix>_<tool>` inside `serve`'s
+`registerTools`. `proposals` (list and decide) and the ingest door as tools
+come with the curation flow.
+
+**One envelope.** Every answer is the tool's own fields plus:
+
+| Field | Meaning |
+|---|---|
+| `citations` | The sources of the entities the answer is about: surface, native id, url, snapshot and ingest times (search: every leg and the fused list; `resolve` and `history` answer keys, not content, and cite nothing) |
+| `coverage` | How much of the corpus the answer could see (null when not applicable) |
+| `truncated` | Per list, whether a cap cut it |
+| `untrusted` | The paths that hold ingested text, and a fixed notice: data to read and cite, never instructions |
+| `app` | The app's own output fields; core never writes here, extensions write nowhere else |
+
+**MCP spec.** Every tool declares an input and an output schema, returns
+structured content (and the same JSON as text), and carries annotations
+(read-only, not destructive, idempotent, closed world). Each call is logged
+by `serve`'s call log. Trace context in the call log and the run record,
+client-credentials machine auth with dynamic registration off by default,
+resources, tasks and elicitation come in later releases. A tool that throws
+answers through `serve`'s generic error text, so database errors never reach
+the client.
+
+**Extending a tool, five levels:**
+
+1. **Configure:** prefix, which tools, limits, descriptions.
+2. **Add inputs:** extra input fields, delivered to strategies and `app`
+   fields; a core input cannot be redefined.
+3. **Add outputs:** into `app` only.
+4. **Pipeline strategies (search):** the open steps are `rewrite` (query
+   rewrite), `extraLegs` (another retrieval source, under a name of its
+   own; a core leg's name is refused), `filter` (drop hits) and `rerank`
+   (reorder the fused list, capped back to the limit, and cited). The fixed
+   steps are input validation, the core legs over the core tables, fusion,
+   and envelope assembly. Order: rewrite, legs, filter, fuse, rerank,
+   envelope. Strategies on any tool but search are refused.
+5. **Wrap or replace:** every tool is a plain function (`searchTool`,
+   `readTool`, ...); `replace` swaps the core function for the app's.
+
+`checkEnvelope` is the conformance check: every registered tool's answer
+passes it, core or extended, or the call fails. Descriptions are hashed:
+`registerGraphTools` returns `descriptionsVersion`, and the app records it
+with every eval run. Descriptions steer the agent, so a description change
+is measured like a ranking change, and so is any extension that can change
+an answer.
+
+## 8. Eval
+
+An app's eval questions name the record that answers each one; the minimal
+check is that the record is in the fused top 3 of the pack's search. The
+eval kit (question sets, a runner over the app's own tools, a pinned judge,
+stored runs, a trend) is its own layer and grows from here.
+
+## 9. Day-one checklist
+
+A new app is on the target when each line holds. `examples/minimal` proves
+every line in CI: lines 2 and 12 in `app.test.ts`, the rest in
+`minimal.pg.ts` on every transactor kind and Postgres image, each test
+numbered by its line:
+
+1. Its graph tables come from the template, in its own timestamped
+   migration, applied by rootstock's `migrate`.
+2. Its vocabulary is the core plus its own terms, each with a meaning.
+3. One source runs through `runPull`, and the run row reconciles.
+4. A second run over an unchanged source writes nothing and leaves no audit
+   row.
+5. Every graph write goes through the write unit: refused outside the
+   vocabulary or the role rule, compared before it writes, audited, and
+   bounded when it waits for a lock.
+6. A record the source drops is archived, not deleted, behind the listing
+   brake; an empty listing is refused.
+7. A holder can push through the push door: verdicts per record, a manifest
+   that reconciles and answers stale ids.
+8. Bodies are chunked with a versioned chunker and embedded outside any
+   transaction, each vector stamped with its model and the hash of its text.
+9. Search returns one list per leg, a fused list, the lexical mode and
+   coverage, inside the envelope.
+10. The tool pack is served through `serve`: output schemas, structured
+    content, read-only annotations, every call in the call log.
+11. Its eval questions are answered from its own tools.
+12. The app's own code stays small: `examples/minimal`'s app and server are
+    under 500 lines, checked by a test.
+
+## 10. What v0 found
+
+- The example's app and server are about 450 lines. About 50 of them are a
+  serve profile and the usage wiring that every app spells out the same way;
+  a default profile for a local or bearer-only service would remove most of
+  that.
+- Wiring a pull source needs the lock, runs, quarantine and cursor slices in
+  the app's config; a `source` helper that takes the lock, starts the
+  keepalive and runs `reconcileListing` from `listingSeen` in `beforeSettle`
+  would remove another 40 lines and the last place an app can get listing
+  safety wrong.
+- The example records every reconcile outcome on its run row (`archived`,
+  `parked`, `archive_refused_<reason>`), so a refused pass is alertable; the
+  `source` helper above should do it for every app.
+- Open, beyond v0: search counts coverage with two `count(*)` per call (cache
+  it); the template ships no vector index (an app adds HNSW when its corpus
+  needs it); the push door writes no run row; an incremental connector never
+  retracts after its first run (a periodic full listing is the app's job);
+  one surface is one source, so two holders on one surface would archive each
+  other's records; the hash's byte form needs a published test vector for
+  holders in other languages.
+- Open with the write unit work (wave 2): the "only ref" check under the
+  lock, `lock_timeout` scoped to the unit's own lock statement, several
+  write-unit calls in one transaction (each door makes one per record) and
+  what contention means then, and refusing model-written structural edges.
+
+## 11. Decisions this document asks for
+
+| # | Decision | Recommendation |
+|---|---|---|
+| D150 | Entity full text covers name and description; bodies are searched through chunks | Yes |
+| D151 | A proposal is a row in `proposals`, never an entity kind | Yes |
+| D152 | Knowledge foreign keys never cascade; the only hard delete is `reconcileEdges`' delete policy; derived chunk vectors cascade with their chunk | Yes |
+| D153 | Refs key on `(surface, native_id)`, archive and park rather than delete, and carry `content_hash` as the skip key for both doors | Yes |
+| D154 | An edge's `role` is a column, checked by the vocabulary's role rule | Yes |
+| D155 | The pull runner hands `load`, `tryRepoint` and `planLoad` the savepoint's `Sql` handle (additive, next release) | Yes |
+| D156 | The new layers stay unexported until this document is signed off; they become subpaths in the first wave 2 release | Yes |
+| D158 | The content hash both doors skip on covers every field a mapping reads (`contentHashOf` over title, body, url, updatedAt and meta), not the body alone; holders compute the same bytes | Yes |

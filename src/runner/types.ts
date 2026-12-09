@@ -1,4 +1,4 @@
-import type { Transactor } from "../db/index.ts";
+import type { Transactor, TxSql } from "../db/index.ts";
 import type { RunLock } from "../lock/index.ts";
 import type {
   CursorTable,
@@ -78,16 +78,22 @@ export interface PullSource<R extends PullRef, D extends PullDoc, N> {
    * matches); an id absent from the map has no row.
    */
   existing(ids: readonly string[]): Promise<ReadonlyMap<string, string | null>>;
-  /** Optional rename hook, inside the batch transaction in its own savepoint. True = treat as unchanged. */
-  tryRepoint?(native: N, doc: D, ctx: LoadContext): Promise<boolean>;
-  /** Writes one doc, inside the batch transaction in its own savepoint. A throw quarantines the doc. */
-  load(native: N, doc: D, ctx: LoadContext): Promise<void>;
+  /**
+   * Optional rename hook, inside the batch transaction in its own savepoint. True = treat as unchanged.
+   * `sql` is that savepoint's handle, for code written against rootstock's `Sql` rather than the driver.
+   */
+  tryRepoint?(native: N, doc: D, ctx: LoadContext, sql: TxSql<N>): Promise<boolean>;
+  /**
+   * Writes one doc, inside the batch transaction in its own savepoint. A throw quarantines the doc.
+   * `sql` is that savepoint's handle (see `tryRepoint`).
+   */
+  load(native: N, doc: D, ctx: LoadContext, sql: TxSql<N>): Promise<void>;
   /**
    * Optional plan-capable writer: what `load` would do, computed inside a
    * READ ONLY transaction that is always rolled back. Absent: a plan stops
    * before load.
    */
-  planLoad?(native: N, doc: D, ctx: LoadContext): Promise<unknown>;
+  planLoad?(native: N, doc: D, ctx: LoadContext, sql: TxSql<N>): Promise<unknown>;
 }
 
 /**

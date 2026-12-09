@@ -1350,14 +1350,14 @@ describe("R11 currentLoadContext / meterCurrent", () => {
       meterCurrent("model-a", 1, 2);
     };
     const load = src.load;
-    src.load = async (n, doc, ctx) => {
+    src.load = async (n, doc, ctx, sp) => {
       await deep(ctx);
-      return load.call(src, n, doc, ctx);
+      return load.call(src, n, doc, ctx, sp);
     };
     const repoint = src.tryRepoint as NonNullable<typeof src.tryRepoint>;
-    src.tryRepoint = async (n, doc, ctx) => {
+    src.tryRepoint = async (n, doc, ctx, sp) => {
       await deep(ctx);
-      return repoint.call(src, n, doc, ctx);
+      return repoint.call(src, n, doc, ctx, sp);
     };
     const report = await pull(env, src, { batchSize: 3 });
     expect(report).toMatchObject({ status: "ok", written: 2, repointed: 1 });

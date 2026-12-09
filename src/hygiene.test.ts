@@ -30,7 +30,7 @@ const ROOT = `${import.meta.dir}/..`;
 
 test("no source file names a consumer's internals", async () => {
   const hits: string[] = [];
-  for await (const path of new Bun.Glob("{src,scripts}/**/*").scan({ cwd: ROOT })) {
+  for await (const path of new Bun.Glob("{src,scripts,examples,docs}/**/*").scan({ cwd: ROOT })) {
     if (path === `src/${SELF}`) continue;
     const lines = (await Bun.file(`${ROOT}/${path}`).text()).split("\n");
     lines.forEach((line, i) => {
