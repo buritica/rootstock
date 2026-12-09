@@ -308,6 +308,28 @@ describe("guardedReplaceSet", () => {
     expect(again).toEqual({ landed: false, deleted: 0, written: 0 });
   });
 
+  test("atomic exists: lands on a live source whatever its hash, refuses a retired one", async () => {
+    const { s, slice } = await fresh();
+    const d = await seedDoc(sql, s, "chunks");
+    await seedRows(sql, s, "chunks", d.key, [
+      { index: 0, hash: "old" },
+      { index: 1, hash: "old" },
+    ]);
+    await sql.unsafe(`UPDATE "${s}".docs SET body = 'moved' WHERE id = $1::uuid`, [d.id]);
+    const write = () =>
+      guardedReplaceSet(tx, slice, "chunks", {
+        key: d.key,
+        guard: { kind: "exists", hash: "h-new" },
+        rows: [{ vector: vec(), columns: { line: 0 } }],
+        chunking: null,
+      });
+    expect(await write()).toEqual({ landed: true, deleted: 2, written: 1 });
+    await sql.unsafe(`UPDATE "${s}".docs SET archived_at = now() WHERE id = $1::uuid`, [d.id]);
+    const before = await dump(s, "doc_chunks");
+    expect(await write()).toEqual({ landed: false, deleted: 0, written: 0 });
+    expect(await dump(s, "doc_chunks")).toBe(before);
+  });
+
   test("a unique violation returns conflict, in both modes", async () => {
     const { s, slice } = await fresh();
     await sql.unsafe(`CREATE UNIQUE INDEX ON "${s}".doc_parts (char_start)`);

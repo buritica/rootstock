@@ -426,7 +426,9 @@ calls, candidate SELECT and ordering.
   fields are your code, never input: the parser refuses `;`, `--`, `/*`
   and `$`, and asks each one but `from` to name an alias-qualified column.
   Qualify every column (`e.archived_at`): the writes join the vector table,
-  so a bare name can bind to the wrong side. `w` and `v` are reserved.
+  so a bare name can bind to the wrong side. Join tables in `from` with
+  explicit `JOIN … ON`, never commas: the statements append
+  `LEFT JOIN <table> "v" ON …` to it. `w` and `v` are reserved.
 - **Select candidates with `stalePredicate`.** It returns the LEFT JOIN that
   anchors one vector row per source row, the per-reason conditions
   (`missing`, `hashDrift`, `modelDrift`, `chunkingDrift`, `incomplete`,

@@ -65,7 +65,7 @@ export interface VectorTableInput {
   /** Columns set to now() on every write. */
   refreshOnWrite?: readonly string[];
   source: {
-    /** FROM-clause text, code-owned. */
+    /** FROM-clause text, code-owned; join with explicit JOIN … ON, never commas (statements append a LEFT JOIN). */
     from: string;
     /** The source row's alias inside `from`; neither `w` nor `v`. */
     alias: string;
