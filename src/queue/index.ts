@@ -2,6 +2,7 @@ export {
   type CursorEntry,
   type CursorValue,
   getCursor,
+  type ImportCursorsOptions,
   type ImportCursorsResult,
   importCursors,
   setCursor,

@@ -99,8 +99,14 @@ export async function touchCursor(
 
 /** One cursor to import. */
 export interface CursorEntry {
-  name: string;
-  value: CursorValue;
+  readonly name: string;
+  readonly value: CursorValue;
+}
+
+/** `importCursors`'s options. */
+export interface ImportCursorsOptions {
+  /** A name that already has a cursor takes the imported value. Default false. */
+  overwrite?: boolean;
 }
 
 /** What `importCursors` did, by name count. */
@@ -125,13 +131,17 @@ export async function importCursors(
   sql: Sql,
   t: CursorTable,
   entries: readonly CursorEntry[],
-  opts: { overwrite?: boolean } = {},
+  opts: ImportCursorsOptions = {},
   hooks?: QueueHooks,
 ): Promise<ImportCursorsResult> {
   const st = statementsOf("importCursors", t);
   const emit = emitter(hooks);
   if (!Array.isArray(entries)) {
-    throw refuse(emit, "cursor_name_invalid", "entries must be an array of { name, value }");
+    // A malformed call, not a bad cursor name: no refusal reason fits, as for `overwrite`.
+    throw new RootstockQueueError(
+      "ERR_ROOTSTOCK_QUEUE_INPUT",
+      `importCursors(): entries must be an array of { name, value } — got ${q(entries)}`,
+    );
   }
   const overwrite = opts?.overwrite;
   if (overwrite !== undefined && typeof overwrite !== "boolean") {
@@ -161,11 +171,13 @@ export async function importCursors(
   for (const { name, given } of rows) {
     const row = byName.get(name);
     if (row === undefined) continue;
-    if (row.inserted === true) inserted += 1;
+    // A null `previous` is an insert (statements.ts: no write stores a null value).
+    const fresh = row.previous === null || row.previous === undefined;
+    if (fresh) inserted += 1;
     emit({
       type: "queue.cursor_written",
       name,
-      from: row.previous === null || row.previous === undefined ? null : read(t, row.previous),
+      from: fresh ? null : read(t, row.previous),
       to: given,
     });
   }

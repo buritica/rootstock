@@ -193,10 +193,11 @@ export function cursorStatements(
   const C = quoteTable(table);
   const V = value === "text" ? "$2::text" : "$2::text::jsonb";
   // One statement for every entry. Each value is bound as text inside the
-  // JSON array and cast as K2 casts `$2`. `xmax = 0` marks a row this
-  // statement inserted; `previous` reads the statement's snapshot, so it is
-  // the value before the overwrite (null for an insert). Under DO NOTHING
-  // only inserted rows return, so importKeep's `previous` is always null.
+  // JSON array and cast as K2 casts `$2`. `previous` reads the statement's
+  // snapshot, so it is the value before the overwrite, and null exactly for a
+  // row this statement inserted: no cursor write stores a null value. Under
+  // DO NOTHING only inserted rows return, so importKeep's `previous` is
+  // always null.
   const imp = (
     onConflict: string,
     previous: string,
@@ -204,7 +205,7 @@ export function cursorStatements(
 SELECT v.name, v.value${value === "text" ? "" : "::jsonb"}, clock_timestamp()
 FROM json_to_recordset($1::text::json) AS v(name text, value text)
 ON CONFLICT (name) ${onConflict}
-RETURNING c.name, (c.xmax = 0) AS inserted, ${previous} AS previous`;
+RETURNING c.name, ${previous} AS previous`;
   return Object.freeze({
     get: `SELECT value::text AS value FROM ${C} WHERE name = $1`,
     set: `INSERT INTO ${C} (name, value, updated_at)

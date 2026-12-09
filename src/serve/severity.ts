@@ -23,7 +23,11 @@ export const ERROR_EVENTS: ReadonlySet<string> = readOnly(
   ]),
 );
 
-/** `set` with add, delete and clear refused, so one sink cannot change another's view. */
+/**
+ * `set` frozen with add, delete and clear refused, against one sink
+ * changing another's view by accident. Not a security boundary: code in the
+ * same process can still reach `Set.prototype` and read or alter the set.
+ */
 function readOnly(set: Set<string>): ReadonlySet<string> {
   const refuse = () => {
     throw new TypeError("rootstock serve: ERROR_EVENTS is read-only");
@@ -31,8 +35,11 @@ function readOnly(set: Set<string>): ReadonlySet<string> {
   return Object.freeze(Object.assign(set, { add: refuse, delete: refuse, clear: refuse }));
 }
 
-/** Degraded but nothing lost: a probe or resolver failing, a limit hit, a fallback taken. */
-const WARN_EVENTS: ReadonlySet<string> = new Set([
+/**
+ * Degraded but nothing lost: a probe or resolver failing, a limit hit, a
+ * fallback taken. Exported for this module's test only (index.ts does not).
+ */
+export const WARN_EVENTS: ReadonlySet<string> = new Set([
   "serve.probe_failed",
   "serve.probe_timeout",
   "serve.probe_skipped",
@@ -47,6 +54,7 @@ const WARN_EVENTS: ReadonlySet<string> = new Set([
   "usage.price_failed",
   "usage.spend_bad_usage",
   "usage.spend_unpriced",
+  "usage.spend_refused",
   "usage.call_log_prune_clock_failed",
 ]);
 

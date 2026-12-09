@@ -39,7 +39,8 @@ export interface ProbeTiming {
    * timed-out or skipped computation. Above 0, the first failure of a streak
    * logs, failures within this many ms of the last logged one are only
    * counted, and the next failure log carries `suppressed: n` (the count since
-   * the last one). A success ends the streak, so the next failure logs at once.
+   * the last logged line, within one streak). A success ends the streak and
+   * drops its count, so the next failure logs at once with no `suppressed`.
    */
   logRepeatMs?: number;
 }
@@ -82,6 +83,7 @@ function failureLog(
     },
     ok() {
       lastLoggedAt = undefined;
+      suppressed = 0;
     },
   };
 }
@@ -193,9 +195,11 @@ export function migrationsProbe(
  * gating probe reports `ok: false` or answers nothing. The db probe and every
  * other probe go through `cachedProbe` with `timing`. Readiness fails closed
  * (D116): `db` and a gating probe read "unreachable" when their probe answers
- * nothing (a timeout, a throw, a skip), and the first answer after that logs
- * `serve.ready_recovered` (`{}` for db, `{ probe }` for a gating probe). A
- * non-gating probe that answers nothing is omitted.
+ * nothing (a timeout, a throw, a skip). The first "ok" db after that logs
+ * `serve.ready_recovered` `{}`; for a gating probe, the first answer without
+ * `ok: false` after that logs it with `{ probe }` (an `ok: false` answer keeps
+ * it pending). A throwing `log` is ignored there. A non-gating probe that
+ * answers nothing is omitted and never logs `serve.ready_recovered`.
  */
 export function readiness(o: {
   sha: string | null;
@@ -218,6 +222,14 @@ export function readiness(o: {
   const headers = { ...o.headers };
   let lastDb: "ok" | "unreachable" | undefined;
   const unreachable = new Set<string>();
+  // State is updated before this runs, so a throwing log cannot repeat it.
+  const recovered = (fields: Record<string, unknown>) => {
+    try {
+      o.log("serve.ready_recovered", fields);
+    } catch {
+      // The log is best-effort; readiness answers regardless.
+    }
+  };
   return async () => {
     const [dbState, ...values] = await Promise.all([
       db === null ? Promise.resolve("unconfigured" as const) : db(),
@@ -225,8 +237,9 @@ export function readiness(o: {
     ]);
     const dbField = dbState === undefined ? "unreachable" : dbState;
     if (dbField !== "unconfigured") {
-      if (dbField === "ok" && lastDb === "unreachable") o.log("serve.ready_recovered", {});
+      const wasUnreachable = lastDb === "unreachable";
       lastDb = dbField;
+      if (dbField === "ok" && wasUnreachable) recovered({});
     }
     const fields: Record<string, unknown> = {};
     let ok = dbField === "ok";
@@ -239,7 +252,7 @@ export function readiness(o: {
         ok = false;
         return;
       }
-      if (unreachable.delete(name)) o.log("serve.ready_recovered", { probe: name });
+      if (v.ok !== false && unreachable.delete(name)) recovered({ probe: name });
       fields[name] = v;
       if (gates && v.ok === false) ok = false;
     });
@@ -276,7 +289,8 @@ export type ProbePoolDriver =
  * from the client slice's `profile` ("probe" by default), wrapped in its
  * driver's transactor and handed to `reader`. The client stays open between
  * reads, so a poll does not spend its budget connecting. `close` ends it with
- * a 1 s timeout (`end` on postgres.js, `close` on Bun.SQL).
+ * a 1 s timeout (`end` on postgres.js, `close` on Bun.SQL). A `reader` that
+ * throws closes the client the same way (its error ignored) and rethrows.
  */
 export function probePool<T>(o: {
   client: ClientSlice;
@@ -285,20 +299,28 @@ export function probePool<T>(o: {
   reader: (transactor: Transactor) => () => Promise<T>;
 }): { read: () => Promise<T>; close: () => Promise<void> } {
   const profile = o.profile ?? "probe";
-  if (o.connect.driver === "postgres-js") {
-    const sql = o.connect.open(postgresJsOptions(o.client, profile));
+  const wrap = (transactor: Transactor, end: () => PromiseLike<unknown>) => {
+    let read: () => Promise<T>;
+    try {
+      read = o.reader(transactor);
+    } catch (err) {
+      // The client is already open; do not leak it.
+      Promise.resolve()
+        .then(end)
+        .catch(() => {});
+      throw err;
+    }
     return {
-      read: o.reader(postgresJsTransactor(sql)),
+      read,
       close: async () => {
-        await sql.end({ timeout: 1 });
+        await end();
       },
     };
+  };
+  if (o.connect.driver === "postgres-js") {
+    const sql = o.connect.open(postgresJsOptions(o.client, profile));
+    return wrap(postgresJsTransactor(sql), () => sql.end({ timeout: 1 }));
   }
   const sql = o.connect.open(bunSqlOptions(o.client, profile));
-  return {
-    read: o.reader(bunSqlTransactor(sql)),
-    close: async () => {
-      await sql.close({ timeout: 1 });
-    },
-  };
+  return wrap(bunSqlTransactor(sql), () => sql.close({ timeout: 1 }));
 }

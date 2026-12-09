@@ -91,6 +91,48 @@ describe("profile.logRequestId", () => {
     expect(lineOf(bad.log.lines, "serve.bad_request")).toMatchObject({ requestId: "req-1" });
   });
 
+  test("on: the request path's serve.rate_limited and serve.host_refused carry it", async () => {
+    const limits: Limits = {
+      ...noLimits(),
+      refusal: { capacity: 1, refillPerSecond: 0.001, maxKeys: 10 },
+      serving: { capacity: 1, refillPerSecond: 0.001, maxKeys: 10 },
+    };
+    const { service, log, time } = withAuth(WITH_ID, { limits });
+    expect((await service.handle(echo("good:u"), {}))?.status).toBe(200); // req-1
+    expect((await service.handle(echo("good:u"), {}))?.status).toBe(429); // req-2
+    expect(lineOf(log.lines, "serve.rate_limited")).toMatchObject({
+      bucket: "serving",
+      requestId: "req-2",
+    });
+    expect((await service.handle(echo(), {}))?.status).toBe(401); // req-3 spends the refusal token
+    time.advance(2_000); // past the rate_limited log throttle
+    expect((await service.handle(echo(), {}))?.status).toBe(429); // req-4
+    expect(log.lines.filter(([e]) => e === "serve.rate_limited").at(-1)?.[1]).toMatchObject({
+      bucket: "refusal",
+      requestId: "req-4",
+    });
+    const wrongHost = mcpRequest(call("echo", { text: "x" }), { headers: { host: "evil.test" } });
+    expect((await service.handle(wrongHost, {}))?.status).toBe(404); // req-5
+    expect(lineOf(log.lines, "serve.host_refused")).toMatchObject({ requestId: "req-5" });
+  });
+
+  test("off: those lines carry no requestId", async () => {
+    const limits: Limits = {
+      ...noLimits(),
+      serving: { capacity: 1, refillPerSecond: 0.001, maxKeys: 10 },
+    };
+    const { service, log } = withAuth(TRANSPORT_TEXT, { limits });
+    await service.handle(echo("good:u"), {});
+    await service.handle(echo("good:u"), {});
+    await service.handle(
+      mcpRequest(call("echo", { text: "x" }), { headers: { host: "evil.test" } }),
+      {},
+    );
+    expect(lineOf(log.lines, "serve.rate_limited")).toBeDefined();
+    expect(lineOf(log.lines, "serve.host_refused")).toBeDefined();
+    expect(log.lines.some(([, f]) => "requestId" in f)).toBe(false);
+  });
+
   test("anything but a boolean is refused at build", () => {
     expect(() =>
       makeService({ profile: { ...TRANSPORT_TEXT, logRequestId: "yes" as never } }),
@@ -154,22 +196,80 @@ describe("profile.jwksCacheMs", () => {
     expect(a.headers.get("cache-control")).toBeNull();
   });
 
-  test("on: one read per TTL, each answer with Cache-Control and its own log line", async () => {
+  test("on: one read per TTL, each answer with the TTL left and its own log line", async () => {
     const { service, reads, time, log } = jwksService(60_000, [ok]);
     const a = await get(service);
-    time.advance(59_999);
+    time.advance(30_500);
     const b = await get(service);
+    time.advance(29_499);
+    const c = await get(service);
     expect(reads()).toBe(1);
-    for (const res of [a, b]) {
+    for (const [res, maxAge] of [
+      [a, 60],
+      [b, 29],
+      [c, 0],
+    ] as const) {
       expect(res.status).toBe(200);
-      expect(res.headers.get("cache-control")).toBe("public, max-age=60");
+      expect(res.headers.get("cache-control")).toBe(`public, max-age=${maxAge}`);
       expect(res.headers.get("content-type")).toBe("application/json");
       expect(await res.text()).toBe(KEYS);
     }
     time.advance(1);
-    await get(service);
+    const d = await get(service);
     expect(reads()).toBe(2);
-    expect(log.lines.filter(([e]) => e === "serve.auth_request")).toHaveLength(3);
+    expect(d.headers.get("cache-control")).toBe("public, max-age=60");
+    expect(log.lines.filter(([e]) => e === "serve.auth_request")).toHaveLength(4);
+  });
+
+  test("a TTL under a second sends max-age=0", async () => {
+    const { service } = jwksService(999, [ok]);
+    expect((await get(service)).headers.get("cache-control")).toBe("public, max-age=0");
+  });
+
+  test("a read hung past min(TTL, 10 s) is not joined: the next miss reads afresh", async () => {
+    const hung = new Promise<Response>(() => {});
+    const { service, reads, time } = jwksService(60_000, [() => hung, ok]);
+    void get(service); // hangs with its read
+    await flush();
+    time.advance(9_999);
+    void get(service); // still joins
+    await flush();
+    expect(reads()).toBe(1);
+    time.advance(1);
+    const fresh = await get(service);
+    expect(reads()).toBe(2);
+    expect(await fresh.text()).toBe(KEYS);
+    await get(service); // the fresh read is the kept one
+    expect(reads()).toBe(2);
+  });
+
+  test("the shared read does not carry the first caller's abort signal", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const auth = fakeAuth();
+    let reads = 0;
+    auth.handle = async (r: Request) => {
+      reads++;
+      await gate;
+      if (r.signal.aborted) throw new DOMException("aborted", "AbortError");
+      return ok();
+    };
+    const { service } = makeService({
+      profile: { ...TRANSPORT_TEXT, jwksCacheMs: 60_000 },
+      auth,
+      acceptCredentials: () => both,
+    });
+    const abort = new AbortController();
+    const first = service.handle(new Request(JWKS, { signal: abort.signal }), {});
+    const second = get(service);
+    await flush();
+    abort.abort();
+    release();
+    expect((await first)?.status).toBe(200);
+    expect((await second).status).toBe(200);
+    expect(reads).toBe(1);
   });
 
   test("concurrent misses share one read", async () => {

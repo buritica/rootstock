@@ -73,9 +73,14 @@ export async function forEachBounded<T>(
   // `next()` threw.
   let exhausted = false;
   while (!aborted) {
-    let next: IteratorResult<T>;
+    let done: boolean;
+    let item!: T;
     try {
-      next = iterator.next();
+      // Read inside the try: a non-object result (or a throwing `done` or
+      // `value` getter) breaks the iterable just as a throwing `next()` does.
+      const next = iterator.next();
+      done = next.done === true;
+      if (!done) item = next.value;
     } catch (nextErr) {
       // The iterable broke between items: abort like a gate refusal, so the
       // in-flight items still drain below before the error is rethrown.
@@ -84,11 +89,10 @@ export async function forEachBounded<T>(
       exhausted = true;
       break;
     }
-    if (next.done === true) {
+    if (done) {
       exhausted = true;
       break;
     }
-    const item = next.value;
     if (before !== undefined) {
       try {
         await before(item);

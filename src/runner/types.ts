@@ -140,11 +140,13 @@ export interface PullArgs<R extends PullRef, D extends PullDoc, N> {
   quota?:
     | {
         make: (deps: Pick<RunsDeps, "onEvent">) => Breaker;
+        breaker?: never;
         isQuota: (err: unknown) => boolean;
       }
     | {
         /** A breaker the runs slice declares (`runs.breakers`). */
         breaker: string;
+        make?: never;
         isQuota: (err: unknown) => boolean;
       };
   /** The row's reason for a failure; default rootstock's text. A throw or a non-string falls back to it. */
@@ -203,9 +205,11 @@ export interface BeforeSettleContext {
   /**
    * The text the row's `reason` gets when the run settles ok, such as why
    * the hook declined its work (the row reads `ok`, with a reason). Last call
-   * wins. A run that settles failed keeps its failure's reason, and `runs`
-   * prefixes an identity failure's own text. Throws on a text that is not a
-   * non-empty string. Stored as `runs` stores any reason: NUL replaced, cut
+   * wins. A run the runner settles failed carries its failure's reason and
+   * drops this text. One exception: when `runs` itself fails a run the runner
+   * settled ok, on its identity check (the accounting never landed), the row
+   * reads `<identity text>; <this text>`. The runner never settles `refused`.
+   * Throws on a text that is not a non-empty string. Stored as `runs` stores any reason: NUL replaced, cut
    * to the slice's `maxReasonChars`.
    */
   reason(text: string): void;

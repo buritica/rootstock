@@ -136,8 +136,8 @@ const MCP_PROTOCOL_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
  * A JWKS answer read once and replayed; `keep`: a 200 that sets no cookie.
- * `headers` are final (a kept answer's carry its cache-control). Each replay
- * hands `body` and `headers` to `new Response`, which copies both.
+ * Each replay hands `body` and `headers` to `new Response`, which copies
+ * both; a kept answer's replay sets its cache-control from the TTL left.
  */
 interface KeptAnswer {
   status: number;
@@ -147,19 +147,26 @@ interface KeptAnswer {
   keep: boolean;
 }
 
-/** Reads `res` once into a replayable answer, kept for `ttlMs` when it may be. */
-async function readAnswer(res: Response, ttlMs: number): Promise<KeptAnswer> {
-  const keep = res.status === 200 && !res.headers.has("set-cookie");
-  const headers = new Headers(res.headers);
-  if (keep) headers.set("cache-control", `public, max-age=${Math.floor(ttlMs / 1000)}`);
+/** Reads `res` once into a replayable answer, marked `keep` when it may be kept. */
+async function readAnswer(res: Response): Promise<KeptAnswer> {
   return {
     status: res.status,
     statusText: res.statusText,
-    headers,
+    headers: new Headers(res.headers),
     body: await res.arrayBuffer(),
-    keep,
+    keep: res.status === 200 && !res.headers.has("set-cookie"),
   };
 }
+
+/** profile.jwksCacheMs's entry: one shared read; `expiresAt` once it is a kept 200. */
+interface JwksEntry {
+  read: Promise<KeptAnswer>;
+  startedAt: number;
+  expiresAt?: number;
+}
+
+/** The most a JWKS GET joins a read already in flight, whatever the TTL. */
+const JWKS_JOIN_MAX_MS = 10_000;
 
 type Faces = { bearer: boolean; oauth: boolean };
 const ALL_FACES: Faces = Object.freeze({ bearer: true, oauth: true });
@@ -393,8 +400,14 @@ export function createMcpService(o: McpServiceOptions): McpService {
   // The JWKS route is unmetered (F2): the server fetches its own JWKS.
   const jwksPaths = new Set(profile.authPrefixes.api.map((p) => `${p.replace(/\/$/, "")}/jwks`));
   const jwksTtl = profile.jwksCacheMs ?? 0;
-  /** profile.jwksCacheMs: per JWKS path, the read in flight or the 200 kept until `expiresAt`. */
-  const jwksCache = new Map<string, { read: Promise<KeptAnswer>; expiresAt?: number }>();
+  /**
+   * profile.jwksCacheMs: per JWKS path, the read in flight (started at
+   * `startedAt`) or the 200 kept until `expiresAt`.
+   */
+  const jwksCache = new Map<string, JwksEntry>();
+  // A read in flight longer than this is not joined: a hung upstream read
+  // would otherwise hold every later JWKS GET forever.
+  const jwksJoinMs = Math.min(jwksTtl, JWKS_JOIN_MAX_MS);
   const delegated =
     profile.delegated === false
       ? null
@@ -420,11 +433,12 @@ export function createMcpService(o: McpServiceOptions): McpService {
     faces: Faces,
     step: 2 | 5,
     sourceKey: string,
+    idField: { requestId?: string } = {},
   ): Response | undefined => {
     if (host === null) return undefined;
     const atStep2 = host.privateFirst && faces.bearer;
     const res = atStep2 === (step === 2) ? host.guard(req) : undefined;
-    if (res !== undefined) hostRefusedLog(req, sourceKey);
+    if (res !== undefined) hostRefusedLog(req, sourceKey, undefined, idField);
     return res;
   };
 
@@ -433,7 +447,12 @@ export function createMcpService(o: McpServiceOptions): McpService {
   const HOST_LOG_MS = 60_000;
   const HOST_LOG_KEYS = 1_024;
   const hostLogged = new Map<string, number>();
-  const hostRefusedLog = (req: Request, sourceKey: string, reason?: "unroutable") => {
+  const hostRefusedLog = (
+    req: Request,
+    sourceKey: string,
+    reason?: "unroutable",
+    idField: { requestId?: string } = {},
+  ) => {
     const t = clock.monotonic();
     const at = hostLogged.get(sourceKey);
     if (at !== undefined && t - at < HOST_LOG_MS) return;
@@ -448,6 +467,7 @@ export function createMcpService(o: McpServiceOptions): McpService {
       host: (req.headers.get("host") ?? "").slice(0, 200),
       origin: (req.headers.get("origin") ?? "").slice(0, 200),
       ...(reason === undefined ? {} : { reason }),
+      ...idField,
     });
   };
 
@@ -605,8 +625,11 @@ export function createMcpService(o: McpServiceOptions): McpService {
 
   /**
    * A JWKS GET under profile.jwksCacheMs: the kept 200 while it is fresh,
-   * else one upstream read that concurrent misses share. Each request logs
-   * its own serve.auth_request; a read that throws rejects every waiter.
+   * else one upstream read that concurrent misses share. A read in flight
+   * for `jwksJoinMs` or longer is abandoned to its own waiters and a fresh
+   * one started. The read runs on a copy of the request without its signal,
+   * so one caller's abort does not reject the others. Each request logs its
+   * own serve.auth_request; a read that throws rejects every waiter.
    */
   const cachedJwks = async (
     req: Request,
@@ -614,32 +637,37 @@ export function createMcpService(o: McpServiceOptions): McpService {
     pathname: string,
     auth: ServeAuthLayer,
   ): Promise<Response> => {
+    const now = clock.monotonic();
     let entry = jwksCache.get(pathname);
     if (
       entry === undefined ||
-      (entry.expiresAt !== undefined && clock.monotonic() >= entry.expiresAt)
+      (entry.expiresAt === undefined ? now - entry.startedAt >= jwksJoinMs : now >= entry.expiresAt)
     ) {
-      const read = auth.handle(req).then((res) => readAnswer(res, jwksTtl));
-      const e: { read: Promise<KeptAnswer>; expiresAt?: number } = { read };
+      const upstream = new Request(req.url, { method: req.method, headers: req.headers });
+      const read = auth.handle(upstream).then(readAnswer);
+      const e: JwksEntry = { read, startedAt: now };
       entry = e;
       jwksCache.set(pathname, e);
       read.then(
         (a) => {
-          if (jwksCache.get(pathname) !== e) return;
           if (a.keep) e.expiresAt = clock.monotonic() + jwksTtl;
-          else jwksCache.delete(pathname);
+          if (jwksCache.get(pathname) === e && !a.keep) jwksCache.delete(pathname);
         },
         () => {
           if (jwksCache.get(pathname) === e) jwksCache.delete(pathname);
         },
       );
     }
-    const a = await entry.read;
-    const res = new Response(a.body, {
-      status: a.status,
-      statusText: a.statusText,
-      headers: a.headers,
-    });
+    const e = entry;
+    const a = await e.read;
+    let headers = a.headers;
+    if (a.keep) {
+      // The TTL left, so a downstream cache does not hold it for ~2x the TTL.
+      const left = Math.max(0, (e.expiresAt ?? clock.monotonic() + jwksTtl) - clock.monotonic());
+      headers = new Headers(a.headers);
+      headers.set("cache-control", `public, max-age=${Math.floor(left / 1000)}`);
+    }
+    const res = new Response(a.body, { status: a.status, statusText: a.statusText, headers });
     log("serve.auth_request", { method: req.method, sourceKey, pathname, status: res.status });
     return res;
   };
@@ -771,7 +799,7 @@ export function createMcpService(o: McpServiceOptions): McpService {
     /** 429 when the source holds no refusal token, spending none. */
     const peekRefusal = (): Response | undefined => {
       if (refusal === null || refusal.peek(sourceKey)) return undefined;
-      rateLimited("refusal", { method, sourceKey });
+      rateLimited("refusal", { method, sourceKey, ...idField });
       return bodies.tooManyRequests();
     };
 
@@ -782,7 +810,7 @@ export function createMcpService(o: McpServiceOptions): McpService {
 
     async function authenticated(): Promise<Response> {
       // 5.1, 5.2
-      const early = hostRefusal(req, faces, 5, sourceKey) ?? peekRefusal();
+      const early = hostRefusal(req, faces, 5, sourceKey, idField) ?? peekRefusal();
       if (early) return early;
       // 5.3
       if (o.credentials !== undefined && faces.bearer) {
@@ -882,7 +910,7 @@ export function createMcpService(o: McpServiceOptions): McpService {
       callerName = name;
       try {
         if (serving !== null && !serving.allow(name)) {
-          rateLimited("serving", { method, sourceKey, caller: name });
+          rateLimited("serving", { method, sourceKey, caller: name, ...idField });
           return bodies.tooManyRequests();
         }
         const caller = await callerOf();
@@ -963,7 +991,13 @@ export function createMcpService(o: McpServiceOptions): McpService {
         serving !== null &&
         !serving.allowN(caller.name, parsed.length - 1)
       ) {
-        rateLimited("serving", { method, sourceKey, caller: caller.name, batch: parsed.length });
+        rateLimited("serving", {
+          method,
+          sourceKey,
+          caller: caller.name,
+          batch: parsed.length,
+          ...idField,
+        });
         return bodies.tooManyRequests();
       }
       // 5.9–5.10. On expiry the per-request server is closed, but a tool

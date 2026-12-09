@@ -42,7 +42,7 @@ import { runGoldenCli, type GoldenSuite } from "@buritica/rootstock/golden";
 | `runner` | v0.17.0 | The pull runner (`runPull`: fetch outside the transaction, a batch transaction per batch with its cursor, quarantine, a quota breaker, a run record, a `beforeSettle` hook for work that needs the whole listing), plan mode (`planPull`) and the queue drain (`drainQueue`) |
 | `serve` | v0.17.0 | An MCP server behind one `handle(req)`: `createMcpService` runs auth, Host/Origin checks, body limits, the refusal and serving buckets and a deadline in front of the SDK's entry, with every response byte that differs between servers named in a profile; one `registerTool` seam checks scopes, charges the per-tool buckets, concurrency groups and turn budget, and records every call; `installSeams` does the same for a stdio server; liveness, cached readiness probes and a draining shutdown; `serveSlice` for config |
 | `serve/auth` | v0.17.0 | `defineAuth`: one Better Auth instance as an MCP OAuth resource server (JWT, the MCP and CIMD plugins, magic link or Google sign-in, listed redirects, its rate limiter always on), the routes `serve` mounts, `verify` for the MCP path and `assertStoreReady` for startup |
-| `usage` | v0.14.0 | What a tool call cost and who made it: `postgresCallLog` batches call records into a table you name (rootstock's migration creates `rootstock.mcp_calls`) without ever delaying a call and prunes it to the slice's `callLog.retention` (0.14.0), `prometheusToolMetrics` counts handler calls, `createSpendCeiling` keeps a daily per-caller total (tokens or dollars) and refuses past it, `usageWiring` binds pricing (the `runs` price table) and error classes into `serve`; `usageSlice` for config |
+| `usage` | v0.17.0 | What a tool call cost and who made it: `postgresCallLog` batches call records into a table you name (rootstock's migration creates `rootstock.mcp_calls`) without ever delaying a call and prunes it to the slice's `callLog.retention` (0.14.0), `prometheusToolMetrics` counts handler calls, `createSpendCeiling` keeps a daily per-caller total (tokens or dollars) and refuses past it, `usageWiring` binds pricing (the `runs` price table) and error classes into `serve`; `usageSlice` for config |
 
 More arrive in phases. Phase 1 extractions must be byte-identical: each
 consumer adopts a module only where its goldens stay unchanged. Changes that
@@ -766,6 +766,37 @@ process.on("SIGTERM", async () => {
   `exhausted`), which the slice does not hold. The slice refuses
   some values the runtime would take but that never work (a fractional
   bucket capacity, a probe timeout under 1 ms).
+
+## Upgrading to 0.17.0
+
+Every new switch is optional and off by default. These change behavior on a
+plain bump:
+
+- **Readiness fails closed (D116).** A gating probe that gives no answer
+  (timeout, throw, or skipped while a slow read is pending) now reads
+  `"unreachable"` and makes `/ready` answer 503. Before, it was left out and
+  readiness stayed 200. Non-gating probes are still left out.
+- **A drain stops at the first lock-release failure (D118).** After
+  `drain.release_failed`, later sources are not drained
+  (`drain.sources_stopped`, reason `release-failed`).
+- **Migration sources must be in id order (#38).** `validateSources`, and so
+  `status`, `apply` and the readiness migrations probe, refuse a filename or
+  rootstock tracker whose migrations are not sorted by id
+  (`ERR_ROOTSTOCK_MIG_SRC`). `sqlFolder` and `rootstockSource` already sort;
+  a hand-built or concatenated list must be sorted.
+- **`forEachBounded` drains on an iterable throw (#28).** A throw from the
+  iterable's `next()` (or a malformed result) now waits for in-flight items,
+  then rejects with that error. Before, it rejected at once while items still
+  ran. Arrays never throw from `next()`.
+- **OAuth scopes resolve after the serving check.** A request refused by the
+  serving bucket no longer calls `resolveScopes`.
+
+New, opt-in: `logRequestId` and `jwksCacheMs` on the serve profile,
+`logRepeatMs` on probe timing, `eventSeverity` / `ERROR_EVENTS` for log
+sinks, `migrationsReader` and `isMigrationReady` (`migrate`), `probePool`
+(`serve`), `cimdFetch` on `defineAuth`, `BeforeSettleContext.reason`,
+`currentLoadContext` / `meterCurrent`, `PULL_BOUNDS`, plan-only sources,
+`quota: { breaker, isQuota }`, and `importCursors` (`queue`).
 
 ## Rules
 

@@ -80,12 +80,13 @@ function checkSources(refuseCall: Refusals, slice: MigrateSlice, sources: unknow
     }
     // A filename or rootstock tracker judges order by id (applyOrder) while
     // the applier walks the array, so the two must agree (#38).
-    if (src.tracker?.kind !== "drizzle") {
+    // trackerName above refused a missing or unknown tracker, so `kind` is set.
+    if (src.tracker.kind !== "drizzle") {
       const ms = src.migrations as readonly SourceMigration[];
       const at = ms.findIndex((m, j) => j > 0 && (ms[j - 1] as SourceMigration).id > m.id);
       if (at > 0) {
         fail(
-          `sources[${i}].migrations must be sorted by id for a ${q(src.tracker?.kind)} tracker — ${q(ms[at]?.id)} comes after ${q(ms[at - 1]?.id)}`,
+          `sources[${i}].migrations must be sorted by id for a ${q(src.tracker.kind)} tracker — ${q(ms[at]?.id)} comes after ${q(ms[at - 1]?.id)}`,
         );
       }
     }

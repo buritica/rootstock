@@ -201,10 +201,8 @@ function makeBreaker(
 ): Breaker | undefined {
   if (quota === undefined) return undefined;
   // checkQuota: `breaker` set means no `make`, and `breaker` unset means `make`.
-  if ("breaker" in quota && quota.breaker !== undefined) {
-    return consecutiveBreaker(quota.breaker, runs, deps);
-  }
-  return "make" in quota ? quota.make(deps) : undefined;
+  if (quota.breaker !== undefined) return consecutiveBreaker(quota.breaker, runs, deps);
+  return quota.make(deps);
 }
 
 function checkCommon(

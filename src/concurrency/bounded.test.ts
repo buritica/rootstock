@@ -241,6 +241,54 @@ describe("forEachBounded", () => {
     expect(returned).toBe(0);
   });
 
+  test("the first next() throwing, with nothing in flight, rejects with its error", async () => {
+    const broken = new Error("next failed");
+    let ran = 0;
+    let returned = 0;
+    const iterable: Iterable<number> = {
+      [Symbol.iterator]: () => ({
+        next: () => {
+          throw broken;
+        },
+        return: () => {
+          returned++;
+          return { done: true, value: undefined };
+        },
+      }),
+    };
+    expect(
+      await rejection(
+        forEachBounded(iterable, { width: 2 }, async () => {
+          ran++;
+        }),
+      ),
+    ).toBe(broken);
+    expect(ran).toBe(0);
+    expect(returned).toBe(0);
+  });
+
+  test("a non-object next() result aborts like a throwing next(): in-flight items drain first", async () => {
+    const h = harness(1);
+    let pulls = 0;
+    let returned = 0;
+    const iterable: Iterable<number> = {
+      [Symbol.iterator]: () => ({
+        next: () => (pulls++ === 1 ? undefined : { done: false, value: 0 }) as never,
+        return: () => {
+          returned++;
+          return { done: true, value: undefined };
+        },
+      }),
+    };
+    const pass = forEachBounded(iterable, { width: 2 }, h.run);
+    expect(await state(pass)).toBe("pending");
+    h.runs[0]?.resolve();
+    expect(await rejection(pass)).toBeInstanceOf(TypeError);
+    expect(h.events).toEqual(["run:0", "done:0"]);
+    expect(pulls).toBe(2);
+    expect(returned).toBe(0);
+  });
+
   test("a hung item does not hold up later items", async () => {
     const hung = Promise.withResolvers<void>();
     let done = 0;

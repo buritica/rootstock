@@ -858,4 +858,65 @@ describe("the consumer's hooks misbehave", () => {
     });
     expect(await env.row("beta:1")).toMatchObject({ claimed: false });
   });
+
+  test("stop precedence: a cap outranks a release failure at the same teardown", async () => {
+    const env = await fresh();
+    await env.put("alpha:1");
+    await env.put("beta:1");
+    const refused = new Error("release failed");
+    const report = await drain(
+      env,
+      { alpha: async () => ({ archived: 10 }), beta: ok },
+      { maxArchivals: 5, acquire: faultyAlpha(env, refused, "release") },
+    );
+    expect(report.status).toBe(1);
+    expect(report.drains.map((d) => d.source)).toEqual(["alpha"]);
+    expect(env.events).toContainEqual({
+      type: "drain.release_failed",
+      source: "alpha",
+      error: refused,
+    });
+    expect(env.events).toContainEqual({
+      type: "drain.sources_stopped",
+      source: "beta",
+      reason: "archival-cap",
+    });
+  });
+
+  test("stop precedence: a jam outranks the release failure that follows it", async () => {
+    const env = await fresh({ ackLockTimeoutMs: 200 });
+    await env.put("alpha:1");
+    await env.put("beta:1");
+    const refused = new Error("release failed");
+    let hold: Awaited<ReturnType<typeof holdRows>> | undefined;
+    try {
+      const report = await drain(
+        env,
+        {
+          alpha: async () => {
+            hold = await holdRows(env, ["alpha:1"]);
+            return {};
+          },
+          beta: ok,
+        },
+        { contendedBrake: 1, acquire: faultyAlpha(env, refused, "release") },
+      );
+      expect(report.status).toBe(1);
+      expect(report.drains.map((d) => d.source)).toEqual(["alpha"]);
+      expect(env.settles[0]?.failure).toEqual({ kind: "jammed", leftClaimed: 1 });
+    } finally {
+      await hold?.done();
+    }
+    expect(env.events).toContainEqual({
+      type: "drain.release_failed",
+      source: "alpha",
+      error: refused,
+    });
+    expect(env.events).toContainEqual({
+      type: "drain.sources_stopped",
+      source: "beta",
+      reason: "queue-jammed",
+    });
+    expect(await env.row("beta:1")).toMatchObject({ claimed: false });
+  });
 });

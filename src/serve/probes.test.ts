@@ -163,7 +163,8 @@ describe("cachedProbe", () => {
       await probe();
       expect(log.names()).toEqual(["serve.probe_failed", "serve.probe_failed"]);
       expect(log.lines[1]?.[1]).toMatchObject({ probe: "p", suppressed: 2 });
-      // A success ends the streak: the next failure logs at once.
+      // A success ends the streak and drops its count: the next failure logs
+      // at once, with no suppressed field.
       time.advance(10);
       await probe();
       setUp(true);
@@ -171,7 +172,43 @@ describe("cachedProbe", () => {
       setUp(false);
       await probe();
       expect(log.names()).toEqual(Array(3).fill("serve.probe_failed"));
-      expect(log.lines[2]?.[1]).toMatchObject({ suppressed: 1 });
+      expect("suppressed" in (log.lines[2]?.[1] ?? {})).toBe(false);
+    });
+
+    test("a timeout and a skip share the throw path's streak and carry suppressed", async () => {
+      const time = fakeTime();
+      const log = captureLog();
+      let mode: "throw" | "hang" = "throw";
+      const probe = cachedProbe(
+        () =>
+          mode === "throw" ? Promise.reject(new Error("down")) : new Promise<number>(() => {}),
+        { timeoutMs: 100, cacheTtlMs: 0, pendingMaxMs: 5_000, logRepeatMs: 1_000 },
+        "p",
+        { clock: time, timers: time, log },
+      );
+      await probe(); // logged: probe_failed
+      mode = "hang";
+      const hung = probe();
+      await flush();
+      time.advance(100);
+      await hung; // counted: timeout
+      await probe(); // counted: skipped (still pending)
+      expect(log.names()).toEqual(["serve.probe_failed"]);
+      time.advance(900);
+      await probe(); // skipped again, past the window: logs with the count
+      expect(log.names()).toEqual(["serve.probe_failed", "serve.probe_skipped"]);
+      expect(log.lines[1]?.[1]).toMatchObject({ probe: "p", suppressed: 2 });
+      time.advance(5_000);
+      const next = probe();
+      await flush();
+      time.advance(100);
+      await next; // a fresh computation times out past the window: logs
+      expect(log.names()).toEqual([
+        "serve.probe_failed",
+        "serve.probe_skipped",
+        "serve.probe_timeout",
+      ]);
+      expect("suppressed" in (log.lines[2]?.[1] ?? {})).toBe(false);
     });
 
     test("refuses a negative logRepeatMs", () => {
@@ -387,7 +424,128 @@ describe("readiness", () => {
     const res = ready();
     await flush();
     time.advance(timing.timeoutMs);
-    expect(await (await res).json()).toMatchObject({ status: "not_ready", m: "unreachable" });
+    const response = await res;
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ status: "not_ready", m: "unreachable" });
+  });
+
+  test("a gating probe that is skipped (still pending) is unreachable and 503", async () => {
+    const time = fakeTime();
+    const log = captureLog();
+    const ready = readiness({
+      sha: null,
+      db: async () => "ok",
+      probes: { m: { read: () => new Promise<{ ok: boolean }>(() => {}), gates: true } },
+      headers: {},
+      timing: { ...timing, cacheTtlMs: 0 },
+      clock: time,
+      timers: time,
+      log,
+    });
+    const first = ready();
+    await flush();
+    time.advance(timing.timeoutMs);
+    await first;
+    const skipped = await ready();
+    expect(skipped.status).toBe(503);
+    expect(await skipped.json()).toMatchObject({ status: "not_ready", m: "unreachable" });
+    expect(log.names()).toEqual(["serve.probe_timeout", "serve.probe_skipped"]);
+  });
+
+  test("a gating probe answering ok:false after unreachable is not recovered until ok", async () => {
+    let state: "down" | "behind" | "ok" = "down";
+    const time = fakeTime();
+    const log = captureLog();
+    const ready = readiness({
+      sha: null,
+      db: async () => "ok",
+      probes: {
+        m: {
+          read: async () => {
+            if (state === "down") throw new Error("down");
+            return { ok: state === "ok" };
+          },
+          gates: true,
+        },
+      },
+      headers: {},
+      timing: { ...timing, cacheTtlMs: 0 },
+      clock: time,
+      timers: time,
+      log,
+    });
+    expect((await ready()).status).toBe(503);
+    state = "behind";
+    expect((await ready()).status).toBe(503);
+    expect(log.names()).toEqual(["serve.probe_failed"]);
+    state = "ok";
+    expect((await ready()).status).toBe(200);
+    expect((await ready()).status).toBe(200);
+    expect(log.names()).toEqual(["serve.probe_failed", "serve.ready_recovered"]);
+    expect(log.lines[1]?.[1]).toEqual({ probe: "m" });
+  });
+
+  test("a non-gating probe never logs ready_recovered", async () => {
+    let up = false;
+    const time = fakeTime();
+    const log = captureLog();
+    const ready = readiness({
+      sha: null,
+      db: async () => "ok",
+      probes: {
+        info: {
+          read: async () => {
+            if (!up) throw new Error("down");
+            return { ok: true };
+          },
+          gates: false,
+        },
+      },
+      headers: {},
+      timing: { ...timing, cacheTtlMs: 0 },
+      clock: time,
+      timers: time,
+      log,
+    });
+    expect((await ready()).status).toBe(200);
+    up = true;
+    expect(await (await ready()).json()).toMatchObject({ status: "ok", info: { ok: true } });
+    expect(log.names()).toEqual(["serve.probe_failed"]);
+  });
+
+  test("a throwing log on recovery still recovers, once, for db and a gating probe", async () => {
+    let up = false;
+    const time = fakeTime();
+    const events: string[] = [];
+    const ready = readiness({
+      sha: null,
+      db: async () => {
+        if (!up) throw new Error("down");
+        return "ok";
+      },
+      probes: {
+        m: {
+          read: async () => {
+            if (!up) throw new Error("down");
+            return { ok: true };
+          },
+          gates: true,
+        },
+      },
+      headers: {},
+      timing: { ...timing, cacheTtlMs: 0 },
+      clock: time,
+      timers: time,
+      log: (event) => {
+        events.push(event);
+        if (event === "serve.ready_recovered") throw new Error("log down");
+      },
+    });
+    expect((await ready()).status).toBe(503);
+    up = true;
+    expect((await ready()).status).toBe(200);
+    expect((await ready()).status).toBe(200);
+    expect(events.filter((e) => e === "serve.ready_recovered")).toHaveLength(2);
   });
 });
 
@@ -467,6 +625,46 @@ describe("probePool", () => {
     expect(await pool.read()).toBe(1);
     await pool.close();
     expect(fake.calls).toEqual(["select 1", ["close", { timeout: 1 }]]);
+  });
+
+  test("a reader that throws closes the opened client and rethrows", async () => {
+    for (const [driver, end] of [
+      ["postgres-js", "end"],
+      ["bun-sql", "close"],
+    ] as const) {
+      const fake = fakeClient(end);
+      expect(() =>
+        probePool({
+          client,
+          connect: { driver, open: () => fake.sql as never } as never,
+          reader: () => {
+            throw new Error("reader boom");
+          },
+        }),
+      ).toThrow("reader boom");
+      await flush();
+      expect(fake.calls).toEqual([[end, { timeout: 1 }]]);
+    }
+  });
+
+  test("a reader that throws is rethrown even when closing fails", async () => {
+    const sql = Object.assign(async () => [], {
+      unsafe: async () => [],
+      begin: async () => undefined,
+      close: async () => {
+        throw new Error("close boom");
+      },
+    });
+    expect(() =>
+      probePool({
+        client,
+        connect: { driver: "bun-sql", open: () => sql as never },
+        reader: () => {
+          throw new Error("reader boom");
+        },
+      }),
+    ).toThrow("reader boom");
+    await flush();
   });
 
   test("refuses an undeclared profile before opening anything", () => {

@@ -71,7 +71,11 @@ interface Shared {
    * on it even after the cap has tripped.
    */
   jammed: boolean;
-  /** Why no later source is drained, highest precedence kept. */
+  /**
+   * Why no later source is drained. `archival-cap` overwrites any other stop;
+   * otherwise the first one recorded stays, so a jam in a source's row loop
+   * outranks a release failure at that source's teardown.
+   */
   stop?: "archival-cap" | "queue-jammed" | "release-failed";
 }
 
