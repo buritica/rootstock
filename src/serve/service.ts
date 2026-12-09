@@ -494,6 +494,11 @@ export function createMcpService(o: McpServiceOptions): McpService {
       authInfo,
     });
 
+    /** The 2025 transport's Accept rule, applied once the body says the request is 2025-era. */
+    const legacyAccept = async (r: Request, parsed: unknown) =>
+      !acceptOk(r) && (parsed === UNPARSABLE || (await isLegacyRequest(r, parsed)))
+        ? notAcceptable()
+        : undefined;
     const limits = Object.values(profile.bodyLimit).filter((v): v is number => v !== null);
     // A factory throw, or any other fault the SDK handler reports, is kept on
     // the exchange (the latest wins: an early report can be a benign
@@ -543,17 +548,14 @@ export function createMcpService(o: McpServiceOptions): McpService {
         preBody: contentType,
         // An unparsable or 2025-era body goes to the legacy leg, whose
         // transport checks Accept before anything else.
-        afterParse: async (r, parsed) =>
-          !acceptOk(r) && (parsed === UNPARSABLE || (await isLegacyRequest(r, parsed)))
-            ? notAcceptable()
-            : undefined,
+        afterParse: legacyAccept,
         tooLarge,
         close: handler.close,
       };
     }
     // The transport entry serves 2025-era requests itself, as it always has,
-    // and hands a 2026-07-28 request (one carrying the per-request envelope)
-    // to the SDK's modern-only handler, which the transport alone answers 400.
+    // and hands a 2026-07-28 request (see isModernRequest) to the SDK's
+    // modern-only handler; the transport alone answers those 400.
     const modernLeg = sdkHandler("reject");
     return {
       async run(req, x, parsedBody, authInfo) {
@@ -584,10 +586,7 @@ export function createMcpService(o: McpServiceOptions): McpService {
       preBody: (r) => (acceptOk(r) || headerClaimsModern(r) ? contentType(r) : notAcceptable()),
       // Only a request whose header claimed a modern revision reaches here
       // without the Accept; a 2025-era body among those still answers 406.
-      afterParse: async (r, parsed) =>
-        !acceptOk(r) && (parsed === UNPARSABLE || (await isLegacyRequest(r, parsed)))
-          ? notAcceptable()
-          : undefined,
+      afterParse: legacyAccept,
       tooLarge,
       // null keeps serve.stopped's entryClosed "none" for this entry: the
       // modern leg answers JSON, and server.stop(true) ends any listen stream.

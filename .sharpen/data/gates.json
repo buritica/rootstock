@@ -35,5 +35,14 @@
         "at": "2026-10-03T23:59:26.197515+00:00"
       }
     }
+  },
+  "claude/project-thread-hvm1fa": {
+    "tier": "small-medium",
+    "created_at": "2026-12-09T20:51:41.839288+00:00",
+    "gates": {
+      "tests": "2026-12-09T20:51:49.653526+00:00"
+    },
+    "invalidated_by": {},
+    "attestations": {}
   }
 }
