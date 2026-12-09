@@ -12,7 +12,8 @@
 // - A JWKS outage charges each client's refusal token, like any auth throw.
 // - serve.request carries no requestId by default (it would move existing
 //   log goldens); profile.logRequestId turns it on.
-// - Readiness omits a probe that cannot answer, so it fails open on it.
+// - Readiness omits a non-gating probe that cannot answer; a gating one reads
+//   "unreachable" and answers 503 (D116).
 // - On an SSE answer, serve.request's `ms` is time to headers; the sink's
 //   `durationMs` is the call's.
 // - Nothing flushes sinks for a stdio server: its owner calls each sink's

@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { clientSlice, type Transactor } from "../db/index.ts";
 import type { MigrationStatus } from "../migrate/index.ts";
 import { captureLog, fakeTime, flush } from "./fakes.test-support.ts";
-import { cachedProbe, dbProbe, liveness, migrationsProbe, readiness } from "./probes.ts";
+import { cachedProbe, dbProbe, liveness, migrationsProbe, probePool, readiness } from "./probes.ts";
 
 const timing = { timeoutMs: 100, cacheTtlMs: 1_000, pendingMaxMs: 5_000 };
 
@@ -123,6 +124,68 @@ describe("cachedProbe", () => {
     expect(await probe()).toBeUndefined();
   });
 
+  describe("logRepeatMs", () => {
+    const failing = (logRepeatMs: number | undefined) => {
+      const time = fakeTime();
+      const log = captureLog();
+      let up = false;
+      const probe = cachedProbe(
+        async () => {
+          if (!up) throw new Error("down");
+          return "ok";
+        },
+        { ...timing, cacheTtlMs: 0, ...(logRepeatMs === undefined ? {} : { logRepeatMs }) },
+        "p",
+        { clock: time, timers: time, log },
+      );
+      return { time, log, probe, setUp: (v: boolean) => (up = v) };
+    };
+
+    test("unset or 0 logs every failure, with no suppressed field", async () => {
+      for (const repeat of [undefined, 0]) {
+        const { log, probe } = failing(repeat);
+        for (let i = 0; i < 3; i++) await probe();
+        expect(log.names()).toEqual(Array(3).fill("serve.probe_failed"));
+        expect(log.lines.every(([, f]) => !("suppressed" in f))).toBe(true);
+      }
+    });
+
+    test("logs the first failure, counts repeats in the window, the next log carries suppressed", async () => {
+      const { time, log, probe, setUp } = failing(1_000);
+      await probe();
+      time.advance(400);
+      await probe();
+      time.advance(400);
+      await probe();
+      expect(log.names()).toEqual(["serve.probe_failed"]);
+      expect("suppressed" in (log.lines[0]?.[1] ?? {})).toBe(false);
+      time.advance(200);
+      await probe();
+      expect(log.names()).toEqual(["serve.probe_failed", "serve.probe_failed"]);
+      expect(log.lines[1]?.[1]).toMatchObject({ probe: "p", suppressed: 2 });
+      // A success ends the streak: the next failure logs at once.
+      time.advance(10);
+      await probe();
+      setUp(true);
+      expect(await probe()).toBe("ok");
+      setUp(false);
+      await probe();
+      expect(log.names()).toEqual(Array(3).fill("serve.probe_failed"));
+      expect(log.lines[2]?.[1]).toMatchObject({ suppressed: 1 });
+    });
+
+    test("refuses a negative logRepeatMs", () => {
+      const time = fakeTime();
+      expect(() =>
+        cachedProbe(async () => 1, { ...timing, logRepeatMs: -1 }, "p", {
+          clock: time,
+          timers: time,
+          log: captureLog(),
+        }),
+      ).toThrow("logRepeatMs");
+    });
+  });
+
   test("refuses a negative timing", () => {
     const time = fakeTime();
     expect(() =>
@@ -203,11 +266,11 @@ describe("readiness", () => {
     };
   };
 
-  test("ok: body in insertion order, undefined probes omitted", async () => {
+  test("ok: body in insertion order, an undefined non-gating probe omitted", async () => {
     const { ready } = base({
       probes: {
         freshness: { read: async () => ({ stale: false }) as { ok?: boolean }, gates: false },
-        gone: { read: async () => undefined, gates: true },
+        gone: { read: async () => undefined, gates: false },
         migrations: { read: async () => ({ ok: true, behind: [] }), gates: true },
       },
     });
@@ -266,5 +329,161 @@ describe("readiness", () => {
     expect((await ready()).status).toBe(200);
     expect((await ready()).status).toBe(200);
     expect(log.names()).toEqual(["serve.probe_failed", "serve.ready_recovered"]);
+  });
+
+  // D116: readiness fails closed on a gating probe that answers nothing.
+  test("a gating probe that answers nothing is unreachable and 503; its next answer logs ready_recovered", async () => {
+    let up = false;
+    const time = fakeTime();
+    const log = captureLog();
+    const ready = readiness({
+      sha: null,
+      db: async () => "ok",
+      probes: {
+        m: {
+          read: async () => {
+            if (!up) throw new Error("down");
+            return { ok: true };
+          },
+          gates: true,
+        },
+        info: { read: async () => undefined, gates: false },
+      },
+      headers: {},
+      timing: { ...timing, cacheTtlMs: 0 },
+      clock: time,
+      timers: time,
+      log,
+    });
+    const down = await ready();
+    expect(down.status).toBe(503);
+    expect(await down.text()).toBe('{"status":"not_ready","sha":null,"db":"ok","m":"unreachable"}');
+    expect((await ready()).status).toBe(503);
+    up = true;
+    const back = await ready();
+    expect(back.status).toBe(200);
+    expect(await back.text()).toBe('{"status":"ok","sha":null,"db":"ok","m":{"ok":true}}');
+    expect((await ready()).status).toBe(200);
+    expect(log.names()).toEqual([
+      "serve.probe_failed",
+      "serve.probe_failed",
+      "serve.ready_recovered",
+    ]);
+    expect(log.lines[2]?.[1]).toEqual({ probe: "m" });
+  });
+
+  test("a gating probe that times out is unreachable", async () => {
+    const time = fakeTime();
+    const ready = readiness({
+      sha: null,
+      db: async () => "ok",
+      probes: { m: { read: () => new Promise<{ ok: boolean }>(() => {}), gates: true } },
+      headers: {},
+      timing,
+      clock: time,
+      timers: time,
+      log: captureLog(),
+    });
+    const res = ready();
+    await flush();
+    time.advance(timing.timeoutMs);
+    expect(await (await res).json()).toMatchObject({ status: "not_ready", m: "unreachable" });
+  });
+});
+
+describe("probePool", () => {
+  const profile = {
+    max: 1,
+    maxCeiling: 1,
+    idleTimeoutSeconds: "driver-default",
+    maxLifetimeSeconds: "driver-default",
+    connectTimeoutSeconds: 10,
+    prepare: "driver-default",
+    keepAliveSeconds: "driver-default",
+    statementTimeoutMs: 5_000,
+    readOnly: false,
+  } as const;
+  const client = clientSlice({ profiles: { probe: profile, other: { ...profile, max: 1 } } });
+
+  function fakeClient(end: "end" | "close") {
+    const calls: unknown[] = [];
+    const sql = Object.assign(
+      async (strings: TemplateStringsArray) => {
+        calls.push(strings.join("?"));
+        return [{ n: 1 }];
+      },
+      { unsafe: async () => [], begin: async () => undefined },
+      { [end]: async (o: { timeout: number }) => void calls.push([end, o]) },
+    );
+    return { sql, calls };
+  }
+
+  const selectOne = (t: Transactor) => async () => (await t.sql`select 1`).length;
+
+  test("postgres-js: opens from the probe profile's options, reads through its transactor, ends", async () => {
+    const fake = fakeClient("end");
+    let opened: unknown;
+    const pool = probePool({
+      client,
+      connect: {
+        driver: "postgres-js",
+        open: (options) => {
+          opened = options;
+          return fake.sql as never;
+        },
+      },
+      reader: selectOne,
+    });
+    expect(opened).toEqual({
+      max: 1,
+      connect_timeout: 10,
+      connection: { statement_timeout: 5_000 },
+    });
+    expect(await pool.read()).toBe(1);
+    await pool.close();
+    expect(fake.calls).toEqual(["select 1", ["end", { timeout: 1 }]]);
+  });
+
+  test("bun-sql: its own option names, a named profile, closes with close", async () => {
+    const fake = fakeClient("close");
+    let opened: unknown;
+    const pool = probePool({
+      client,
+      profile: "other",
+      connect: {
+        driver: "bun-sql",
+        open: (options) => {
+          opened = options;
+          return fake.sql as never;
+        },
+      },
+      reader: selectOne,
+    });
+    expect(opened).toEqual({
+      max: 1,
+      connectionTimeout: 10,
+      connection: { statement_timeout: 5_000 },
+    });
+    expect(await pool.read()).toBe(1);
+    await pool.close();
+    expect(fake.calls).toEqual(["select 1", ["close", { timeout: 1 }]]);
+  });
+
+  test("refuses an undeclared profile before opening anything", () => {
+    let opened = false;
+    expect(() =>
+      probePool({
+        client: clientSlice({ profiles: { app: profile } }),
+        connect: {
+          driver: "bun-sql",
+          open: () => {
+            opened = true;
+            return fakeClient("close").sql as never;
+          },
+        },
+        reader: selectOne,
+      }),
+    ).toThrow('no connection profile "probe"');
+    expect(opened).toBe(false);
   });
 });

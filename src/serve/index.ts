@@ -36,7 +36,9 @@ export {
   liveness,
   type MigrationsVerdict,
   migrationsProbe,
+  type ProbePoolDriver,
   type ProbeTiming,
+  probePool,
   readiness,
 } from "./probes.ts";
 export {

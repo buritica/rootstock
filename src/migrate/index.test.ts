@@ -14,6 +14,7 @@ test("migrate exports exactly the frozen surface", async () => {
     "migrateCli",
     "migrateSlice",
     "migrationStatus",
+    "migrationsReader",
     "renderMigrationStatus",
     "rootstockMigrationStatus",
     "rootstockMigrations",

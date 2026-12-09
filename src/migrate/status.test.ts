@@ -8,7 +8,8 @@ import {
   type SourceStatus,
   summarizeStatus,
 } from "./status.ts";
-import { drizzleTracker, type TrackedSource } from "./tracked.ts";
+import { drizzleTracker, filenameTracker, type TrackedSource } from "./tracked.ts";
+import { validateSources } from "./validate.ts";
 
 const H1 = "1".repeat(64);
 const H2 = "2".repeat(64);
@@ -169,5 +170,24 @@ describe("migrationStatus", () => {
         migrationStatus(sql as never, slice, sources as unknown as TrackedSource[]),
       ).rejects.toMatchObject({ code });
     }
+  });
+
+  // #38: a filename (or rootstock) tracker judges order by id, the applier
+  // walks the array; an unsorted reader would make them disagree.
+  test("refuses a filename-tracked source whose migrations are not sorted by id", async () => {
+    const sql = Object.assign(async () => [], { unsafe: async () => [] });
+    const slice = migrateSlice({});
+    const m = (id: string) => ({ source: "app", id }) as unknown as SourceMigration;
+    const unsorted = { name: "app", tracker: filenameTracker(), migrations: [m("b"), m("a")] };
+    await expect(
+      migrationStatus(sql as never, slice, [rootstockSource(slice), unsorted]),
+    ).rejects.toMatchObject({
+      code: "ERR_ROOTSTOCK_MIG_SRC",
+      message:
+        'rootstock migrate: sources[1].migrations must be sorted by id for a "filename" tracker — "a" comes after "b"',
+    });
+    // A drizzle source applies in journal order, so array order is its own.
+    const drizzle = { ...unsorted, tracker: drizzleTracker() };
+    expect(() => validateSources("t", slice, [rootstockSource(slice), drizzle])).not.toThrow();
   });
 });
