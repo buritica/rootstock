@@ -22,16 +22,18 @@ function fixture(filename: string, text: string): RootstockMigration {
   return parseMigration(filename, new TextEncoder().encode(text));
 }
 
+// Fixtures sort after every shipped file: a rootstock source must be in id
+// order (validateSources, #38).
 const BROKEN = fixture(
-  "20261020000001_broken.sql",
+  "20990101000001_broken.sql",
   "-- rootstock-migration: additive\nCREATE TABLE ok_t (x int);\n--> statement-breakpoint\nSELECT 1/0;\n",
 );
 const EXTRA = fixture(
-  "20261020000002_extra.sql",
+  "20990101000002_extra.sql",
   "-- rootstock-migration: additive\nCREATE TABLE extra_t (x int);\n",
 );
 const HEAVY = fixture(
-  "20261020000003_heavy.sql",
+  "20990101000003_heavy.sql",
   "-- rootstock-migration: heavy\nCREATE TABLE heavy_t (x int);\n--> statement-breakpoint\nINSERT INTO heavy_t VALUES (1);\n",
 );
 const FUTURE = "20991231000000_future.sql";
