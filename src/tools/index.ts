@@ -26,6 +26,7 @@ import {
   readEntity,
   resolve,
   search,
+  truncateBody,
 } from "../graph/read.ts";
 import type { GraphSpec } from "../graph/schema.ts";
 import { sha256Hex } from "../hash/index.ts";
@@ -169,10 +170,9 @@ export async function searchTool(
 export async function readTool(d: PackDeps, input: { kind: string; slug: string }) {
   const e = await readEntity(d.sql, d.spec, input);
   if (!e) return { entity: null, ...env([], {}, []) };
-  const body = e.body ?? null;
-  const cut = body !== null && body.length > d.limits.bodyMaxChars;
+  const { body, cut } = truncateBody(e.body, d.limits.bodyMaxChars);
   return {
-    entity: { ...e, body: cut && body !== null ? body.slice(0, d.limits.bodyMaxChars) : body },
+    entity: { ...e, body },
     ...env(await citationsFor(d.sql, d.spec, [e.id]), { body: cut }, [
       "entity.name",
       "entity.description",

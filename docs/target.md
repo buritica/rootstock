@@ -134,7 +134,7 @@ ops, and optionally the body to chunk). The mapping is pure.
 - **Push door.** For a holder that reads a source the app cannot reach.
   `receivePush` takes records (`id`, `contentHash` over `body`, `updatedAt`,
   `body`, optional title, url and meta), verifies each hash, and answers a
-  verdict per record: `indexed`, `unchanged`, `skipped` or `error`. One bad
+  verdict per record: `indexed`, `unchanged` or `error`. One bad
   record never fails the batch. `receiveManifest` takes the holder's complete
   listing (with `emptied` for a legitimately empty one), reconciles the
   surface by it, and answers `stale`: the ids whose content the app does not

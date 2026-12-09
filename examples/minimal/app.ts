@@ -36,7 +36,7 @@ import {
   type PushDoor,
   reconcileListing,
 } from "../../src/source/index.ts";
-import { type PackDeps, registerGraphTools } from "../../src/tools/index.ts";
+import { type PackDeps, registerGraphTools, TOOL_NAMES } from "../../src/tools/index.ts";
 import { NOTES, type Note } from "./corpus.ts";
 
 // --- vocabulary and schema ---------------------------------------------------
@@ -240,7 +240,7 @@ export async function syncNotes(
   tx: Transactor,
   c: AppConfig,
   openLock: () => LockSession,
-  store?: () => readonly Note[],
+  store: () => readonly Note[] = () => NOTES,
 ): Promise<{ report: PullReport; reconcile: unknown }> {
   const deps = { now: () => Date.now(), randomUUID: () => crypto.randomUUID() };
   const lock = await acquireRunLock(openLock, c.lock, "notes-sync", {
@@ -251,7 +251,7 @@ export async function syncNotes(
   });
   lock.startKeepalive();
   let reconcile: unknown = null;
-  const listed = new Set((store ?? (() => NOTES))().map((n) => n.id));
+  const listed = new Set(store().map((n) => n.id));
   try {
     const w = unit(c);
     const report = await runPull(
@@ -320,13 +320,12 @@ export const packDeps = (tx: Transactor, c: AppConfig): PackDeps => ({
   limits: { searchMax: 20, bodyMaxChars: 2_000, neighborhoodMaxNodes: 50, historyMax: 20 },
 });
 
+/** The app's tool prefix; every pack tool is `lib_<name>`. */
+export const TOOL_PREFIX = "lib";
+
 /** What `serve`'s `registerTools` calls: the whole pack under the app's prefix. */
 export const registerTools = (server: McpServer, deps: PackDeps) =>
-  registerGraphTools(server, {
-    prefix: "lib",
-    tools: ["search", "read", "neighborhood", "context_pack", "resolve", "history"],
-    deps,
-  });
+  registerGraphTools(server, { prefix: TOOL_PREFIX, tools: TOOL_NAMES, deps });
 
 // --- eval: three questions, each answered by the pack's search ---------------
 

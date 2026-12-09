@@ -192,7 +192,7 @@ describe("day one", () => {
       ...records,
       { ...one, id: "chat/bad", contentHash: "0" },
     ]);
-    expect(first.counts).toEqual({ indexed: 2, unchanged: 0, skipped: 0, error: 1 });
+    expect(first.counts).toEqual({ indexed: 2, unchanged: 0, error: 1 });
     expect((await receivePush(begin, door, records)).counts.unchanged).toBe(2);
     expect(await count("relationships", "rel_type = 'PARTICIPANT'")).toBe(4);
     const manifest = await tx.begin((t: TxSql) =>

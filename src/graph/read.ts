@@ -64,26 +64,31 @@ export interface SearchResult {
   };
 }
 
-function tsQuery(spec: GraphSpec, form: "all" | "any", param: string): string {
+function tsq(config: string, form: "all" | "any", param: string): string {
+  const q = `plainto_tsquery('${config}'::regconfig, ${param})`;
+  return form === "all" ? q : `replace(${q}::text, '&', '|')::tsquery`;
+}
+
+function tsQuery(spec: GraphSpec, alias: string, form: "all" | "any", param: string): string {
   return spec.languages
-    .map((l) =>
-      form === "all"
-        ? `tsv_${l.code} @@ plainto_tsquery('${l.config}'::regconfig, ${param})`
-        : `tsv_${l.code} @@ replace(plainto_tsquery('${l.config}'::regconfig, ${param})::text, '&', '|')::tsquery`,
-    )
+    .map((l) => `${alias}.tsv_${l.code} @@ ${tsq(l.config, form, param)}`)
     .join(" OR ");
 }
 
 function tsRank(spec: GraphSpec, alias: string, form: "all" | "any", param: string): string {
   return `greatest(${spec.languages
-    .map((l) => {
-      const q =
-        form === "all"
-          ? `plainto_tsquery('${l.config}'::regconfig, ${param})`
-          : `replace(plainto_tsquery('${l.config}'::regconfig, ${param})::text, '&', '|')::tsquery`;
-      return `ts_rank_cd(${alias}.tsv_${l.code}, ${q})`;
-    })
+    .map((l) => `ts_rank_cd(${alias}.tsv_${l.code}, ${tsq(l.config, form, param)})`)
     .join(", ")})`;
+}
+
+/** `body` cut to `max` characters, and whether it was cut. */
+export function truncateBody(
+  body: string | null,
+  max: number,
+): { body: string | null; cut: boolean } {
+  return body !== null && body.length > max
+    ? { body: body.slice(0, max), cut: true }
+    : { body, cut: false };
 }
 
 type HitRow = {
@@ -136,13 +141,13 @@ export async function search(
   const statements = {
     entities: (form: "all" | "any") =>
       `SELECT e.id AS entity_id, e.kind, e.slug, e.name, ${tsRank(spec, "e", form, "$1")}::float8 AS score
-         FROM ${E} e WHERE e.archived_at IS NULL AND (${tsQuery(spec, form, "$1").replaceAll("tsv_", "e.tsv_")}) AND ${kindFilter}
+         FROM ${E} e WHERE e.archived_at IS NULL AND (${tsQuery(spec, "e", form, "$1")}) AND ${kindFilter}
         ORDER BY score DESC, e.id LIMIT $3`,
     passages: (form: "all" | "any") =>
       `SELECT e.id AS entity_id, e.kind, e.slug, e.name, ${tsRank(spec, "c", form, "$1")}::float8 AS score,
               c.idx, c.text, c.char_start, c.char_end
          FROM ${C} c JOIN ${E} e ON e.id = c.entity_id
-        WHERE e.archived_at IS NULL AND (${tsQuery(spec, form, "$1").replaceAll("tsv_", "c.tsv_")}) AND ${kindFilter}
+        WHERE e.archived_at IS NULL AND (${tsQuery(spec, "c", form, "$1")}) AND ${kindFilter}
         ORDER BY score DESC, e.id, c.idx LIMIT $3`,
   };
   const legs: Record<string, readonly Hit[]> = {};
@@ -172,8 +177,9 @@ export async function search(
     } catch {
       vec = undefined;
     }
-    queryEmbedded = vec !== undefined && vec.length === spec.dims;
-    if (queryEmbedded && vec) {
+    if (vec?.length !== spec.dims) vec = undefined;
+    queryEmbedded = vec !== undefined;
+    if (vec) {
       const rows = await sql.unsafe<HitRow>(
         `SELECT e.id AS entity_id, e.kind, e.slug, e.name, (1 - (v.embedding <=> $1::halfvec))::float8 AS score,
                 c.idx, c.text, c.char_start, c.char_end
@@ -387,14 +393,12 @@ export async function contextPack(
 ): Promise<ContextPack | null> {
   const entity = await readEntity(sql, input, key);
   if (!entity) return null;
-  const body = entity.body ?? null;
-  const cut = body !== null && body.length > opts.maxBodyChars;
-  return {
-    entity: { ...entity, body: cut && body !== null ? body.slice(0, opts.maxBodyChars) : body },
-    bodyTruncated: cut,
-    neighborhood: await neighborhood(sql, input, entity.id, { depth: 1, maxNodes: opts.maxNodes }),
-    citations: await citationsFor(sql, input, [entity.id]),
-  };
+  const { body, cut } = truncateBody(entity.body, opts.maxBodyChars);
+  const [hood, citations] = await Promise.all([
+    neighborhood(sql, input, entity.id, { depth: 1, maxNodes: opts.maxNodes }),
+    citationsFor(sql, input, [entity.id]),
+  ]);
+  return { entity: { ...entity, body }, bodyTruncated: cut, neighborhood: hood, citations };
 }
 
 export interface ResolveResult {

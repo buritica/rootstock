@@ -8,8 +8,8 @@ import {
   type McpService,
   type ServeProfile,
 } from "../../src/serve/index.ts";
-import type { PackDeps } from "../../src/tools/index.ts";
-import { registerTools } from "./app.ts";
+import { type PackDeps, TOOL_NAMES } from "../../src/tools/index.ts";
+import { registerTools, TOOL_PREFIX } from "./app.ts";
 
 const PROFILE: ServeProfile = {
   id: "minimal",
@@ -39,8 +39,6 @@ const PROFILE: ServeProfile = {
   shutdown: { drainMs: 200, forceMs: 50, poolEndTimeoutS: 1, flushMs: 50 },
 };
 
-const TOOLS = ["search", "read", "neighborhood", "context_pack", "resolve", "history"];
-
 export function minimalService(deps: PackDeps, records: CallRecord[]): McpService {
   const clock = { now: () => Date.now(), monotonic: () => performance.now() };
   let n = 0;
@@ -53,7 +51,7 @@ export function minimalService(deps: PackDeps, records: CallRecord[]): McpServic
     credentials: () => ({ name: "local", kind: "local", scopes: new Set(["read"]) }),
     toolScopes: defineToolScopes({
       id: "minimal",
-      tools: Object.fromEntries(TOOLS.map((t) => [`lib_${t}`, "read"])),
+      tools: Object.fromEntries(TOOL_NAMES.map((t) => [`${TOOL_PREFIX}_${t}`, "read"])),
       implies: { read: ["read"] },
     }),
     limits: {

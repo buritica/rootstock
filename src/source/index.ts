@@ -15,6 +15,7 @@
 import type { Sql, TxSql } from "../db/index.ts";
 import { type Chunker, writeChunks } from "../graph/chunks.ts";
 import { type GraphSpec, graphSpec, table } from "../graph/schema.ts";
+import { iso } from "../graph/sql.ts";
 import type { EntityKey, WriteOp, WriteUnit } from "../graph/write.ts";
 import { sha256Hex } from "../hash/index.ts";
 import type { PullListing, PullRef, PullSource } from "../runner/index.ts";
@@ -216,6 +217,11 @@ export interface ReconcileCounts {
   readonly unparked: number;
 }
 
+/** A reconcile pass: what it applied, or why it refused the whole pass. */
+export type ReconcileOutcome =
+  | ReconcileCounts
+  | { refused: "incomplete" | "empty" | "brake"; planned: number; held: number };
+
 /**
  * Applies `decideArchival` to one surface inside `tx`: parks and unparks
  * refs, archives absent refs and the entities they alone held. Returns the
@@ -234,14 +240,12 @@ export async function reconcileListing(
     readonly nowMs: number;
     readonly policy: ArchivalPolicy;
   },
-): Promise<
-  ReconcileCounts | { refused: "incomplete" | "empty" | "brake"; planned: number; held: number }
-> {
+): Promise<ReconcileOutcome> {
   const spec = graphSpec(o.spec);
   const S = table(spec, "surface_refs");
   const E = table(spec, "entities");
   const held = await tx.unsafe<{ native_id: string; missing_since: string | null }>(
-    `SELECT native_id, to_char(missing_since AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS missing_since
+    `SELECT native_id, ${iso("missing_since")} AS missing_since
        FROM ${S} WHERE surface = $1 AND archived_at IS NULL ORDER BY native_id`,
     [o.surface],
   );
@@ -304,7 +308,7 @@ export interface PushRecord {
   readonly meta?: Readonly<Record<string, unknown>>;
 }
 
-export type PushStatus = "indexed" | "unchanged" | "skipped" | "error";
+export type PushStatus = "indexed" | "unchanged" | "error";
 
 export interface PushResult {
   readonly id: string;
@@ -338,7 +342,7 @@ export async function receivePush(
   }
   const results: PushResult[] = [];
   await begin(async (tx) => {
-    const stored = await storedHashesTx(
+    const stored = await storedHashes(
       tx,
       door.spec,
       door.surface,
@@ -374,13 +378,9 @@ export async function receivePush(
       }
     }
   });
-  const counts: Record<PushStatus, number> = { indexed: 0, unchanged: 0, skipped: 0, error: 0 };
+  const counts: Record<PushStatus, number> = { indexed: 0, unchanged: 0, error: 0 };
   for (const r of results) counts[r.status] += 1;
   return { results, counts };
-}
-
-async function storedHashesTx(tx: TxSql, spec: GraphSpec, surface: string, ids: readonly string[]) {
-  return storedHashes(tx, spec, surface, ids);
 }
 
 export interface ManifestEntry {
@@ -402,7 +402,7 @@ export async function receiveManifest(
   },
   manifest: { readonly entries: readonly ManifestEntry[]; readonly emptied?: boolean },
 ): Promise<{
-  reconciled: ReconcileCounts | { refused: string; planned: number; held: number };
+  reconciled: ReconcileOutcome;
   stale: string[];
   staleTruncated: boolean;
 }> {
@@ -412,7 +412,7 @@ export async function receiveManifest(
     complete: true,
     declaredEmpty: manifest.emptied === true,
   });
-  const stored = await storedHashesTx(
+  const stored = await storedHashes(
     tx,
     door.spec,
     door.surface,

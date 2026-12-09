@@ -116,6 +116,7 @@ const PURE_IMPORTS: Readonly<Record<string, readonly string[]>> = {
     "../runner/index.ts",
     "../graph/chunks.ts",
     "../graph/schema.ts",
+    "../graph/sql.ts",
     "../graph/write.ts",
   ],
   "src/runner/": [
