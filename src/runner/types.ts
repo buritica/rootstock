@@ -96,6 +96,16 @@ export interface PullSource<R extends PullRef, D extends PullDoc, N> {
   planLoad?(native: N, doc: D, ctx: LoadContext, sql: TxSql<N>): Promise<unknown>;
 }
 
+/**
+ * What `planPull` needs of a source: a pull source whose `load` is optional,
+ * so a plan-only source need not stub one. Every `PullSource` is one.
+ */
+export type PlanSource<R extends PullRef, D extends PullDoc, N> = Omit<
+  PullSource<R, D, N>,
+  "load"
+> &
+  Partial<Pick<PullSource<R, D, N>, "load">>;
+
 export interface PullDeps {
   /** Passed to startRun, the breaker, quarantine and resolve unchanged. */
   runs: RunsDeps;
@@ -127,11 +137,24 @@ export interface PullArgs<R extends PullRef, D extends PullDoc, N> {
   batchSize: number;
   /** 1–64: fetches in flight at once within a batch. */
   fetchConcurrency: number;
-  /** Optional quota breaker: one breaker per run, made by `make(deps.runs)`. */
-  quota?: {
-    make: (deps: Pick<RunsDeps, "onEvent">) => Breaker;
-    isQuota: (err: unknown) => boolean;
-  };
+  /**
+   * Optional quota breaker, one per run: made by `make(deps.runs)`, or, with
+   * `breaker`, `consecutiveBreaker(breaker, runs, deps.runs)` (a name `runs`
+   * does not declare refuses before any I/O). Give `make` or `breaker`, not
+   * both.
+   */
+  quota?:
+    | {
+        make: (deps: Pick<RunsDeps, "onEvent">) => Breaker;
+        breaker?: never;
+        isQuota: (err: unknown) => boolean;
+      }
+    | {
+        /** A breaker the runs slice declares (`runs.breakers`). */
+        breaker: string;
+        make?: never;
+        isQuota: (err: unknown) => boolean;
+      };
   /** The row's reason for a failure; default rootstock's text. A throw or a non-string falls back to it. */
   reasonOf?: (f: PullFailure) => string;
   /** An error's text in quarantine reasons and default reasons; default its message. */
@@ -150,7 +173,8 @@ export interface PullArgs<R extends PullRef, D extends PullDoc, N> {
    * a hook that removes what was not listed checks that itself. The hook
    * bounds its own time: one that never resolves keeps the row running and
    * the lock held, and so does a gate or override it started and never
-   * awaited (they settle before the run does). A throw settles the run
+   * awaited (they settle before the run does). `ctx.reason(text)` gives an
+   * ok row a reason (what the hook did or declined to do). A throw settles the run
    * failed (`before-settle`), a refused `ctx.ensureExclusive()` settles it
    * `lost-lock`; neither is rethrown. The gate before the hook does not fence
    * the hook's own writes: see `ensureExclusive`.
@@ -184,6 +208,17 @@ export interface BeforeSettleContext {
   count(name: string, n?: number): void;
   /** Adds tokens for a model to the run row (`Run.meter`). A bad call throws. */
   meter(model: string, input: number, output: number, opts?: { estimated?: boolean }): void;
+  /**
+   * The text the row's `reason` gets when the run settles ok, such as why
+   * the hook declined its work (the row reads `ok`, with a reason). Last call
+   * wins. A run the runner settles failed carries its failure's reason and
+   * drops this text. One exception: when `runs` itself fails a run the runner
+   * settled ok, on its identity check (the accounting never landed), the row
+   * reads `<identity text>; <this text>`. The runner never settles `refused`.
+   * Throws on a text that is not a non-empty string. Stored as `runs` stores any reason: NUL replaced, cut
+   * to the slice's `maxReasonChars`.
+   */
+  reason(text: string): void;
   /**
    * The lock's gate. A refusal settles the run `lost-lock`, even when the hook
    * catches it or never awaits it. The gate before the hook does not fence
@@ -235,7 +270,8 @@ export interface PullReport extends PullCounts {
 export interface PlanArgs<R extends PullRef, D extends PullDoc, N> {
   tx: Transactor<N>;
   cursors: CursorTable;
-  source: PullSource<R, D, N>;
+  /** `load` is not called by a plan, so it is optional here. */
+  source: PlanSource<R, D, N>;
   since?: Date;
   /** Optional: when given, gated before the listing, before each batch and before each fetch. */
   lock?: RunLock;
@@ -443,12 +479,27 @@ export type RunnerEvent =
       failure: PullFailure["kind"] | null;
       /** Whether the settle wrote the run row (`finish.written`). */
       recorded: boolean;
+      /**
+       * The `beforeSettle` hook's `ctx.reason`, present only when the run
+       * settled ok, the hook set one, and the row was written with it.
+       * Absent otherwise (a failure's reason is on the row, not here).
+       */
+      reason?: string;
     }
   | { type: "drain.no_handler"; source: string }
   | {
+      /**
+       * Emitted once, at the first source left undrained. A stop recorded at
+       * the last source's teardown (e.g. its release failed) has no later
+       * source to name, so no `drain.sources_stopped` follows it; the
+       * `drain.release_failed` event and `drain.done`'s status 1 still do.
+       */
       type: "drain.sources_stopped";
       source: string;
-      reason: "archival-cap" | "queue-jammed" | "interrupted";
+      /** `release-failed`: the previous source's lock teardown threw (`drain.release_failed`). */
+      reason: "archival-cap" | "queue-jammed" | "release-failed" | "interrupted";
+      /** Only with `release-failed`: the source whose lock teardown threw. Absent otherwise. */
+      after?: string;
     }
   | { type: "drain.skipped_locked"; source: string; lockName: string }
   | { type: "drain.empty"; source: string }

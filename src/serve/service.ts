@@ -10,8 +10,10 @@
 //   back to "unknown", so clients behind a proxy that sends no address share
 //   one refusal bucket.
 // - A JWKS outage charges each client's refusal token, like any auth throw.
-// - serve.request carries no requestId (it would move existing log goldens).
-// - Readiness omits a probe that cannot answer, so it fails open on it.
+// - serve.request carries no requestId by default (it would move existing
+//   log goldens); profile.logRequestId turns it on.
+// - Readiness omits a non-gating probe that cannot answer; a gating one reads
+//   "unreachable" and answers 503 (D116).
 // - On an SSE answer, serve.request's `ms` is time to headers; the sink's
 //   `durationMs` is the call's.
 // - Nothing flushes sinks for a stdio server: its owner calls each sink's
@@ -40,6 +42,7 @@ import { raceDeadline } from "./deadline.ts";
 import {
   className,
   configError,
+  isNonNegativeInteger,
   isNonNegativeNumber,
   isPositiveInteger,
   safeLog,
@@ -96,7 +99,11 @@ export interface McpServiceOptions {
     req: Request,
     info: { remoteAddress?: string },
   ) => { bearer: boolean; oauth: boolean };
-  /** Scopes added to `oauthScopes`; a throw, or an answer that is not a string array, falls back to `oauthScopes`. */
+  /**
+   * Scopes added to `oauthScopes`; a throw, or an answer that is not a string
+   * array, falls back to `oauthScopes`. Called only once the caller passed
+   * the serving check (0.17.0): a serving 429 costs no call.
+   */
   resolveScopes?: (claims: Readonly<Record<string, unknown>>) => Promise<readonly string[]>;
   toolScopes: ToolScopes;
   limits: Limits;
@@ -126,6 +133,56 @@ export interface McpService {
 const POLL_MS = 50;
 const UA_MAX = 200;
 const MCP_PROTOCOL_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * A JWKS answer read once and replayed to every request that shared the read.
+ * The read is built from JWKS_READ_HEADERS, never the caller's headers, so
+ * the answer is nobody's in particular; `set-cookie` is still dropped from
+ * the replay, so one Set-Cookie never reaches every waiter. `keep`: a 200
+ * that set no cookie and does not vary on origin or cookie (or `*`). Each
+ * replay hands `body` and `headers` to `new Response`, which copies both; a
+ * kept answer's replay sets its cache-control from the TTL left.
+ */
+interface KeptAnswer {
+  status: number;
+  statusText: string;
+  headers: Headers;
+  body: ArrayBuffer;
+  keep: boolean;
+}
+
+/** The shared JWKS read's only header: Better Auth's JWKS handler reads none. */
+const JWKS_READ_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+  accept: "application/json",
+});
+
+/** A `vary` that makes the answer depend on who asked. */
+const CALLER_VARY = /(^|,)\s*(origin|cookie|\*)\s*(,|$)/i;
+
+/** Reads `res` once into a replayable answer, marked `keep` when it may be kept. */
+async function readAnswer(res: Response): Promise<KeptAnswer> {
+  const headers = new Headers(res.headers);
+  const cookie = headers.has("set-cookie");
+  headers.delete("set-cookie");
+  return {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+    body: await res.arrayBuffer(),
+    keep: res.status === 200 && !cookie && !CALLER_VARY.test(res.headers.get("vary") ?? ""),
+  };
+}
+
+/** profile.jwksCacheMs's entry: one shared read; `expiresAt` once it is a kept 200. */
+interface JwksEntry {
+  read: Promise<KeptAnswer>;
+  startedAt: number;
+  expiresAt?: number;
+}
+
+/** The most and least a JWKS GET joins a read already in flight, whatever the TTL. */
+const JWKS_JOIN_MAX_MS = 10_000;
+const JWKS_JOIN_MIN_MS = 1_000;
 
 type Faces = { bearer: boolean; oauth: boolean };
 const ALL_FACES: Faces = Object.freeze({ bearer: true, oauth: true });
@@ -283,6 +340,16 @@ function validate(o: McpServiceOptions): void {
       }
     }
   }
+  if (p.logRequestId !== undefined && typeof p.logRequestId !== "boolean") {
+    throw configError("createMcpService", "profile.logRequestId must be a boolean", p.logRequestId);
+  }
+  if (p.jwksCacheMs !== undefined && !isNonNegativeInteger(p.jwksCacheMs)) {
+    throw configError(
+      "createMcpService",
+      "profile.jwksCacheMs must be an integer >= 0",
+      p.jwksCacheMs,
+    );
+  }
   if (
     p.hostCheck !== false &&
     p.hostCheck.appliesTo === "all-but-public-auth" &&
@@ -348,6 +415,16 @@ export function createMcpService(o: McpServiceOptions): McpService {
   const baseScopes = expandScopes(toolScopes, profile.oauthScopes);
   // The JWKS route is unmetered (F2): the server fetches its own JWKS.
   const jwksPaths = new Set(profile.authPrefixes.api.map((p) => `${p.replace(/\/$/, "")}/jwks`));
+  const jwksTtl = profile.jwksCacheMs ?? 0;
+  /**
+   * profile.jwksCacheMs: per JWKS path, the read in flight (started at
+   * `startedAt`) or the 200 kept until `expiresAt`.
+   */
+  const jwksCache = new Map<string, JwksEntry>();
+  // A read in flight longer than this is not joined: a hung upstream read
+  // would otherwise hold every later JWKS GET forever. Floored, so a tiny TTL
+  // still shares a slow read instead of sending every miss upstream.
+  const jwksJoinMs = Math.min(Math.max(jwksTtl, JWKS_JOIN_MIN_MS), JWKS_JOIN_MAX_MS);
   const delegated =
     profile.delegated === false
       ? null
@@ -373,11 +450,12 @@ export function createMcpService(o: McpServiceOptions): McpService {
     faces: Faces,
     step: 2 | 5,
     sourceKey: string,
+    idField: { requestId?: string } = {},
   ): Response | undefined => {
     if (host === null) return undefined;
     const atStep2 = host.privateFirst && faces.bearer;
     const res = atStep2 === (step === 2) ? host.guard(req) : undefined;
-    if (res !== undefined) hostRefusedLog(req, sourceKey);
+    if (res !== undefined) hostRefusedLog(req, sourceKey, undefined, idField);
     return res;
   };
 
@@ -386,7 +464,12 @@ export function createMcpService(o: McpServiceOptions): McpService {
   const HOST_LOG_MS = 60_000;
   const HOST_LOG_KEYS = 1_024;
   const hostLogged = new Map<string, number>();
-  const hostRefusedLog = (req: Request, sourceKey: string, reason?: "unroutable") => {
+  const hostRefusedLog = (
+    req: Request,
+    sourceKey: string,
+    reason?: "unroutable",
+    idField: { requestId?: string } = {},
+  ) => {
     const t = clock.monotonic();
     const at = hostLogged.get(sourceKey);
     if (at !== undefined && t - at < HOST_LOG_MS) return;
@@ -401,6 +484,7 @@ export function createMcpService(o: McpServiceOptions): McpService {
       host: (req.headers.get("host") ?? "").slice(0, 200),
       origin: (req.headers.get("origin") ?? "").slice(0, 200),
       ...(reason === undefined ? {} : { reason }),
+      ...idField,
     });
   };
 
@@ -556,6 +640,64 @@ export function createMcpService(o: McpServiceOptions): McpService {
     return res;
   };
 
+  /**
+   * A JWKS GET under profile.jwksCacheMs: the kept 200 while it is fresh,
+   * else one upstream read that concurrent misses share. A read in flight
+   * for `jwksJoinMs` or longer is abandoned to its own waiters and a fresh
+   * one started (serve.jwks_read_abandoned). The read is a GET of the same
+   * URL with JWKS_READ_HEADERS and no signal: no caller's headers reach it,
+   * and one caller's abort does not reject the others. Each request logs its
+   * own serve.auth_request, with `cached: true` when it was served from a
+   * kept 200; a read that throws rejects every waiter.
+   */
+  const cachedJwks = async (
+    req: Request,
+    sourceKey: string,
+    pathname: string,
+    auth: ServeAuthLayer,
+  ): Promise<Response> => {
+    const now = clock.monotonic();
+    let entry = jwksCache.get(pathname);
+    const cached = entry?.expiresAt !== undefined && now < entry.expiresAt;
+    const inFlight = entry !== undefined && entry.expiresAt === undefined;
+    const ageMs = entry === undefined ? 0 : now - entry.startedAt;
+    if (entry === undefined || (inFlight ? ageMs >= jwksJoinMs : !cached)) {
+      if (inFlight) log("serve.jwks_read_abandoned", { pathname, ageMs: Math.round(ageMs) });
+      const upstream = new Request(req.url, { method: "GET", headers: JWKS_READ_HEADERS });
+      const read = auth.handle(upstream).then(readAnswer);
+      const e: JwksEntry = { read, startedAt: now };
+      entry = e;
+      jwksCache.set(pathname, e);
+      read.then(
+        (a) => {
+          if (a.keep) e.expiresAt = clock.monotonic() + jwksTtl;
+          if (jwksCache.get(pathname) === e && !a.keep) jwksCache.delete(pathname);
+        },
+        () => {
+          if (jwksCache.get(pathname) === e) jwksCache.delete(pathname);
+        },
+      );
+    }
+    const e = entry;
+    const a = await e.read;
+    let headers = a.headers;
+    if (a.keep) {
+      // The TTL left, so a downstream cache does not hold it for ~2x the TTL.
+      const left = Math.max(0, (e.expiresAt ?? clock.monotonic() + jwksTtl) - clock.monotonic());
+      headers = new Headers(a.headers);
+      headers.set("cache-control", `public, max-age=${Math.floor(left / 1000)}`);
+    }
+    const res = new Response(a.body, { status: a.status, statusText: a.statusText, headers });
+    log("serve.auth_request", {
+      method: req.method,
+      sourceKey,
+      pathname,
+      status: res.status,
+      ...(cached ? { cached: true } : {}),
+    });
+    return res;
+  };
+
   /** Step 3: the auth routes the service owns, or undefined. */
   async function authRoute(
     req: Request,
@@ -569,10 +711,12 @@ export function createMcpService(o: McpServiceOptions): McpService {
       return authRequest(req, sourceKey, pathname, auth);
     }
     if (profile.authPrefixes.api.some((p) => pathname.startsWith(p))) {
-      return (
-        (jwksPaths.has(pathname) ? undefined : refused(req.method, sourceKey)) ??
-        authRequest(req, sourceKey, pathname, auth)
-      );
+      if (!jwksPaths.has(pathname)) {
+        return refused(req.method, sourceKey) ?? authRequest(req, sourceKey, pathname, auth);
+      }
+      return jwksTtl > 0 && req.method === "GET"
+        ? cachedJwks(req, sourceKey, pathname, auth)
+        : authRequest(req, sourceKey, pathname, auth);
     }
     if (req.method !== "GET") return undefined;
     if (pathname === "/login" || pathname === "/consent") {
@@ -581,7 +725,11 @@ export function createMcpService(o: McpServiceOptions): McpService {
     return auth.asset(pathname) ?? undefined;
   }
 
-  function delegatedOf(req: Request, caller: Caller): RequestContext["delegated"] {
+  function delegatedOf(
+    req: Request,
+    caller: Caller,
+    idField: { requestId?: string },
+  ): RequestContext["delegated"] {
     const d = delegated;
     if (d === null) return { onBehalfOf: null, turnId: null };
     const read = (spec: { header: string; shape: RegExp }): string | null => {
@@ -596,7 +744,12 @@ export function createMcpService(o: McpServiceOptions): McpService {
             ? "malformed"
             : null;
       if (reason === null) return value;
-      log("serve.delegated_header_ignored", { caller: caller.name, header: spec.header, reason });
+      log("serve.delegated_header_ignored", {
+        caller: caller.name,
+        ...idField,
+        header: spec.header,
+        reason,
+      });
       return null;
     };
     return { onBehalfOf: read(d.onBehalfOf), turnId: read(d.turnId) };
@@ -612,6 +765,10 @@ export function createMcpService(o: McpServiceOptions): McpService {
   ): Promise<Response> {
     const method = req.method;
     const started = clock.monotonic();
+    // profile.logRequestId: minted up front, so every line that ends the
+    // exchange carries it, a refusal's included; ctx.requestId is the same id.
+    const requestId = profile.logRequestId === true ? o.randomId() : undefined;
+    const idField = requestId === undefined ? {} : { requestId };
     let callerName: string | undefined;
     const passedAuth = new WeakSet<Response>();
     // Set by the first serve.request or serve.request_failed line; one per exchange.
@@ -620,6 +777,7 @@ export function createMcpService(o: McpServiceOptions): McpService {
       method,
       sourceKey,
       ...(callerName === undefined ? {} : { caller: callerName }),
+      ...idField,
       status,
       ms: Math.round(clock.monotonic() - started),
     });
@@ -671,12 +829,12 @@ export function createMcpService(o: McpServiceOptions): McpService {
     /** An auth refusal: one refusal token spent, and its line. */
     const chargeRefusal = (event: string, fields: Readonly<Record<string, unknown>>) => {
       refusal?.allow(sourceKey);
-      log(event, { method, sourceKey, ...fields });
+      log(event, { method, sourceKey, ...idField, ...fields });
     };
     /** 429 when the source holds no refusal token, spending none. */
     const peekRefusal = (): Response | undefined => {
       if (refusal === null || refusal.peek(sourceKey)) return undefined;
-      rateLimited("refusal", { method, sourceKey });
+      rateLimited("refusal", { method, sourceKey, ...idField });
       return bodies.tooManyRequests();
     };
 
@@ -687,13 +845,13 @@ export function createMcpService(o: McpServiceOptions): McpService {
 
     async function authenticated(): Promise<Response> {
       // 5.1, 5.2
-      const early = hostRefusal(req, faces, 5, sourceKey) ?? peekRefusal();
+      const early = hostRefusal(req, faces, 5, sourceKey, idField) ?? peekRefusal();
       if (early) return early;
       // 5.3
       if (o.credentials !== undefined && faces.bearer) {
         const c = o.credentials(req);
         if (c instanceof Response) return c;
-        if (c !== undefined) return proceed(req, c);
+        if (c !== undefined) return proceed(req, c.name, () => c);
       }
       if (o.auth !== undefined && faces.oauth) return viaOAuth(o.auth);
       if (o.credentials !== undefined || o.auth !== undefined) {
@@ -701,12 +859,40 @@ export function createMcpService(o: McpServiceOptions): McpService {
         return bodies.bearerUnauthorized();
       }
       // 5.6: nobody to authenticate against.
-      return proceed(
-        req,
-        profile.requireCaller
-          ? { name: "none", kind: "none", scopes: new Set() }
-          : LOCAL_CALLER(allScopes),
-      );
+      const nobody: Caller = profile.requireCaller
+        ? { name: "none", kind: "none", scopes: new Set() }
+        : LOCAL_CALLER(allScopes);
+      return proceed(req, nobody.name, () => nobody);
+    }
+
+    /** `oauthScopes` plus what `resolveScopes` adds; never throws. */
+    async function scopesOf(
+      sub: string,
+      claims: Readonly<Record<string, unknown>>,
+    ): Promise<ReadonlySet<string>> {
+      let extra: readonly string[] = [];
+      if (o.resolveScopes !== undefined) {
+        try {
+          const got: unknown = await o.resolveScopes(claims);
+          if (Array.isArray(got) && got.every((v) => typeof v === "string")) extra = got;
+          else {
+            log("serve.scope_resolve_failed", {
+              caller: sub,
+              ...idField,
+              errorClass: "NotAStringArray",
+            });
+          }
+        } catch (err) {
+          log("serve.scope_resolve_failed", {
+            caller: sub,
+            ...idField,
+            errorClass: className(err),
+          });
+        }
+      }
+      return extra.length === 0
+        ? baseScopes
+        : expandScopes(toolScopes, [...profile.oauthScopes, ...extra]);
     }
 
     // 5.4–5.6
@@ -718,22 +904,13 @@ export function createMcpService(o: McpServiceOptions): McpService {
           if (typeof sub !== "string" || sub.length === 0) {
             return bodies.unauthorizedNoSub(profile.bodies.unauthorizedNoSub);
           }
-          let extra: readonly string[] = [];
-          if (o.resolveScopes !== undefined) {
-            try {
-              const got: unknown = await o.resolveScopes(claims);
-              if (Array.isArray(got) && got.every((v) => typeof v === "string")) extra = got;
-              else
-                log("serve.scope_resolve_failed", { caller: sub, errorClass: "NotAStringArray" });
-            } catch (err) {
-              log("serve.scope_resolve_failed", { caller: sub, errorClass: className(err) });
-            }
-          }
-          const scopes =
-            extra.length === 0
-              ? baseScopes
-              : expandScopes(toolScopes, [...profile.oauthScopes, ...extra]);
-          return proceed(verified, { name: sub, kind: "oauth", scopes, claims });
+          // Resolved past the serving check: a 429 costs no resolveScopes call.
+          return proceed(verified, sub, async () => ({
+            name: sub,
+            kind: "oauth",
+            scopes: await scopesOf(sub, claims),
+            claims,
+          }));
         });
       } catch (err) {
         const jwks = jwksFailureOf(err);
@@ -755,25 +932,38 @@ export function createMcpService(o: McpServiceOptions): McpService {
       return res;
     }
 
-    // 5.7 onward; never throws, and marks what it answers as authenticated.
-    async function proceed(r: Request, caller: Caller): Promise<Response> {
-      const res = await proceedUnmarked(r, caller);
+    /**
+     * 5.7 onward; never throws, and marks what it answers as authenticated.
+     * `name` is the serving bucket's key; `callerOf` runs only once the
+     * serving check passed.
+     */
+    async function proceed(
+      r: Request,
+      name: string,
+      callerOf: () => Caller | Promise<Caller>,
+    ): Promise<Response> {
+      const res = await proceedUnmarked(r, name, callerOf);
       passedAuth.add(res);
       return res;
     }
 
-    async function proceedUnmarked(r: Request, caller: Caller): Promise<Response> {
-      callerName = caller.name;
+    async function proceedUnmarked(
+      r: Request,
+      name: string,
+      callerOf: () => Caller | Promise<Caller>,
+    ): Promise<Response> {
+      callerName = name;
       try {
-        if (serving !== null && !serving.allow(caller.name)) {
-          rateLimited("serving", { method, sourceKey, caller: caller.name });
+        if (serving !== null && !serving.allow(name)) {
+          rateLimited("serving", { method, sourceKey, caller: name, ...idField });
           return bodies.tooManyRequests();
         }
+        const caller = await callerOf();
         const ctx: RequestContext = Object.freeze({
           caller,
-          requestId: o.randomId(),
+          requestId: requestId ?? o.randomId(),
           request: { headers: r.headers, url },
-          delegated: delegatedOf(r, caller),
+          delegated: delegatedOf(r, caller, idField),
           client: clientOf(r.headers),
         });
         const fields = (): Readonly<Record<string, unknown>> => {
@@ -830,7 +1020,13 @@ export function createMcpService(o: McpServiceOptions): McpService {
       const late = await entry.afterParse(r, parsed);
       if (late) return refuse(late);
       if (parsed === UNPARSABLE) {
-        log("serve.bad_request", { method, sourceKey, caller: caller.name, status: 400 });
+        log("serve.bad_request", {
+          method,
+          sourceKey,
+          caller: caller.name,
+          ...idField,
+          status: 400,
+        });
         return bodies.parseError(profile.bodies.parseError);
       }
       // One more serving token per message after the first.
@@ -840,7 +1036,13 @@ export function createMcpService(o: McpServiceOptions): McpService {
         serving !== null &&
         !serving.allowN(caller.name, parsed.length - 1)
       ) {
-        rateLimited("serving", { method, sourceKey, caller: caller.name, batch: parsed.length });
+        rateLimited("serving", {
+          method,
+          sourceKey,
+          caller: caller.name,
+          batch: parsed.length,
+          ...idField,
+        });
         return bodies.tooManyRequests();
       }
       // 5.9–5.10. On expiry the per-request server is closed, but a tool

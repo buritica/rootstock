@@ -29,6 +29,11 @@ export function own<T>(record: Readonly<Record<string, T>>, key: string): T | un
   return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
+/** The entry a slice's named map declares under `name`, or undefined (a non-string name declares nothing). */
+export function declaredEntry<T>(map: Readonly<Record<string, T>>, name: unknown): T | undefined {
+  return typeof name === "string" ? own(map, name) : undefined;
+}
+
 /**
  * The refusals of one parser. Every parser checks in the same order, at
  * every level: unknown keys first, then required fields, then values. An

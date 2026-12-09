@@ -65,6 +65,7 @@ interface Setup {
   usage?: UsageWiring | null;
   unknownTool?: "isError" | "protocolError";
   toolThrow?: "message" | "generic";
+  logRequestId?: boolean;
   ctx?: RequestContext;
   hooks?: Parameters<typeof installSeams>[1]["hooks"];
   register?: (server: McpServer) => void;
@@ -80,7 +81,11 @@ async function stdio(s: Setup = {}) {
   const caller = s.caller ?? LOCAL_CALLER(new Set(["mcp:tools"]));
   const server = new McpServer({ name: "t", version: "0" });
   installSeams(server, {
-    profile: { unknownTool: s.unknownTool ?? "protocolError", toolThrow: s.toolThrow ?? "message" },
+    profile: {
+      unknownTool: s.unknownTool ?? "protocolError",
+      toolThrow: s.toolThrow ?? "message",
+      ...(s.logRequestId === undefined ? {} : { logRequestId: s.logRequestId }),
+    },
     caller,
     toolScopes: s.toolScopes ?? SCOPES,
     // A fresh object per server: one Limits shared by servers with other logs is rebuilt (and says so).
@@ -675,6 +680,29 @@ describe("toolThrow (F5): what a handler's throw shows the client", () => {
     const { peer: p2 } = await stdio({ toolThrow: "generic", register, toolScopes, log: wired });
     await p2.callTool("leaky");
     expect(wired.names()).not.toContain("serve.tool_threw");
+  });
+
+  test("logRequestId: serve.tool_threw carries ctx.requestId", async () => {
+    const log = captureLog();
+    const caller = LOCAL_CALLER(new Set(["mcp:tools"]));
+    const ctx = { ...localRequestContext(caller), requestId: "req-7" };
+    const { peer } = await stdio({
+      toolThrow: "generic",
+      logRequestId: true,
+      register,
+      toolScopes,
+      usage: null,
+      log,
+      caller,
+      ctx,
+    });
+    await peer.callTool("leaky");
+    expect(log.lines.filter(([e]) => e === "serve.tool_threw")).toEqual([
+      [
+        "serve.tool_threw",
+        { tool: "leaky", requestId: "req-7", errorClass: "Error", message: LEAKY },
+      ],
+    ]);
   });
 
   test("a profile without toolThrow (pre-0.13) is refused", () => {

@@ -245,6 +245,15 @@ describe("serveSlice", () => {
     ).toBe(0);
   });
 
+  test("probes.logRepeatMs is optional: absent stays absent, present is held >= 0", () => {
+    expect("logRepeatMs" in serveSlice(SERVE_INPUT).probes).toBe(false);
+    const probes = { ...SERVE_INPUT.probes, logRepeatMs: 60_000 };
+    expect(serveSlice({ ...SERVE_INPUT, probes }).probes).toEqual(probes);
+    expect(refusal({ ...SERVE_INPUT, probes: { ...probes, logRepeatMs: -1 } })).toBe(
+      "serveSlice: probes.logRepeatMs must be a finite number >= 0 — got -1",
+    );
+  });
+
   test("refuses a tool listed twice in a group, or in two groups", () => {
     expect(refusal(withLimits({ concurrency: { g: { tools: ["alpha", "alpha"], max: 1 } } }))).toBe(
       'serveSlice: limits.concurrency.g.tools must be tools in one group only, each once (twice in this group) — got "alpha"',

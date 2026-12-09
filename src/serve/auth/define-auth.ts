@@ -58,8 +58,11 @@ export function defineAuth(o: AuthOptions): AuthLayer {
           }
         : {}),
     }),
-    // The package's DNS-pinning, SSRF-safe fetch, never a plain fetch wrapper.
-    cimd({ fetchClientMetadataResource, metadataProfile: CIMD_PROFILE }),
+    // The package's DNS-pinning, SSRF-safe fetch unless the app injects its own.
+    cimd({
+      fetchClientMetadataResource: o.cimdFetch ?? fetchClientMetadataResource,
+      metadataProfile: CIMD_PROFILE,
+    }),
   ];
   let sender: MagicLinkSender | null = null;
   if (o.signIn.kind === "magicLink") {

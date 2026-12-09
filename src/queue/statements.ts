@@ -180,6 +180,10 @@ export interface CursorStatements {
   readonly set: string;
   /** K3, params [name, v]. */
   readonly touch: string;
+  /** K4, params [JSON [{ name, value }] as text]: existing names kept. */
+  readonly importKeep: string;
+  /** K4, params as importKeep: existing names overwritten. */
+  readonly importOverwrite: string;
 }
 
 export function cursorStatements(
@@ -188,6 +192,20 @@ export function cursorStatements(
 ): CursorStatements {
   const C = quoteTable(table);
   const V = value === "text" ? "$2::text" : "$2::text::jsonb";
+  // One statement for every entry. Each value is bound as text inside the
+  // JSON array and cast as K2 casts `$2`. `previous` reads the statement's
+  // snapshot, so it is the value before the overwrite, and null exactly for a
+  // row this statement inserted: no cursor write stores a null value. Under
+  // DO NOTHING only inserted rows return, so importKeep's `previous` is
+  // always null.
+  const imp = (
+    onConflict: string,
+    previous: string,
+  ): string => `INSERT INTO ${C} AS c (name, value, updated_at)
+SELECT v.name, v.value${value === "text" ? "" : "::jsonb"}, clock_timestamp()
+FROM json_to_recordset($1::text::json) AS v(name text, value text)
+ON CONFLICT (name) ${onConflict}
+RETURNING c.name, ${previous} AS previous`;
   return Object.freeze({
     get: `SELECT value::text AS value FROM ${C} WHERE name = $1`,
     set: `INSERT INTO ${C} (name, value, updated_at)
@@ -197,5 +215,10 @@ RETURNING (SELECT value::text FROM ${C} WHERE name = $1) AS previous`,
     touch: `INSERT INTO ${C} (name, value, updated_at)
 VALUES ($1, ${V}, clock_timestamp())
 ON CONFLICT (name) DO UPDATE SET updated_at = clock_timestamp()`,
+    importKeep: imp("DO NOTHING", "NULL::text"),
+    importOverwrite: imp(
+      "DO UPDATE SET value = excluded.value, updated_at = clock_timestamp()",
+      `(SELECT p.value::text FROM ${C} AS p WHERE p.name = c.name)`,
+    ),
   });
 }

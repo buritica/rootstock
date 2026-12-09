@@ -1,4 +1,13 @@
-export { type CursorValue, getCursor, setCursor, touchCursor } from "./cursors.ts";
+export {
+  type CursorEntry,
+  type CursorValue,
+  getCursor,
+  type ImportCursorsOptions,
+  type ImportCursorsResult,
+  importCursors,
+  setCursor,
+  touchCursor,
+} from "./cursors.ts";
 export {
   type QueueErrorCode,
   type QueueRefusalReason,
