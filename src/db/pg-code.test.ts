@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { pgCode } from "./pg-code.ts";
+import { connectionLost, pgCode } from "./pg-code.ts";
 
 const wrap = (cause: unknown) => new Error("wrapped", { cause });
 
@@ -61,5 +61,21 @@ describe("pgCode", () => {
     };
     expect(pgCode(hostile)).toBeUndefined();
     expect(pgCode(wrap(hostile))).toBeUndefined();
+  });
+});
+
+describe("connectionLost", () => {
+  test("a class 08 or 57P01-03 SQLSTATE, or a driver or socket code, on the chain", () => {
+    expect(connectionLost({ code: "08006" })).toBe(true);
+    expect(connectionLost({ code: "57P01" })).toBe(true);
+    expect(connectionLost(wrap({ code: "ERR_POSTGRES_CONNECTION_CLOSED" }))).toBe(true);
+    expect(connectionLost({ code: "EPIPE" })).toBe(true);
+  });
+
+  test("anything else is not", () => {
+    expect(connectionLost({ code: "42P01" })).toBe(false);
+    expect(connectionLost({ code: "57014" })).toBe(false);
+    expect(connectionLost(new Error("x"))).toBe(false);
+    expect(connectionLost(null)).toBe(false);
   });
 });

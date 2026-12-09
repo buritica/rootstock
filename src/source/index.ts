@@ -12,7 +12,7 @@
  * that reads a source the app cannot reach (a person's machine) uses. Both
  * doors share one listing-safety rule, `decideArchival`.
  */
-import { pgCode, type Sql, type TxSql } from "../db/index.ts";
+import { connectionLost, pgCode, type Sql, type TxSql } from "../db/index.ts";
 import { type Chunker, writeChunks } from "../graph/chunks.ts";
 import { type GraphSpec, graphSpec, table } from "../graph/schema.ts";
 import { iso, stableJson } from "../graph/sql.ts";
@@ -209,11 +209,13 @@ async function loadRecord(
 /**
  * A ref the mapping moved to another entity leaves the old one behind; retire
  * it once nothing else points at it (`unlessActiveRefs`, checked under its
- * lock), so a renamed record never stays searchable twice.
+ * lock), so a renamed record never stays searchable twice. A second
+ * write-unit call: two renames crossing in opposite directions can contend,
+ * which answers `retry`, never a wrong write.
  */
 async function retireRepointed(
   tx: TxSql,
-  o: { readonly spec: GraphSpec; readonly unit: WriteUnit; readonly actor: string },
+  o: Pick<GraphSourceOptions, "spec" | "unit" | "actor">,
   results: readonly { readonly repointedFrom?: string }[],
 ): Promise<void> {
   const ids = [...new Set(results.flatMap((r) => (r.repointedFrom ? [r.repointedFrom] : [])))];
@@ -484,24 +486,26 @@ function positiveInts(where: string, limits: Readonly<Record<string, number>>): 
 }
 
 /**
- * What a failed record's write means for the holder. A refusal, a broken
- * value or a mapping that throws is the record's own fault (`error`); lock
- * contention and any other database failure (a timeout, a lost connection)
- * is worth sending again (`retry`). The reason is short and never carries
- * database text.
+ * SQLSTATE classes a later attempt can outlive: rollback (40), resources
+ * (53), not ready or lock (55), operator intervention such as a timeout or a
+ * shutdown (57), system (58). A lost connection is `connectionLost`.
  */
-const TRANSIENT = new Set(["08", "40", "53", "55", "57", "58"]);
+const TRANSIENT = new Set(["40", "53", "55", "57", "58"]);
 
+/**
+ * What a failed record's write means for the holder. A refusal, a broken
+ * value, a mapping that throws, or a database that rejects the record the
+ * same way every time (a schema the code is ahead of) is the record's own
+ * fault (`error`); lock contention, a lost connection and the transient
+ * classes above are worth sending again (`retry`). The reason is short and
+ * never carries database text.
+ */
 function verdictOf(err: unknown): { status: "retry" | "error"; reason: string } {
   if (err instanceof WriteContentionError) return { status: "retry", reason: "write contention" };
   if (err instanceof WriteRefusedError) return { status: "error", reason: err.message };
+  if (connectionLost(err)) return { status: "retry", reason: "lost the database connection" };
   const code = pgCode(err);
   if (code !== undefined) {
-    // Only failures that a later attempt can outlive are worth a retry:
-    // connection (08), rollback (40), resources (53), not-ready/lock (55),
-    // operator intervention such as a timeout or shutdown (57), system (58).
-    // Anything else (a refused value, a schema the code is ahead of) fails the
-    // same way every time, so retrying it forever helps nobody.
     return TRANSIENT.has(code.slice(0, 2))
       ? { status: "retry", reason: `database error (SQLSTATE ${code})` }
       : { status: "error", reason: `the database refused the record (SQLSTATE ${code})` };

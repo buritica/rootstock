@@ -5,6 +5,7 @@ test("db exports exactly the frozen surface", async () => {
     "bunSqlOptions",
     "bunSqlTransactor",
     "clientSlice",
+    "connectionLost",
     "drizzleTransactor",
     "pgCode",
     "postgresJsOptions",

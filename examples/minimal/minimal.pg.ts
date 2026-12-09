@@ -167,14 +167,8 @@ describe("day one", () => {
 
     const other = openSecond();
     try {
-      let release = () => {};
-      const held = new Promise<void>((r) => {
-        release = r;
-      });
-      let locked = () => {};
-      const hasLock = new Promise<void>((r) => {
-        locked = r;
-      });
+      const { promise: held, resolve: release } = Promise.withResolvers<void>();
+      const { promise: hasLock, resolve: locked } = Promise.withResolvers<void>();
       const holder = other.transactor.begin(async (t: TxSql) => {
         await unit(c).apply(t, "other", [{ ...person, description: "held" }]);
         locked(); // apply returned: its advisory locks are held until this transaction ends
@@ -270,7 +264,7 @@ describe("day one", () => {
     // A mapping that moves a ref to another entity retires the one it left.
     const renaming = {
       ...door,
-      mapping: (r: { nativeId: string; title: string; body: string; contentHash: string }) => {
+      mapping: (r: Parameters<typeof door.mapping>[0]) => {
         const e = { kind: "artifact", slug: `renamed-${r.title}` };
         return {
           ops: [
