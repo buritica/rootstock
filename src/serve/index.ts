@@ -44,6 +44,7 @@ export {
   type McpService,
   type McpServiceOptions,
 } from "./service.ts";
+export { ERROR_EVENTS, eventSeverity } from "./severity.ts";
 export { type ServeSlice, type ServeSliceInput, serveSlice } from "./slice.ts";
 export {
   type Caller,

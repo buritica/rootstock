@@ -1,0 +1,64 @@
+// Log severity for the events `serve`, `serve/auth` and `usage` write. The
+// payloads carry no level (that would move consumers' log goldens); a sink
+// that ships to a backend with severities asks `eventSeverity` instead.
+
+/**
+ * Events that mean an answer, a record or a send was lost: a 500 the client
+ * got, a tool's failure seen by no sink, a call record or spend charge that
+ * never reached its store, a sign-in link that never left. Added in 0.17.0.
+ */
+export const ERROR_EVENTS: ReadonlySet<string> = readOnly(
+  new Set([
+    "serve.request_failed",
+    "serve.uncaught",
+    "serve.auth_threw",
+    "serve.tool_threw",
+    "usage.sink_failed",
+    "usage.call_log_failed",
+    "usage.call_log_dropped",
+    "usage.call_log_prune_failed",
+    "usage.spend_record_failed",
+    "usage.spend_write_failed",
+    "auth.magic_link_send_failed",
+  ]),
+);
+
+/** `set` with add, delete and clear refused, so one sink cannot change another's view. */
+function readOnly(set: Set<string>): ReadonlySet<string> {
+  const refuse = () => {
+    throw new TypeError("rootstock serve: ERROR_EVENTS is read-only");
+  };
+  return Object.freeze(Object.assign(set, { add: refuse, delete: refuse, clear: refuse }));
+}
+
+/** Degraded but nothing lost: a probe or resolver failing, a limit hit, a fallback taken. */
+const WARN_EVENTS: ReadonlySet<string> = new Set([
+  "serve.probe_failed",
+  "serve.probe_timeout",
+  "serve.probe_skipped",
+  "serve.scope_resolve_failed",
+  "serve.unauthenticated_http",
+  "serve.seam_runtime_rebuilt",
+  "serve.host_refused",
+  "serve.delegated_header_ignored",
+  "serve.rate_limited",
+  "serve.turn_budget_exhausted",
+  "auth.rate_limited",
+  "usage.price_failed",
+  "usage.spend_bad_usage",
+  "usage.spend_unpriced",
+  "usage.call_log_prune_clock_failed",
+]);
+
+/**
+ * The severity of a rootstock event by its rootstock name: "error" for
+ * `ERROR_EVENTS`, "warn" for a degraded path that lost nothing, "info" for
+ * everything else (an unknown name included). A serve event renamed through
+ * `profile.logNames` is not recognized by its new name: map it back first.
+ * Added in 0.17.0.
+ */
+export function eventSeverity(event: string): "error" | "warn" | "info" {
+  if (ERROR_EVENTS.has(event)) return "error";
+  if (WARN_EVENTS.has(event)) return "warn";
+  return "info";
+}
