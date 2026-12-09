@@ -77,23 +77,18 @@ const HEADING_PREFIX: Record<string, string> = {
   heading_3: "### ",
 };
 
-const LIST_PREFIX: Record<string, string> = {
-  bulleted_list_item: "- ",
-  numbered_list_item: "1. ",
-};
-
+/** Nested list items indent two spaces per level below the top. */
 function markdownLine(block: NotionBlock, text: string): string {
-  if (Object.hasOwn(LIST_PREFIX, block.type)) {
-    return `${"  ".repeat(Math.max(0, (block.depth ?? 1) - 1))}${LIST_PREFIX[block.type]}${text}`;
-  }
+  const indent = "  ".repeat(Math.max(0, (block.depth ?? 1) - 1));
   switch (block.type) {
+    case "bulleted_list_item":
+      return `${indent}- ${text}`;
+    case "numbered_list_item":
+      return `${indent}1. ${text}`;
     case "to_do":
-      return `${"  ".repeat(Math.max(0, (block.depth ?? 1) - 1))}- [${block.checked ? "x" : " "}] ${text}`;
+      return `${indent}- [${block.checked ? "x" : " "}] ${text}`;
     case "quote":
-      return text
-        .split("\n")
-        .map((l) => `> ${l}`)
-        .join("\n");
+      return text.replace(/^/gm, "> ");
     case "code":
       return `\`\`\`${block.language ?? ""}\n${text}\n\`\`\``;
     default:
