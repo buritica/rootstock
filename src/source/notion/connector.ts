@@ -19,6 +19,10 @@
  * trashed row is absent; a row Notion returns in a shape that cannot be
  * read is counted as excluded, which makes that listing incomplete, so it
  * archives nothing.
+ *
+ * A fetch that fails (a page trashed between the listing and the read is a
+ * `NotionNotFoundError`, or the trash refusal below) throws, so the runner
+ * quarantines that record and the run goes on.
  */
 import { type Connector, type ConnectorRef, contentHashOf, type SourceRecord } from "../index.ts";
 import { bodyWithAnchors, type NotionMarkup, propertiesBody, titleOf } from "./render.ts";
@@ -117,6 +121,13 @@ export function notionConnector(o: NotionConnectorOptions): Connector {
 
     fetch: async (ref): Promise<SourceRecord> => {
       const page = listed.get(ref.externalId) ?? (await o.client.fetchPage(ref.externalId));
+      // The listing skips trashed rows; a page read on a cache miss gets the
+      // same rule, so a trashed page is never indexed as live.
+      if (page.archived) {
+        throw new Error(
+          `notion fetch (${o.dataSourceId}): page ${ref.externalId} is in Notion's trash`,
+        );
+      }
       const blocks = await o.client.fetchBlocks(page.id);
       const rendered = bodyWithAnchors(blocks, { markup: o.markup ?? "plain" });
       const body =

@@ -430,6 +430,15 @@ describe("pages and properties", () => {
     );
   });
 
+  test("markdown quotes every line and numbers list items as 1.", () => {
+    const blocks: NotionBlock[] = [
+      { id: "q", type: "quote", plainText: "one\ntwo", mentions: [] },
+      { id: "n", type: "numbered_list_item", plainText: "first", mentions: [], depth: 1 },
+      { id: "m", type: "numbered_list_item", plainText: "sub", mentions: [], depth: 2 },
+    ];
+    expect(bodyOf(blocks, { markup: "markdown" })).toBe("> one\n> two\n\n1. first\n\n  1. sub");
+  });
+
   test("plain markup ignores markdown-only fields, so a plain body never changes with them", () => {
     const blocks: NotionBlock[] = [
       { id: "a", type: "to_do", plainText: "x", mentions: [], checked: true, depth: 2 },
@@ -550,6 +559,17 @@ describe("notionConnector", () => {
       },
     });
     expect(r.contentHash).toBe(contentHashOf(r));
+  });
+
+  test("fetch: a page read on a cache miss that is in the trash is refused", async () => {
+    const { client } = fakeClient(PAGES);
+    const c = notionConnector({
+      client: { ...client, fetchPage: async (id) => page(id, "t", { archived: true }) },
+      dataSourceId: "ds",
+    });
+    await expect(c.fetch({ externalId: "gone", cursor: null })).rejects.toThrow(
+      "in Notion's trash",
+    );
   });
 
   test("fetch: an unlisted id reads its page; a bodyless row's body is its properties", async () => {

@@ -77,7 +77,11 @@ const HEADING_PREFIX: Record<string, string> = {
   heading_3: "### ",
 };
 
-/** Nested list items indent two spaces per level below the top. */
+/**
+ * List items and to-dos indent two spaces per walk level below the top, so an
+ * item inside a toggle indents too: harmless for a prompt, and a reader that
+ * needs strict Markdown nesting reads the blocks.
+ */
 function markdownLine(block: NotionBlock, text: string): string {
   const indent = "  ".repeat(Math.max(0, (block.depth ?? 1) - 1));
   switch (block.type) {
