@@ -8,7 +8,7 @@ export {
   type DriverDefault,
   postgresJsOptions,
 } from "./client-slice.ts";
-export { pgCode } from "./pg-code.ts";
+export { connectionLost, pgCode } from "./pg-code.ts";
 export { quoteIdentifier } from "./quote-identifier.ts";
 export {
   type BunSqlClientLike,
