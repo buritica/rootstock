@@ -6,12 +6,15 @@ import {
   bunSqlOptions,
   type ClientSlice,
   clientSlice,
+  drizzleTransactor,
   pgCode,
   postgresJsOptions,
   type Row,
   type Sql,
   type Transactor,
+  withDrizzleTransaction,
 } from "./index.ts";
+import { openTestClient, testTransactorKind } from "./test-client.pg-support.ts";
 import { openSecond, openTestTransactor } from "./transactor.pg-support.ts";
 
 // The transactor contract against a real Postgres, once per matrix kind
@@ -615,6 +618,49 @@ describe("begin", () => {
       }),
     );
   });
+});
+
+describe("withDrizzleTransaction", () => {
+  test.skipIf(testTransactorKind() !== "drizzle")(
+    "runs over a transaction the caller opened: no second BEGIN, the caller's options hold, and its rollback takes the writes",
+    async () => {
+      const c = openTestClient();
+      if (c.kind !== "drizzle") throw new Error("unreachable");
+      const t = drizzleTransactor(c.client, { sql: drizzleSql });
+      try {
+        await withTable(t, "id int primary key", async (table) => {
+          const level = await c.client.transaction(
+            (native) =>
+              withDrizzleTransaction(native, { sql: drizzleSql }, async (tx, handle) => {
+                expect(handle).toBe(native);
+                await insertId(tx, table, 1);
+                const [row] = await tx.unsafe<{ level: string }>(
+                  "select current_setting('transaction_isolation') as level",
+                );
+                return row?.level;
+              }),
+            { isolationLevel: "repeatable read" },
+          );
+          expect(level).toBe("repeatable read");
+          expect(await ids(t.sql, table)).toEqual([1]);
+
+          const boom = new Error("caller rolls back");
+          const err = await rejection(
+            c.client.transaction((native) =>
+              withDrizzleTransaction(native, { sql: drizzleSql }, async (tx) => {
+                await insertId(tx, table, 2);
+                throw boom;
+              }),
+            ),
+          );
+          expect(err).toBe(boom);
+          expect(await ids(t.sql, table)).toEqual([1]);
+        });
+      } finally {
+        await c.close();
+      }
+    },
+  );
 });
 
 describe("the JSON list idiom", () => {

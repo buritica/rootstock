@@ -27,4 +27,5 @@ export {
   type TransactorRollbackCause,
   type TransactorScopeInfo,
   type TxSql,
+  withDrizzleTransaction,
 } from "./transactor.ts";
