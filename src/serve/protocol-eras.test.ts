@@ -157,7 +157,7 @@ describe("protocol eras: the transport entry's 2025-era answers do not move", ()
     expect((await snapshot(res))?.status).toBe(406);
   });
 
-  test("a modern header on a claim-less body still needs the streamable Accept", async () => {
+  test("a modern header on a claim-less body gets the SDK's missing-envelope 400", async () => {
     const { service } = withAuth(TRANSPORT_TEXT);
     const res = await service.handle(
       mcpRequest(
@@ -169,7 +169,9 @@ describe("protocol eras: the transport entry's 2025-era answers do not move", ()
       ),
       {},
     );
-    expect((await snapshot(res))?.status).not.toBe(200);
+    const snap = await snapshot(res);
+    expect(snap?.status).toBe(400);
+    expect(JSON.parse(snap?.body ?? "")).toMatchObject({ error: { code: -32602 } });
   });
 });
 
