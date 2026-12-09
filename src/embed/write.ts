@@ -59,7 +59,7 @@ export interface UpsertRowInput {
 type Opts = { onEvent?: (e: EmbedEvent) => void };
 
 /** One statement's text and parameters; every placeholder carries its cast. */
-class Statement {
+export class Statement {
   readonly params: unknown[] = [];
   /** `$n::<cast>` binding `value` (a bigint binds as its decimal text). */
   bind(value: Scalar, cast: string): string {
@@ -79,7 +79,7 @@ function isScalar(v: unknown): v is Scalar {
 }
 
 /** `sk1 = $a AND … AND (<live>)`: the source row of this key, if it qualifies. */
-function sourceRow(s: Statement, t: VectorTable, key: readonly Scalar[]): string {
+export function sourceRow(s: Statement, t: VectorTable, key: readonly Scalar[]): string {
   const sk = sourceKey(t);
   const eq = t.source.keyTypes.map((type, i) => `${sk[i]} = ${s.bind(key[i] as Scalar, type)}`);
   return `${eq.join(" AND ")} AND (${t.source.live})`;
@@ -97,12 +97,26 @@ function guardSql(
   if (guard.kind === "expression") {
     return ` AND (${t.expectedHash as string}) = ${s.bind(guard.hash, "text")}`;
   }
+  return ` AND ${anchorStamp(s, slice, t, key)} IS NOT DISTINCT FROM ${s.bind(guard.prior, "text")}`;
+}
+
+/**
+ * A set's anchor stamp, as a priorStamp guard compares it: the current
+ * model's index-0 row's hash, else the empty-set stamp (or NULL). Evaluated
+ * with the source row in scope.
+ */
+export function anchorStamp(
+  s: Statement,
+  slice: EmbedSlice,
+  t: VectorTable,
+  key: readonly Scalar[],
+): string {
   const set = t.set as NonNullable<VectorTable["set"]>;
   const w = t.key.map(
     (k, i) => `${col(W, k)} = ${s.bind(key[i] as Scalar, t.source.keyTypes[i] as string)}`,
   );
   const anchor = `(SELECT ${col(W, t.stamps.hash)} FROM ${tableSql(t)} ${W} WHERE ${w.join(" AND ")} AND ${col(W, t.stamps.model)} = ${literal(slice.model)} AND ${col(W, set.index)} = 0)`;
-  return ` AND COALESCE(${anchor}, ${emptyStamp(t) ?? "NULL"}) IS NOT DISTINCT FROM ${s.bind(guard.prior, "text")}`;
+  return `COALESCE(${anchor}, ${emptyStamp(t) ?? "NULL"})`;
 }
 
 /** `type(dims)`, the vector cast. */

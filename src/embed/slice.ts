@@ -193,7 +193,7 @@ const QUALIFIED = /\b[a-z_][a-z0-9_]*\./;
 const FORBIDDEN_IN_SQL = [";", "--", "/*", "$"];
 const MAX_SQL_CHARS = 4_000;
 /** The aliases the statements use for the vector table; a source alias may be neither. */
-export const RESERVED_ALIASES: readonly string[] = ["w", "v"];
+const RESERVED_ALIASES: readonly string[] = ["w", "v"];
 
 const E_SQL = `SQL text of 1 to ${MAX_SQL_CHARS} characters without ;, --, /* or $`;
 /** The raw-text rule, as a refusal states it. */
@@ -218,7 +218,7 @@ export function isRawSql(value: unknown, qualified: boolean): value is string {
 }
 
 /** True when `value` is a column type the slice accepts. */
-export function isColumnType(value: unknown): value is ColumnType {
+function isColumnType(value: unknown): value is ColumnType {
   return typeof value === "string" && COLUMN_TYPE.test(value);
 }
 

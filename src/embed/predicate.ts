@@ -16,7 +16,7 @@ export type StaleReason =
   | "unstamped";
 
 /** Every reason, in the order `where` ORs them. */
-export const STALE_REASONS: readonly StaleReason[] = Object.freeze([
+const STALE_REASONS: readonly StaleReason[] = Object.freeze([
   "missing",
   "hashDrift",
   "modelDrift",

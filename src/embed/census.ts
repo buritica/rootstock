@@ -62,7 +62,7 @@ const CALL = "census";
  * when the table's delete spans models (deleteAllModels, or a single-row
  * table whose model is not part of its key), else under the current model.
  */
-export function storedRowsFilter(slice: EmbedSlice, t: VectorTable, alias: string): string {
+function storedRowsFilter(slice: EmbedSlice, t: VectorTable, alias: string): string {
   const everyModel = t.set === null ? t.modelMatch === "reason" : t.set.deleteAllModels;
   return everyModel ? "" : ` AND ${col(alias, t.stamps.model)} = ${literal(slice.model)}`;
 }

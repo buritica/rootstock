@@ -8,16 +8,7 @@ import type { Sql, Transactor } from "../db/index.ts";
 import { census } from "./census.ts";
 import { embedErrorCode } from "./errors.ts";
 import { assertVectorColumn, checkVectorColumn } from "./guards.ts";
-import {
-  col,
-  emptyStamp,
-  literal,
-  type StaleReason,
-  sourceKey,
-  staleSql,
-  tableSql,
-  W,
-} from "./predicate.ts";
+import { col, type StaleReason, sourceKey, staleSql, tableSql, W } from "./predicate.ts";
 import {
   assertEmbedSlice,
   type EmbedSlice,
@@ -25,7 +16,15 @@ import {
   type VectorTable,
   vectorTable,
 } from "./slice.ts";
-import { guardedReplaceSet, guardedUpsertRow, type WriteGuard, type WriteResult } from "./write.ts";
+import {
+  anchorStamp,
+  guardedReplaceSet,
+  guardedUpsertRow,
+  Statement,
+  sourceRow,
+  type WriteGuard,
+  type WriteResult,
+} from "./write.ts";
 
 /** One raw vector row `seedRaw` inserts; unset fields are the fixture's choice. */
 export interface RawRow {
@@ -136,15 +135,11 @@ export function embedConformanceCases(
 
   /** The set's anchor stamp as a priorStamp guard compares it. */
   async function anchor(sql: Sql, key: readonly Scalar[]): Promise<string | null> {
-    const s = set as NonNullable<VectorTable["set"]>;
-    const sk = sourceKey(t);
-    const n = key.length;
-    const own = t.source.keyTypes
-      .map((type, i) => `${sk[i]} = $${n + i + 1}::${type}`)
-      .join(" AND ");
+    const s = new Statement();
+    const stamp = anchorStamp(s, slice, t, key);
     const rows = await sql.unsafe<{ a: string | null }>(
-      `SELECT COALESCE((SELECT ${col(W, t.stamps.hash)} FROM ${T} ${W} WHERE ${keyParams(W)} AND ${col(W, t.stamps.model)} = ${literal(slice.model)} AND ${col(W, s.index)} = 0), ${emptyStamp(t) ?? "NULL"})::text AS "a" FROM ${t.source.from} WHERE ${own}`,
-      [...bindable(key), ...bindable(key)],
+      `SELECT (${stamp})::text AS "a" FROM ${t.source.from} WHERE ${sourceRow(s, t, key)}`,
+      s.params,
     );
     return rows[0]?.a ?? null;
   }
