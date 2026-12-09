@@ -223,7 +223,9 @@ class Refused {}
  * transaction (a priorStamp write first takes a transaction advisory lock on
  * the key) and roll back on refusal; non-atomic sets autocommit the delete,
  * then the insert, so a refused insert leaves the delete committed. A unique
- * violation returns `conflict: true`; a partial insert throws PARTIAL.
+ * violation returns `conflict: true`; a partial insert throws PARTIAL. The
+ * insert binds 2 + set.columns parameters per row, and Postgres caps one
+ * statement at 65 535, so a set past about 20 000 rows fails in the driver.
  */
 export async function guardedReplaceSet(
   t: Transactor,
