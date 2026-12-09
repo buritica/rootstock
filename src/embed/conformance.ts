@@ -22,6 +22,7 @@ import {
   guardedUpsertRow,
   Statement,
   sourceRow,
+  vectorKey,
   type WriteGuard,
   type WriteResult,
 } from "./write.ts";
@@ -111,13 +112,6 @@ export function embedConformanceCases(
     );
   }
 
-  const keyParams = (alias: string) =>
-    t.key
-      .map((k, i) => `${col(alias, k)} = $${i + 1}::${t.source.keyTypes[i] as string}`)
-      .join(" AND ");
-  const bindable = (key: readonly Scalar[]) =>
-    key.map((v) => (typeof v === "bigint" ? v.toString() : v));
-
   async function stored(sql: Sql, key: readonly Scalar[]): Promise<Stored[]> {
     const pick = [
       `${col(W, t.stamps.model)}::text AS "model"`,
@@ -127,9 +121,10 @@ export function embedConformanceCases(
         : `${col(W, t.stamps.chunking)}::text AS "chunking"`,
       set === null ? `NULL::int AS "index"` : `${col(W, set.index)}::int AS "index"`,
     ];
+    const s = new Statement();
     return sql.unsafe<Stored>(
-      `SELECT ${pick.join(", ")} FROM ${T} ${W} WHERE ${keyParams(W)} ORDER BY 4, 1`,
-      bindable(key),
+      `SELECT ${pick.join(", ")} FROM ${T} ${W} WHERE ${vectorKey(s, t, W, key)} ORDER BY 4, 1`,
+      s.params,
     );
   }
 

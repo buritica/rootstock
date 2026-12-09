@@ -58,13 +58,19 @@ export interface UpsertRowInput {
 
 type Opts = { onEvent?: (e: EmbedEvent) => void };
 
-/** One statement's text and parameters; every placeholder carries its cast. */
+/**
+ * One statement's text and parameters; every placeholder carries its cast.
+ * Every value binds as text and Postgres casts it (`$n::text::<cast>`), so no
+ * driver applies its own serializer for the target type (postgres.js would
+ * JSON.stringify a jsonb string and run a timestamptz through Date).
+ */
 export class Statement {
-  readonly params: unknown[] = [];
-  /** `$n::<cast>` binding `value` (a bigint binds as its decimal text). */
+  readonly params: (string | null)[] = [];
+  /** `$n::text::<cast>` binding `value` as its text (`$n::text` for a text cast). */
   bind(value: Scalar, cast: string): string {
-    this.params.push(typeof value === "bigint" ? value.toString() : value);
-    return `$${this.params.length}::${cast}`;
+    this.params.push(value === null ? null : String(value));
+    const n = `$${this.params.length}::text`;
+    return cast === "text" ? n : `${n}::${cast}`;
   }
 }
 
@@ -83,6 +89,18 @@ export function sourceRow(s: Statement, t: VectorTable, key: readonly Scalar[]):
   const sk = sourceKey(t);
   const eq = t.source.keyTypes.map((type, i) => `${sk[i]} = ${s.bind(key[i] as Scalar, type)}`);
   return `${eq.join(" AND ")} AND (${t.source.live})`;
+}
+
+/** `<alias>.k1 = $a AND …`: the vector rows of this key. */
+export function vectorKey(
+  s: Statement,
+  t: VectorTable,
+  alias: string,
+  key: readonly Scalar[],
+): string {
+  return t.key
+    .map((k, i) => `${col(alias, k)} = ${s.bind(key[i] as Scalar, t.source.keyTypes[i] as string)}`)
+    .join(" AND ");
 }
 
 /** The guard's condition after `sourceRow` ("" for exists). */
@@ -112,10 +130,7 @@ export function anchorStamp(
   key: readonly Scalar[],
 ): string {
   const set = t.set as NonNullable<VectorTable["set"]>;
-  const w = t.key.map(
-    (k, i) => `${col(W, k)} = ${s.bind(key[i] as Scalar, t.source.keyTypes[i] as string)}`,
-  );
-  const anchor = `(SELECT ${col(W, t.stamps.hash)} FROM ${tableSql(t)} ${W} WHERE ${w.join(" AND ")} AND ${col(W, t.stamps.model)} = ${literal(slice.model)} AND ${col(W, set.index)} = 0)`;
+  const anchor = `(SELECT ${col(W, t.stamps.hash)} FROM ${tableSql(t)} ${W} WHERE ${vectorKey(s, t, W, key)} AND ${col(W, t.stamps.model)} = ${literal(slice.model)} AND ${col(W, set.index)} = 0)`;
   return `COALESCE(${anchor}, ${emptyStamp(t) ?? "NULL"})`;
 }
 
@@ -135,7 +150,8 @@ function checkKey(call: string, t: VectorTable, key: unknown): readonly Scalar[]
       t.name,
       "key",
       `an array of ${t.key.length} scalar value(s), one per key column (${t.key.join(", ")})`,
-      key,
+      // Never the values (contract §8): a key is a real id.
+      Array.isArray(key) ? `${key.length} value(s)` : typeof key,
     );
   }
   return key;
@@ -150,11 +166,12 @@ function checkGuard(call: string, t: VectorTable, guard: unknown, allowPrior: bo
   const hash = own(guard, "hash");
   if (typeof hash !== "string") throw refusals.input(call, t.name, "guard.hash", "a string", hash);
   if (kind === "expression" && t.expectedHash === null) {
+    const others = t.set?.atomic === true ? '"priorStamp" or "exists"' : '"exists"';
     throw refusals.input(
       call,
       t.name,
       "guard.kind",
-      '"exists" on a table without an expectedHash',
+      `${others} on a table without an expectedHash`,
       kind,
     );
   }
@@ -220,9 +237,10 @@ class Refused {}
 /**
  * Replaces the set of one key on a set table (G1, G2): a guarded delete of
  * its rows, then a guarded insert of `rows`. Atomic sets run both in one
- * transaction (a priorStamp write first takes a transaction advisory lock on
- * the key) and roll back on refusal; non-atomic sets autocommit the delete,
- * then the insert, so a refused insert leaves the delete committed. A unique
+ * READ COMMITTED transaction that first takes a transaction advisory lock on
+ * the key, whatever the guard, and roll back on refusal; non-atomic sets
+ * autocommit the delete, then the insert, so a refused insert leaves the
+ * delete committed. A unique
  * violation returns `conflict: true`; a partial insert throws PARTIAL. The
  * insert binds 2 + set.columns parameters per row, and Postgres caps one
  * statement at 65 535, so a set past about 20 000 rows fails in the driver.
@@ -350,10 +368,12 @@ export async function guardedReplaceSet(
     let afterStarted = false;
     try {
       return await t.begin(async (tx) => {
-        if (guard.kind === "priorStamp") {
-          const lockKey = `${table.table.schema}.${table.table.name}:${key.map((k) => String(k)).join(":")}`;
-          await tx.unsafe("SELECT pg_advisory_xact_lock(hashtext($1::text))", [lockKey]);
-        }
+        // The probe-then-write below is a compare-and-swap only under READ
+        // COMMITTED (each statement sees what committed before it), and only
+        // if every atomic writer of the key, whatever its guard, holds the lock.
+        await tx.unsafe("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+        const lockKey = `${table.table.schema}.${table.table.name}:${key.map((k) => String(k)).join(":")}`;
+        await tx.unsafe("SELECT pg_advisory_xact_lock(hashtext($1::text))", [lockKey]);
         if (ins === null || guard.kind === "priorStamp") {
           if ((await tx.unsafe(probe.text, probe.params)).length === 0) throw refused;
         }
@@ -388,14 +408,7 @@ export async function guardedReplaceSet(
     refusedEvent(emit, table, guard, false);
     return { landed: false, deleted: 0, written: 0 };
   }
-  let deleted: number;
-  try {
-    deleted = (await t.sql.unsafe(del.text, del.params)).length;
-  } catch (err) {
-    if (pgCode(err) !== "23505") throw err;
-    refusedEvent(emit, table, guard, true);
-    return { landed: false, deleted: 0, written: 0, conflict: true };
-  }
+  const deleted = (await t.sql.unsafe(del.text, del.params)).length;
   if (ins === null) return { landed: true, deleted, written: 0 };
   let written: number;
   try {
@@ -497,11 +510,8 @@ export async function guardedUpsertRow(
     return { landed: false, deleted: 0, written: 0 };
   }
   const m = new Statement();
-  const exists = table.key.map(
-    (k, i) => `${col(V, k)} = ${m.bind(key[i] as Scalar, table.source.keyTypes[i] as string)}`,
-  );
   const found = await t.sql.unsafe(
-    `SELECT 1 FROM ${T} ${V} WHERE ${exists.join(" AND ")}${modelOnly}`,
+    `SELECT 1 FROM ${T} ${V} WHERE ${vectorKey(m, table, V, key)}${modelOnly}`,
     m.params,
   );
   if (found.length === 0) return { landed: false, deleted: 0, written: 0, missing: true };

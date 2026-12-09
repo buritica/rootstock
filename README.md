@@ -432,7 +432,10 @@ calls, candidate SELECT and ordering.
   Qualify every column (`e.archived_at`): the writes join the vector table,
   so a bare name can bind to the wrong side. Join tables in `from` with
   explicit `JOIN … ON`, never commas: the statements append
-  `LEFT JOIN <table> "v" ON …` to it. `w` and `v` are reserved.
+  `LEFT JOIN <table> "v" ON …` to it. `from` must yield at most one row per
+  key: a one-to-many join multiplies the census and the set inserts, and
+  makes an upsert fail. Put a one-to-many condition in `live` as `EXISTS`.
+  `w` and `v` are reserved. `stamps.chunking` is for set tables only.
 - **Select candidates with `stalePredicate`.** It returns the LEFT JOIN that
   anchors one vector row per source row, the per-reason conditions
   (`missing`, `hashDrift`, `modelDrift`, `chunkingDrift`, `incomplete`,
@@ -447,9 +450,10 @@ calls, candidate SELECT and ordering.
   qualifies and, with an `expression` guard, still hashes to the stamp
   being written, re-evaluated in the write statement. A `priorStamp` guard
   (atomic sets) replaces a set only while its anchor stamp (the index-0
-  row's, or the empty-set stamp) is still the one read with the candidate;
-  concurrent priorStamp writers of one key serialize on a transaction
-  advisory lock and the loser is refused. `exists` checks liveness only: use
+  row's, or the empty-set stamp) is still the one read with the candidate.
+  Every atomic write runs in a `READ COMMITTED` transaction that first takes
+  a transaction advisory lock on the key, whatever its guard, so concurrent
+  atomic writers of one key serialize and a priorStamp loser is refused. `exists` checks liveness only: use
   it where a key's text can never change. A refusal returns `landed: false`
   and a unique violation `conflict: true`; neither throws. With
   `atomic: false` the delete and the insert are two autocommits, so a

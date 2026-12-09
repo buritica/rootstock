@@ -21,12 +21,12 @@ import {
   TABLES,
 } from "./fixtures.test-support.ts";
 import { assertHashFunction, assertVectorColumn } from "./guards.ts";
-import type { EmbedSlice } from "./slice.ts";
+import { type EmbedSlice, embedSlice } from "./slice.ts";
 import { guardedReplaceSet, guardedUpsertRow } from "./write.ts";
 
 // W4 Stage E §13: the embed layer against a real server, once per transactor
 // kind, each case in a schema of its own (synthetic tables in
-// fixtures.pg-support.ts).
+// fixtures.test-support.ts).
 
 let main: TestTransactor;
 let pooled: TestTransactor;
@@ -328,6 +328,88 @@ describe("guardedReplaceSet", () => {
     const before = await dump(s, "doc_chunks");
     expect(await write()).toEqual({ landed: false, deleted: 0, written: 0 });
     expect(await dump(s, "doc_chunks")).toBe(before);
+  });
+
+  test("non-atomic exists: a retired source refuses non-empty rows and deletes nothing", async () => {
+    const { s, slice } = await fresh();
+    const d = await seedDoc(sql, s, "parts");
+    await seedRows(sql, s, "parts", d.key, [{ index: 0, hash: "old", parts: 1 }]);
+    await sql.unsafe(`UPDATE "${s}".docs SET archived_at = now() WHERE id = $1::uuid`, [d.id]);
+    const before = await dump(s, "doc_parts");
+    const r = await guardedReplaceSet(tx, slice, "parts", {
+      key: d.key,
+      guard: { kind: "exists", hash: "h-new" },
+      rows: [{ vector: vec(), columns: { char_start: 0 } }],
+      chunking: null,
+    });
+    expect(r).toEqual({ landed: false, deleted: 0, written: 0 });
+    expect(await dump(s, "doc_parts")).toBe(before);
+  });
+
+  test("jsonb, timestamptz and boolean columns store exactly the text bound", async () => {
+    const { s } = await fresh();
+    await sql.unsafe(`CREATE TABLE "${s}".doc_typed (
+      doc_id uuid NOT NULL,
+      model text NOT NULL,
+      hash text NOT NULL,
+      idx int NOT NULL,
+      embedding halfvec(${DIMS}) NOT NULL,
+      meta jsonb NOT NULL,
+      at timestamptz NOT NULL,
+      flag boolean NOT NULL,
+      PRIMARY KEY (doc_id, model, idx)
+    )`);
+    const slice = embedSlice(
+      {
+        model: MODEL,
+        chunking: null,
+        tables: {
+          typed: {
+            table: { name: "doc_typed" },
+            key: ["doc_id"],
+            modelMatch: "join",
+            stamps: { model: "model", hash: "hash" },
+            set: {
+              index: "idx",
+              columns: { meta: "jsonb", at: "timestamptz", flag: "boolean" },
+              deleteAllModels: false,
+              atomic: true,
+            },
+            vector: { column: "embedding", type: "halfvec", dims: DIMS },
+            source: {
+              from: `"${s}".docs d`,
+              alias: "d",
+              key: ["d.id"],
+              keyTypes: ["uuid"],
+              live: "d.archived_at IS NULL",
+            },
+            ceiling: { cap: 3 },
+          },
+        },
+      },
+      { schema: s },
+    );
+    const d = await seedDoc(sql, s, "parts");
+    const at = "2026-01-02T03:04:05.123456+00:00";
+    const r = await guardedReplaceSet(tx, slice, "typed", {
+      key: d.key,
+      guard: { kind: "exists", hash: "h" },
+      rows: [
+        { vector: vec(), columns: { meta: '{"a": 1, "b": [true, null]}', at, flag: true } },
+        { vector: vec(), columns: { meta: "[]", at: "infinity", flag: false } },
+      ],
+    });
+    expect(r).toEqual({ landed: true, deleted: 0, written: 2 });
+    const rows = await sql.unsafe<{ kind: string; meta: string; exact: boolean; flag: string }>(
+      `SELECT jsonb_typeof(meta) AS kind, meta::text AS meta, flag::text AS flag,
+              at = CASE idx WHEN 0 THEN $1::text::timestamptz ELSE 'infinity'::timestamptz END AS exact
+         FROM "${s}".doc_typed ORDER BY idx`,
+      [at],
+    );
+    expect(rows.map((x) => ({ ...x }))).toEqual([
+      { kind: "object", meta: '{"a": 1, "b": [true, null]}', exact: true, flag: "true" },
+      { kind: "array", meta: "[]", exact: true, flag: "false" },
+    ]);
   });
 
   test("a unique violation returns conflict, in both modes", async () => {

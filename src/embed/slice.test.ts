@@ -217,6 +217,9 @@ describe("embedSlice", () => {
     ).toBe(
       'embed.tables.vectors.chunkingScope: must be absent unless set is declared — got "stamped"',
     );
+    expect(detail((_, t) => ((t.stamps as Mutable).chunking = "chunking"))).toBe(
+      'embed.tables.vectors.stamps.chunking: must be absent on a single-row table (no set) — got "chunking"',
+    );
     expect(detail((_, t) => (t.modelMatch = "reason"), "parts")).toBe(
       'embed.tables.parts.modelMatch: must be "join" on a set table — got "reason"',
     );

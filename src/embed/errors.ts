@@ -32,7 +32,12 @@ export interface EmbedErrorFields {
   readonly rows?: number;
 }
 
+// The class carries every field of EmbedErrorFields, declared once there and
+// set by Object.assign in the constructor.
+export interface RootstockEmbedError extends EmbedErrorFields {}
+
 /** An embed refusal. Branch on `code`, never on the text. */
+// biome-ignore lint/suspicious/noUnsafeDeclarationMerging: the interface above declares the fields the constructor assigns
 export class RootstockEmbedError extends Error {
   override readonly name = "RootstockEmbedError";
   readonly code: EmbedErrorCode;
@@ -40,18 +45,6 @@ export class RootstockEmbedError extends Error {
   readonly table?: string;
   /** The text after "rootstock embed: ". */
   readonly detail: string;
-  readonly column?: string;
-  readonly database?: string | null;
-  readonly expected?: string;
-  readonly signature?: string;
-  readonly hasModel?: boolean;
-  readonly hasDims?: boolean;
-  readonly databaseModel?: string | null;
-  readonly index?: number;
-  readonly storedRows?: number;
-  readonly cap?: number;
-  readonly written?: number;
-  readonly rows?: number;
 
   constructor(
     code: EmbedErrorCode,

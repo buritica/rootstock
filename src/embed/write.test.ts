@@ -95,7 +95,7 @@ describe("guardedReplaceSet refuses before any statement", () => {
     const cases: [Partial<ReplaceSetInput>, string, string?][] = [
       [
         { key: [] },
-        "guardedReplaceSet(chunks): key must be an array of 1 scalar value(s), one per key column (doc_id) — got []",
+        'guardedReplaceSet(chunks): key must be an array of 1 scalar value(s), one per key column (doc_id) — got "0 value(s)"',
       ],
       [
         { rows: [{ vector: vec(), columns: { line: 0, extra: 1 } }] },
@@ -172,7 +172,7 @@ describe("guardedUpsertRow refuses before any statement", () => {
       ],
       [
         { key: [1n, 2] },
-        "guardedUpsertRow(rows): key must be an array of 1 scalar value(s), one per key column (doc_n) — got an unserializable value",
+        'guardedUpsertRow(rows): key must be an array of 1 scalar value(s), one per key column (doc_n) — got "2 value(s)"',
       ],
     ];
     for (const [over, text] of texts) {

@@ -377,7 +377,7 @@ describe("day one", () => {
   });
 
   // Last, so its synthetic documents cannot move the search answers above.
-  test("8. the embed bookkeeping conformance kit holds on the default table", async () => {
+  test("12. the embed bookkeeping conformance kit holds on the default table", async () => {
     const fixture: ConformanceFixture = {
       async seed(sql: Sql) {
         const slug = `kit-${crypto.randomUUID()}`;

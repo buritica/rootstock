@@ -68,7 +68,8 @@ function refuse(emit: Emit, t: VectorTable, index: number, storedRows: number): 
  * taken; one holding more than the cap refuses CEILING unless overridden;
  * the rest are taken in order while they fit, and once one does not, it and
  * every later candidate holding rows are deferred. `override: true` takes
- * everything and emits `embed.ceiling_overridden` once; the caller records
+ * everything and emits `embed.ceiling_overridden` once (an admitter on its
+ * first admit, so an override that admits nothing reports none); the caller records
  * the override with `run.recordOverride(flag)` before acting. Refusing an
  * override on a table without a flag is INPUT.
  */
@@ -137,7 +138,6 @@ export function rewriteCeiling(slice: EmbedSlice, name: string): Ceiling {
       const call = "rewriteCeiling.admitter";
       const override = checkOverride(call, t, opts);
       const emit = emitter(opts.onEvent);
-      if (override) overridden(emit);
       let used = 0;
       let admitted = 0;
       let index = 0;
@@ -148,6 +148,7 @@ export function rewriteCeiling(slice: EmbedSlice, name: string): Ceiling {
           const i = index;
           index += 1;
           if (!override && n > cap) refuse(emit, t, i, n);
+          if (override && i === 0) overridden(emit);
           if (override || n === 0) {
             used += n;
             admitted += 1;

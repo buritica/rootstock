@@ -65,7 +65,11 @@ export interface VectorTableInput {
   /** Columns set to now() on every write. */
   refreshOnWrite?: readonly string[];
   source: {
-    /** FROM-clause text, code-owned; join with explicit JOIN … ON, never commas (statements append a LEFT JOIN). */
+    /**
+     * FROM-clause text, code-owned; join with explicit JOIN … ON, never commas
+     * (statements append a LEFT JOIN). It must yield at most one row per key:
+     * put a one-to-many condition in `live` as EXISTS, never a JOIN here.
+     */
     from: string;
     /** The source row's alias inside `from`; neither `w` nor `v`. */
     alias: string;
@@ -492,6 +496,9 @@ function parseTable(
     }
     if (conflict !== null) throw p.invalid("conflict", "absent on a set table", rawConflict);
   } else {
+    if (stamps.chunking !== null) {
+      throw p.invalid("stamps.chunking", "absent on a single-row table (no set)", stamps.chunking);
+    }
     if (conflict === null) throw p.refuse.required(`${at}conflict`);
     if (modelMatch === "join" && !conflict.includes(stamps.model)) {
       throw p.invalid(

@@ -171,6 +171,7 @@ describe("admitter", () => {
       override: true,
       onEvent: (e) => events.push(e),
     });
+    expect(events).toEqual([]);
     expect([o.admit(5), o.admit(5)]).toEqual([true, true]);
     expect(o.used()).toBe(10);
     expect(events).toEqual([
