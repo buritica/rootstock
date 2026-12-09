@@ -792,37 +792,70 @@ describe("the consumer's hooks misbehave", () => {
     expect(await env.row("alpha:2")).toMatchObject({ last_error: "HeldAborted" });
   });
 
-  test("a lock whose release rejects: the report still comes back, status 1, drain.release_failed", async () => {
+  /** alpha's lock, with its release (or stopKeepalive) throwing after the real one ran. */
+  const faultyAlpha =
+    (env: Env, refused: Error, at: "release" | "stopKeepalive") =>
+    async (src: { lockName: string; source: string }): Promise<RunLock> => {
+      const real = await takeLock(runnerLockSlice(env.sc), src.lockName);
+      if (src.source !== "alpha") return real;
+      return {
+        name: real.name,
+        holder: real.holder,
+        ensureExclusive: () => real.ensureExclusive(),
+        startKeepalive: () => real.startKeepalive(),
+        stopKeepalive: () => {
+          real.stopKeepalive();
+          if (at === "stopKeepalive") throw refused;
+        },
+        release: async () => {
+          await real.release();
+          if (at === "release") throw refused;
+        },
+      };
+    };
+
+  test("a lock whose release rejects: the report still comes back, status 1, drain.release_failed, later sources stop", async () => {
     const env = await fresh();
     await env.put("alpha:1");
+    await env.put("beta:1");
     const refused = new Error("release failed");
     const report = await drain(
       env,
-      { alpha: ok },
-      {
-        acquire: async (src) => {
-          const real = await takeLock(runnerLockSlice(env.sc), src.lockName);
-          return {
-            name: real.name,
-            holder: real.holder,
-            ensureExclusive: () => real.ensureExclusive(),
-            startKeepalive: () => real.startKeepalive(),
-            stopKeepalive: () => real.stopKeepalive(),
-            release: async () => {
-              await real.release();
-              throw refused;
-            },
-          };
-        },
-      },
+      { alpha: ok, beta: ok },
+      { acquire: faultyAlpha(env, refused, "release") },
     );
     expect(report.status).toBe(1);
+    expect(report.drains.map((d) => d.source)).toEqual(["alpha"]);
     expect(report.drains[0]).toMatchObject({ handled: 1, acked: 1 });
     expect(env.settles[0]?.failure).toBeUndefined();
+    const tail = env.events.filter((e) => e.type.startsWith("drain."));
+    expect(tail.slice(-3)).toEqual([
+      { type: "drain.release_failed", source: "alpha", error: refused },
+      { type: "drain.sources_stopped", source: "beta", reason: "release-failed" },
+      expect.objectContaining({ type: "drain.done", status: 1 }),
+    ]);
+    // beta was never claimed.
+    expect(env.starts).toEqual(["alpha"]);
+    expect(await env.row("beta:1")).toMatchObject({ claimed: false, attempts: 0 });
+  });
+
+  test("a throwing stopKeepalive stops later sources too", async () => {
+    const env = await fresh();
+    await env.put("alpha:1");
+    await env.put("beta:1");
+    const refused = new Error("keepalive would not stop");
+    const report = await drain(
+      env,
+      { alpha: ok, beta: ok },
+      { acquire: faultyAlpha(env, refused, "stopKeepalive") },
+    );
+    expect(report.status).toBe(1);
+    expect(report.drains.map((d) => d.source)).toEqual(["alpha"]);
     expect(env.events).toContainEqual({
-      type: "drain.release_failed",
-      source: "alpha",
-      error: refused,
+      type: "drain.sources_stopped",
+      source: "beta",
+      reason: "release-failed",
     });
+    expect(await env.row("beta:1")).toMatchObject({ claimed: false });
   });
 });

@@ -212,7 +212,7 @@ describe("forEachBounded", () => {
     expect(await rejection(pass)).toBe(boom);
   });
 
-  test("a throw from the iterable itself rejects at once, without draining", async () => {
+  test("a throw from the iterable itself aborts like a gate throw: in-flight items drain first", async () => {
     const h = harness(1);
     const broken = new Error("next failed");
     let pulls = 0;
@@ -230,13 +230,31 @@ describe("forEachBounded", () => {
       }),
     };
     const pass = forEachBounded(iterable, { width: 2 }, h.run);
-    // Characterizes the verbatim body: the in-flight item is still running.
-    expect(await rejection(pass)).toBe(broken);
+    // The in-flight item is still running, so the pass has not settled.
+    expect(await state(pass)).toBe("pending");
     expect(h.events).toEqual(["run:0"]);
-    expect(returned).toBe(0);
     h.runs[0]?.resolve();
-    await flush();
+    expect(await rejection(pass)).toBe(broken);
     expect(h.events).toEqual(["run:0", "done:0"]);
+    // Nothing more was pulled, and return() is not called on an iterator whose next() threw.
+    expect(pulls).toBe(2);
+    expect(returned).toBe(0);
+  });
+
+  test("a hung item does not hold up later items", async () => {
+    const hung = Promise.withResolvers<void>();
+    let done = 0;
+    const pass = forEachBounded(range(500), { width: 2 }, async (i) => {
+      if (i === 0) await hung.promise;
+      done++;
+    });
+    await flush();
+    for (let i = 0; i < 1000 && done < 499; i++) await flush();
+    expect(done).toBe(499);
+    expect(await state(pass)).toBe("pending");
+    hung.resolve();
+    await pass;
+    expect(done).toBe(500);
   });
 
   test("a throwing return() does not mask the error that aborted the pass", async () => {

@@ -31,11 +31,12 @@ export interface BoundedOptions<T> {
  * - The iterable is pulled lazily, one item per dispatch, and not at all once
  *   the pass has aborted. Its `return()` runs on the way out, before the
  *   in-flight items drain, so a generator's `finally` still gets its cleanup.
- * - A throw from the iterable itself (its `next()`) is not caught: the call
- *   rejects with it at once, without calling `return()` and without waiting
- *   for in-flight items, which keep running unobserved.
- * - Each slot wait races every in-flight item, so while one item hangs, every
- *   later wait leaves a reaction on it until it settles.
+ * - A throw from the iterable itself (its `next()`) aborts the pass like a
+ *   gate throw: first error wins, in-flight items finish, then it is
+ *   rethrown. `return()` is not called on an iterator whose `next()` threw
+ *   (a generator that threw is already closed).
+ * - A slot wait adds nothing to the in-flight items: each item wakes the
+ *   one waiter as it settles, so a hung item holds no growing reactions.
  * - Items are gated and dispatched in iteration order. They complete in
  *   whatever order they complete.
  */
@@ -59,6 +60,8 @@ export async function forEachBounded<T>(
   const inFlight = new Set<Promise<void>>();
   let firstError: unknown;
   let aborted = false;
+  // The loop's one slot waiter, woken by whichever item settles first.
+  let wake: (() => void) | undefined;
 
   // MANUAL ITERATION, not `for...of`, for one reason: `for...of` pulls the
   // next item BEFORE the loop body can look at `aborted`, so an aborted pass
@@ -66,9 +69,21 @@ export async function forEachBounded<T>(
   // do real work, or emit side effects, on the way to its next yield. Here the
   // check comes first and the pull second.
   const iterator = items[Symbol.iterator]();
+  // True once `return()` must not run: the iterator finished, or its own
+  // `next()` threw.
   let exhausted = false;
   while (!aborted) {
-    const next = iterator.next();
+    let next: IteratorResult<T>;
+    try {
+      next = iterator.next();
+    } catch (nextErr) {
+      // The iterable broke between items: abort like a gate refusal, so the
+      // in-flight items still drain below before the error is rethrown.
+      firstError ??= nextErr;
+      aborted = true;
+      exhausted = true;
+      break;
+    }
     if (next.done === true) {
       exhausted = true;
       break;
@@ -111,17 +126,21 @@ export async function forEachBounded<T>(
       })
       .finally(() => {
         inFlight.delete(task);
+        wake?.();
       });
     inFlight.add(task);
     // Wait for a SLOT, not for the batch: this returns as soon as any ONE
     // item finishes, so the next starts immediately rather than idling behind
-    // the slowest of a fixed slice. Racing `inFlight` itself is safe: by the
-    // time `Promise.race` can settle on an entry, that entry's own `finally`
-    // has already run (it is earlier in the same promise chain), so the entry
-    // is already gone from the set and there is nothing left to identify or
-    // evict here.
+    // the slowest of a fixed slice. The finishing item's own `finally` wakes
+    // this wait after evicting itself, so nothing is left to identify or
+    // evict here. A plain `Promise.race(inFlight)` would attach a reaction to
+    // every in-flight item on every wait, and a hung item would hold all of
+    // them until it settled (#28).
     if (inFlight.size >= width) {
-      await Promise.race(inFlight);
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+      });
+      wake = undefined;
     }
   }
   if (!exhausted) {

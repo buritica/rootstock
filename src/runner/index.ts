@@ -1,6 +1,14 @@
+export { currentLoadContext, meterCurrent } from "./context.ts";
 export { drainQueue } from "./drain.ts";
 export { RootstockRunnerError, type RunnerErrorCode, runnerErrorCode } from "./errors.ts";
-export { defaultMismatchReason, defaultReason, messageOf, planPull, runPull } from "./pull.ts";
+export {
+  defaultMismatchReason,
+  defaultReason,
+  messageOf,
+  PULL_BOUNDS,
+  planPull,
+  runPull,
+} from "./pull.ts";
 export type {
   BeforeSettleContext,
   DrainContext,
@@ -19,6 +27,7 @@ export type {
   PlanArgs,
   PlanDeps,
   PlanItem,
+  PlanSource,
   PullArgs,
   PullCounts,
   PullDeps,

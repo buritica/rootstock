@@ -237,6 +237,11 @@ forward on 0.8.x only: an older line can never ship a migration there.
 - **Write cursors under the run lock.** `setCursor` has no compare-and-set:
   two writers race and the last one wins. Hold the run lock for the source
   whose cursor you advance.
+- **Import legacy cursors once.** `importCursors(sql, table, [{ name, value }],
+  { overwrite? })` writes them in one statement (all or none), keeps a name
+  that already has a cursor unless `overwrite: true`, and returns `{ inserted,
+  kept, overwritten }`. Entries are checked as `setCursor` checks them, and a
+  repeated name refuses, before any I/O.
 
 ### Run record
 
@@ -312,7 +317,10 @@ forward on 0.8.x only: an older line can never ship a migration there.
   without calling it clears the count; other throws leave it. At the
   breaker's limit the batch commits through that ref, the cursor lands on
   it, and the run settles `failed` (`quota`), even when that ref was the
-  listing's last. Nothing already paid for is rolled back.
+  listing's last. Nothing already paid for is rolled back. `quota: {
+  breaker: "<name>", isQuota }` is shorthand for a `make` that builds
+  `consecutiveBreaker(name, runs, deps.runs)`; either way each run gets a
+  fresh breaker.
 - **Work that needs the listing to be over goes in `beforeSettle`.**
   Retracting what a source no longer lists can only run once the listing is
   done. `beforeSettle(ctx)` runs once, after every batch committed and the
@@ -324,6 +332,9 @@ forward on 0.8.x only: an older line can never ship a migration there.
   running). `ctx.count(name, n)` and `ctx.meter(...)` land on the row when it
   settles (`counts`, `tokens`); unlike a load's context, a bad call throws,
   and so does a count of the runner's own `fetched` or `repointed`.
+  `ctx.reason(text)` gives a run that settles `ok` a row `reason` (what the
+  hook declined to do, say); the last call wins, and a failed run keeps its
+  failure's reason.
 - **The hook is not called on a failed run.** It is called on an empty
   listing, and on an incremental run whose listing started from a cursor:
   `ctx.backfill` flags a window, but only the source knows whether any other
@@ -340,7 +351,11 @@ forward on 0.8.x only: an older line can never ship a migration there.
   context refuses calls after the hook returns.
 - **Meter from the load.** `ctx.meter` and `ctx.count` forward to the run
   at once. A refusal from `runs` emits `runner.settle_refused` and never
-  fails the load. They are not undone when the batch rolls back.
+  fails the load. They are not undone when the batch rolls back. Code deep
+  in a load that has no `ctx` reads it with `currentLoadContext()` (set
+  around each `load`, `tryRepoint` and `planLoad` call, across their
+  awaits), or meters with `meterCurrent(model, input, output, opts?)`, which
+  does nothing outside a load or in a plan.
 - **`quarantined` counts duplicates too.** A repeat of an id already
   processed in the run counts as quarantined without a quarantine row, so
   the report's `quarantined` can exceed the rows written to the table.
@@ -373,7 +388,9 @@ forward on 0.8.x only: an older line can never ship a migration there.
   `planLoad` gets the docs that would load inside a READ ONLY transaction,
   opened after the batch's fetches, that always rolls back. `maxRefs` plans
   only the first refs (`truncated: true`); `cursor.wouldStore` is then the
-  cursor after the planned refs, not what a full run would store.
+  cursor after the planned refs, not what a full run would store. A plan's
+  source needs no `load` (`PlanSource`). `PULL_BOUNDS` holds the bounds both
+  functions accept for `batchSize` and `fetchConcurrency`.
 - **`drainQueue` holds one lock per source.** It takes each source's lock
   without waiting (a refusal `isHeld` recognises skips the source; any other
   propagates), claims a batch, and acks or fails each row, with one archival
@@ -383,7 +400,9 @@ forward on 0.8.x only: an older line can never ship a migration there.
   row whose ack or fail was contended, stay claimed until the claim expires
   (`leftClaimed` counts them). A throw from `record.start` ends the source
   as a `queue` failure, its claimed rows likewise left claimed. A lock
-  whose teardown throws emits `drain.release_failed` and pages.
+  whose teardown throws emits `drain.release_failed` and pages, and no
+  later source is drained (`drain.sources_stopped`, reason
+  `release-failed`).
   Failing a held row charges it an attempt and its backoff, as a reclaim
   would, so a stop near `maxAttempts` can dead-letter rows no handler saw.
 - **A killed drain's record is settled by the next drain that claims rows.**

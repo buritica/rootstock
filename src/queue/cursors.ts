@@ -1,6 +1,6 @@
 import type { Sql } from "../db/index.ts";
-import { perSlice } from "../internal/slice.ts";
-import { guarded } from "./errors.ts";
+import { perSlice, q } from "../internal/slice.ts";
+import { guarded, RootstockQueueError } from "./errors.ts";
 import { type Emit, emitter, type QueueHooks } from "./events.ts";
 import { jsonValue, refuse, text } from "./input.ts";
 import { assertCursorTable, type CursorTable } from "./slice.ts";
@@ -95,4 +95,81 @@ export async function touchCursor(
   const n = text(emit, name, t.maxNameChars, "cursor name", "cursor_name_invalid");
   const v = bound(emit, t, initial);
   await guarded(t.table, () => sql.unsafe(st.touch, [n, v]));
+}
+
+/** One cursor to import. */
+export interface CursorEntry {
+  name: string;
+  value: CursorValue;
+}
+
+/** What `importCursors` did, by name count. */
+export interface ImportCursorsResult {
+  /** Names that had no cursor. */
+  inserted: number;
+  /** Names that had one and kept it (no `overwrite`). */
+  kept: number;
+  /** Names that had one and took the imported value (`overwrite`). */
+  overwritten: number;
+}
+
+/**
+ * K4. Imports cursors kept elsewhere (an app's own table, before it adopted
+ * this one) in one statement, so all land or none do. A name that already
+ * has a cursor keeps it unless `overwrite`. Every entry is checked as
+ * `setCursor` checks it, and a name given twice refuses, all before any I/O.
+ * Each inserted or overwritten cursor emits `queue.cursor_written`; a kept
+ * one emits nothing.
+ */
+export async function importCursors(
+  sql: Sql,
+  t: CursorTable,
+  entries: readonly CursorEntry[],
+  opts: { overwrite?: boolean } = {},
+  hooks?: QueueHooks,
+): Promise<ImportCursorsResult> {
+  const st = statementsOf("importCursors", t);
+  const emit = emitter(hooks);
+  if (!Array.isArray(entries)) {
+    throw refuse(emit, "cursor_name_invalid", "entries must be an array of { name, value }");
+  }
+  const overwrite = opts?.overwrite;
+  if (overwrite !== undefined && typeof overwrite !== "boolean") {
+    throw new RootstockQueueError(
+      "ERR_ROOTSTOCK_QUEUE_INPUT",
+      `importCursors(): overwrite must be a boolean when given — got ${q(overwrite)}`,
+    );
+  }
+  const rows: { name: string; value: string }[] = [];
+  const given = new Map<string, CursorValue>();
+  for (const e of entries) {
+    const n = text(emit, e?.name, t.maxNameChars, "cursor name", "cursor_name_invalid");
+    if (given.has(n)) {
+      throw refuse(emit, "cursor_name_invalid", `cursor name ${q(n)} is given twice`);
+    }
+    rows.push({ name: n, value: bound(emit, t, e.value) });
+    given.set(n, e.value);
+  }
+  if (rows.length === 0) return { inserted: 0, kept: 0, overwritten: 0 };
+  const statement = overwrite === true ? st.importOverwrite : st.importKeep;
+  const written = await guarded(t.table, () => sql.unsafe(statement, [JSON.stringify(rows)]));
+  const byName = new Map(written.map((r) => [String(r.name), r]));
+  let inserted = 0;
+  // In entry order, whatever order the server returned the rows in.
+  for (const { name } of rows) {
+    const row = byName.get(name);
+    if (row === undefined) continue;
+    if (row.inserted === true) inserted += 1;
+    emit({
+      type: "queue.cursor_written",
+      name,
+      from: row.previous === null || row.previous === undefined ? null : read(t, row.previous),
+      to: given.get(name),
+    });
+  }
+  return {
+    inserted,
+    kept: rows.length - written.length,
+    overwritten: written.length - inserted,
+  };
 }

@@ -68,6 +68,8 @@ interface Shared {
   capped: boolean;
   contendedRun: number;
   jammed: boolean;
+  /** A source's lock teardown threw: no later source is drained. */
+  releaseFailed: boolean;
 }
 
 /**
@@ -83,7 +85,13 @@ export async function drainQueue<T, L extends DrainLock>(
 ): Promise<DrainReport> {
   check(input);
   const emit = (e: RunnerEvent): void => safeHook(deps.onEvent, e);
-  const shared: Shared = { archived: 0, capped: false, contendedRun: 0, jammed: false };
+  const shared: Shared = {
+    archived: 0,
+    capped: false,
+    contendedRun: 0,
+    jammed: false,
+    releaseFailed: false,
+  };
   const drains: SourceDrain[] = [];
   let status: 0 | 1 = 0;
 
@@ -92,11 +100,17 @@ export async function drainQueue<T, L extends DrainLock>(
       emit({ type: "drain.no_handler", source: src.source });
       continue;
     }
-    if (shared.capped || shared.jammed || input.interrupted()) {
+    if (shared.capped || shared.jammed || shared.releaseFailed || input.interrupted()) {
       emit({
         type: "drain.sources_stopped",
         source: src.source,
-        reason: shared.capped ? "archival-cap" : shared.jammed ? "queue-jammed" : "interrupted",
+        reason: shared.capped
+          ? "archival-cap"
+          : shared.jammed
+            ? "queue-jammed"
+            : shared.releaseFailed
+              ? "release-failed"
+              : "interrupted",
       });
       status = 1;
       break;
@@ -196,6 +210,8 @@ async function drainSource<T, L extends DrainLock>(
     }
   })();
   // Teardown never throws past the drain: a lost report would hide acked rows.
+  // A failed one stops the drain before the next source: the lock may still
+  // be held, so the drain pages rather than take on more work beside it.
   let clean = true;
   try {
     lock.stopKeepalive();
@@ -209,6 +225,7 @@ async function drainSource<T, L extends DrainLock>(
     clean = false;
     emit({ type: "drain.release_failed", source, error });
   }
+  if (!clean) shared.releaseFailed = true;
   return page || !clean;
 }
 
