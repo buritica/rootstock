@@ -354,38 +354,38 @@ export async function reconcileListing(
   await stamp(decision.park, "now()");
   await stamp(decision.unpark, "NULL");
   if (decision.archive.length > 0) {
-    // One read, one write-unit call for the whole pass. The "only ref" count is
-    // read before the unit locks; a write-unit guard that rechecks it under
-    // the lock replaces this read (handed to the write-unit work).
-    const refs = await tx.unsafe<{ native_id: string; kind: string; slug: string; others: number }>(
-      `SELECT r.native_id, e.kind, e.slug,
-              (SELECT count(*) FROM ${S} o WHERE o.entity_id = r.entity_id AND o.archived_at IS NULL
-                  AND NOT (o.surface = $1 AND o.native_id IN (SELECT jsonb_array_elements_text($2::text::jsonb))))::int AS others
+    // One read, one write-unit call for the whole pass. Whether the ref was
+    // the entity's only one is decided by the unit under the entity's lock
+    // (`unlessActiveRefs`), after this call's own ref archives; the id keeps
+    // the archive off a different row that has since taken the slug.
+    const refs = await tx.unsafe<{ native_id: string; id: string; kind: string; slug: string }>(
+      `SELECT r.native_id, e.id, e.kind, e.slug
          FROM ${S} r JOIN ${E} e ON e.id = r.entity_id
         WHERE r.surface = $1 AND r.archived_at IS NULL
           AND r.native_id IN (SELECT jsonb_array_elements_text($2::text::jsonb))
         ORDER BY r.native_id`,
       [o.surface, JSON.stringify(decision.archive)],
     );
-    const ops: WriteOp[] = [];
+    const ops: WriteOp[] = refs.map((ref) => ({
+      op: "archiveRef",
+      surface: o.surface,
+      nativeId: ref.native_id,
+      reason: "absent from the listing",
+    }));
+    // After every ref of the pass is archived, so an entity with two dropped
+    // refs is seen with neither.
     const entities = new Set<string>();
     for (const ref of refs) {
+      if (entities.has(ref.id)) continue;
+      entities.add(ref.id);
       ops.push({
-        op: "archiveRef",
-        surface: o.surface,
-        nativeId: ref.native_id,
-        reason: "absent from the listing",
+        op: "archiveEntity",
+        kind: ref.kind,
+        slug: ref.slug,
+        id: ref.id,
+        unlessActiveRefs: true,
+        reason: "its only source dropped it",
       });
-      const key = `${ref.kind}/${ref.slug}`;
-      if (ref.others === 0 && !entities.has(key)) {
-        entities.add(key);
-        ops.push({
-          op: "archiveEntity",
-          kind: ref.kind,
-          slug: ref.slug,
-          reason: "its only source dropped it",
-        });
-      }
     }
     await o.unit.apply(tx, o.actor, ops);
   }

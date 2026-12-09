@@ -1,8 +1,6 @@
 # The rootstock target (v0)
 
-Status: **v0, 2026-12-09.** §1 (graph schema) and §3 (write unit) are signed
-off (D150–D154). §2 and §4–§9 are proposals; the decisions they ask for are
-listed in §11.
+Status: **v0, signed off 2026-12-09** (D150–D156, D158).
 
 This is what a GraphRAG app built on rootstock looks like: the tables it
 has, the words it uses, how rows change, how sources arrive, how text is
@@ -12,9 +10,9 @@ keeps only its vocabulary beyond the core, its mappings from source records
 to graph writes, its prompts and rules, its policy numbers, its domain tools
 and its eval questions.
 
-The new layers (`src/graph`, `src/source`, `src/tools`) become package
-subpaths as each lands; the first is `@buritica/rootstock/source/notion`
-(§4, Connectors).
+The layers are the package subpaths `@buritica/rootstock/graph`, `/source`
+and `/tools`; connectors sit under `/source`, the first being
+`/source/notion` (§4, Connectors).
 
 ## 1. Graph schema
 
@@ -71,11 +69,11 @@ Kinds:
 
 Edges (structural = written by code from source data, never by a model; the
 write unit refuses a model-written structural edge once it learns who is a
-model, which comes with its per-edge-type rules, not in v0):
+model; not in v0, where an edge rule does not see the actor):
 
 | Edge | Meaning | Role | Structural |
 |---|---|---|---|
-| `CHILD_OF` | Contained in; acyclic | optional | no |
+| `CHILD_OF` | Contained in; acyclic when the app sets `acyclicRule` | optional | no |
 | `INVOLVES` | A project or event has a person or org as a party (not an attendee) | optional | no |
 | `PARTICIPANT` | A person was present in an event or conversation | optional | yes |
 | `AFFILIATED_WITH` | A person belongs to an org | **required** | no |
@@ -91,39 +89,82 @@ code that writes the term uses it in the apps that predate this target.
 
 ## 3. The write unit
 
-`writeUnit(spec, { audit, lockTimeoutMs }).apply(tx, actor, ops)` is the one
-way graph rows change. One call is one list of operations inside the
-caller's transaction:
+`writeUnit(spec, options).apply(tx, actor, ops)` is the one way graph rows
+change. One call is one list of operations inside the caller's transaction,
+and one call per transaction:
 
-1. **Check** every op against the vocabulary (kinds, edges, surfaces, role
-   rule) before touching the database. A refusal is `WriteRefusedError`.
+1. **Check** every op against the vocabulary (kinds, edges, surfaces, a
+   role stated blank) before touching the database. A refusal is
+   `WriteRefusedError`, and it and `WriteContentionError` carry `opIndex`
+   when one op raised them. Refusals that depend on stored rows (an endpoint
+   that is not active, a missing role on a new edge, an edge rule) come
+   later, from the op itself.
 2. **Lock the whole key set** the call touches, deduplicated and sorted, as
    transaction advisory locks in one statement, with `lock_timeout` bounded
    by `lockTimeoutMs`. Entities lock on `[kind, slug]`, refs on
    `["surface:<s>", native_id]`, proposals on `["proposal", type]`. A timeout
-   or deadlock is `WriteContentionError`: retry the whole call.
+   or deadlock is `WriteContentionError`: retry the whole call. The
+   transaction must be READ COMMITTED; any other level is refused, because a
+   read taken after the lock has to see what the previous holder committed.
+   The call sets `lock_timeout` for the transaction, replacing any value the
+   caller set; a rolled-back savepoint around the call restores the old one.
+   A lock key is two strings; anything else is refused, because the database
+   would take no lock for it.
 3. **Apply each op in order: read, compare, write only a change.** Every read
    happens with every lock held, so a create needs no `ON CONFLICT` and a
-   compare is not a race. An op answers `created`, `updated`, `unchanged`,
-   `archived` or `deleted`.
+   compare is not a race. A create that still meets a unique violation means
+   some writer skipped the lock, and is `WriteContentionError`. An op answers
+   `created`, `updated`, `unchanged`, `touched`, `archived` or `unarchived`;
+   an edge inside `reconcileEdges` can also be `deleted`, and an extension
+   answers `applied` with its own `value`.
 4. **One audit row per change** when the sink is on, carrying the prior
-   state as `undo_payload`. An unchanged op writes nothing, so a re-run of an
-   unchanged source leaves no trace.
+   state as `undo_payload`, stamped with the clock at the write so rows in
+   one call keep their order. An unchanged op writes nothing, so a re-run of
+   an unchanged source leaves no trace.
 
 Operations:
 
 | Op | Does |
 |---|---|
-| `upsertEntity` | Create or update by `(kind, slug)`. `description` and `body`: undefined keeps, null clears. `attrs` merge by default (keys the call does not name survive); `replace` must be asked for |
-| `addRef` | Create or update a ref by `(surface, native_id)`; repoints it when the entity changed; clears `missing_since` |
-| `relate` | Create or update one edge; `role` and `attrs` compared; `sourceRef` stamped on create |
-| `reconcileEdges` | Make one entity's active edges of the named types equal a desired set; the rest go by policy, `archive` or `delete` |
-| `archiveEntity`, `archiveRef` | Archive with an optional reason in the audit summary |
+| `upsertEntity` | Create or update by `(kind, slug)`. `description` and `body`: undefined keeps, null clears. `attrs` merge in the database by default (keys the call does not name survive, `attrsUnset` removes keys first); `replace` must be asked for. The creating `actor` is never rewritten |
+| `updateEntity` | The same update for an entity that must already be active; refused when it is not |
+| `addRef` | Create or update a ref by `(surface, native_id)`; repoints it when the entity changed and answers `repointedFrom`; clears `missing_since` |
+| `relate` | Create or update one edge; `role` and `attrs` compared (a role the op does not state keeps the stored one; the role rule is asked on create). `sourceRef` is stamped on create and must name an active ref, which an `addRef` earlier in the same call provides |
+| `reconcileEdges` | Make one entity's active edges of the named types equal a desired set: the rest go first, by policy (`archive`, or `delete` with the whole row in the undo payload), then the missing ones are related. `edges` in the result lists the retired ones first, then one per desired edge in order |
+| `archiveEntity` | Archive, with an optional reason in the audit summary. `unlessActiveRefs` leaves an entity a ref still points at; `id` leaves a different row that has since taken the slug |
+| `unarchiveEntity` | Clear the archive stamp on one row named by id; refused when the slug has been taken since |
+| `archiveEdge`, `archiveRef` | Archive one edge between two active entities, or un-pair one ref; no active edge or ref answers `unchanged`, an endpoint that is not active is refused |
 | `propose` | Open a proposal, or answer the open one with the same type and candidates |
 
-Not in v0, each a later decision: unarchive, merge and unmerge, the curation
-flow over proposals (accept, reject), body diffs in the audit row, a
-cycle check on `CHILD_OF`, and a purge of archived rows (an app extension).
+A call is not atomic on its own. An op that is refused or fails leaves the
+ops before it written, so any throw from `apply` obliges the caller to roll
+back the transaction or the savepoint the call ran in. The handle must be
+inside a transaction: on a plain pooled handle the locks would release as
+soon as they were taken, and the call is refused.
+
+Options an app sets once:
+
+| Option | Does |
+|---|---|
+| `audit`, `lockTimeoutMs` | The audit sink on or off; the bound on every lock wait |
+| `edgeRules` | A rule per edge type, run with both endpoints locked before a new edge lands (an edge already there is not asked again). A rule that reads beyond the endpoints names a `lockKey` every `relate` and `reconcileEdges` of that type then takes. `acyclicRule` is the shipped one; no rule is on by default |
+| `extensions` | The app's own ops (a ledger, a curation step) in the same key set, transaction and audit sink. An extension declares its keys; a core op it runs, or an entity it reads through the unit, outside them is refused |
+| `bodyPatch` | Store a reverse patch in the audit row instead of the whole prior body |
+| `labels` | The app's own method names in refusals about a row |
+
+`touch` on `upsertEntity`, `updateEntity` and `addRef` writes and audits even
+when nothing changed (`touched`): the caller asserts it looked. It is how an
+app that always wrote keeps its behaviour while it moves onto the unit, and
+dropping it is that app's own measured step.
+
+`acquireLocks(tx, keys, timeoutMs)` with `unit.keysOf(op)` takes the same
+keys for a caller that composes several reads and writes in one transaction.
+`withDrizzleTransaction` (`db`) runs the unit over a drizzle transaction the
+app opened itself.
+
+Not in v0, each a later decision: merge and unmerge, the curation flow over
+proposals (accept, reject), and a purge of archived rows. Each is an
+extension in the app that has it today.
 
 ## 4. Sources
 
@@ -186,9 +227,9 @@ skip. A holder in another language must produce the same bytes.
   returns; a pass over the proportional brake is refused whole, never
   narrowed. The example's numbers, a starting point for a new app: refuse
   when archiving more than max(50, 10% of held), no grace. An entity whose
-  only ref is archived is archived with it. v0 reads "only ref" before the
-  write unit locks; the write unit's per-op guards (wave 2) move that check
-  under the lock.
+  only ref is archived is archived with it. `reconcileListing` still reads
+  "only ref" before the write unit locks; `archiveEntity` with
+  `unlessActiveRefs` (§3) is the guard it moves to.
 
 ## 5. Chunks and vectors
 
@@ -371,12 +412,17 @@ numbered by its line:
   one surface is one source, so two holders on one surface would archive each
   other's records; the hash's byte form needs a published test vector for
   holders in other languages.
-- Open with the write unit work (wave 2): the "only ref" check under the
-  lock, `lock_timeout` scoped to the unit's own lock statement, several
-  write-unit calls in one transaction (each door makes one per record) and
-  what contention means then, and refusing model-written structural edges.
+- Still open on the write unit: refusing model-written structural edges
+  (an edge rule does not see the actor); the statement count per record
+  (each op reads its own rows: about 12 + 7 per related entity on a first
+  load, 8 + 3 on an unchanged one); both doors make one call per record in
+  one transaction, so a batch holds every key it touched until it commits
+  and two batches that meet in opposite order end in a bounded retry;
+  archiving an entity leaves its edges active and `archiveEdge` cannot
+  reach an edge with an archived endpoint; an entity a repoint left with no
+  ref (`repointedFrom`) is not yet retired by the doors.
 
-## 11. Decisions this document asks for
+## 11. Decisions (signed off 2026-12-09)
 
 | # | Decision | Recommendation |
 |---|---|---|
@@ -386,5 +432,5 @@ numbered by its line:
 | D153 | Refs key on `(surface, native_id)`, archive and park rather than delete, and carry `content_hash` as the skip key for both doors | Yes |
 | D154 | An edge's `role` is a column, checked by the vocabulary's role rule | Yes |
 | D155 | The pull runner hands `load`, `tryRepoint` and `planLoad` the savepoint's `Sql` handle (additive, next release) | Yes |
-| D156 | The new layers stay unexported until this document is signed off; they become subpaths in the first wave 2 release | Yes |
+| D156 | The new layers stayed unexported until this document was signed off; they are subpaths from the first wave 2 release | Yes |
 | D158 | The content hash both doors skip on covers every field a mapping reads (`contentHashOf` over title, body, url, updatedAt and meta), not the body alone; holders compute the same bytes | Yes |

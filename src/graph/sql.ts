@@ -7,15 +7,34 @@ export function iso(column: string): string {
   return `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 }
 
-/** Deterministic JSON: object keys sorted, so equal values compare equal as text. */
+// Only plain objects get their keys sorted. Anything else with a prototype
+// (a date most commonly) is left for JSON.stringify, so its own toJSON runs;
+// walking into one would yield {} and make every two dates compare equal.
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object") return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function sortDeep(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortDeep);
+  if (isPlainObject(value)) {
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([key, inner]) => [key, sortDeep(inner)]),
+    );
+  }
+  return value;
+}
+
+/**
+ * Deterministic JSON: object keys sorted at every depth, so equal values
+ * compare equal as text after a round trip through jsonb (which does not keep
+ * key order). The one equality the write unit uses for "did this change".
+ */
 export function stableJson(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value ?? null);
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
-  const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj)
-    .filter((k) => obj[k] !== undefined)
-    .sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJson(obj[k])}`).join(",")}}`;
+  return JSON.stringify(sortDeep(value)) ?? "null";
 }
 
 /** A json column selected as `::text`, parsed. */
