@@ -98,6 +98,8 @@ const PURE_SUBPATHS = [
   "src/queue/",
   "src/runs/",
   "src/runner/",
+  "src/graph/",
+  "src/source/",
 ] as const;
 // The one cross-subpath import a pure subpath may make: the shared slice
 // parser pieces, which are pure themselves and are no package export.
@@ -107,6 +109,16 @@ const PURE_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   "src/lock/": ["../db/index.ts"],
   "src/queue/": ["../db/index.ts"],
   "src/runs/": ["../db/index.ts", "../lock/index.ts"],
+  "src/graph/": ["../db/index.ts", "../hash/index.ts", "../retrieval/index.ts"],
+  "src/source/": [
+    "../db/index.ts",
+    "../hash/index.ts",
+    "../runner/index.ts",
+    "../graph/chunks.ts",
+    "../graph/schema.ts",
+    "../graph/sql.ts",
+    "../graph/write.ts",
+  ],
   "src/runner/": [
     "../db/index.ts",
     "../lock/index.ts",

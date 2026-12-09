@@ -14,7 +14,7 @@ import {
 } from "../src/golden/postgres.ts";
 
 /**
- * The DB test matrix: every `src/**\/*.pg.ts` suite, once per transactor kind,
+ * The DB test matrix: every `src/**\/*.pg.ts` and `examples/**\/*.pg.ts` suite, once per transactor kind,
  * against each digest-pinned Postgres image, on the Bun running this script.
  * Suites marked driver-only skip `drizzle` ({@link suitesFor}). `--hypotheses`
  * runs only the suites marked hypotheses, with the hypothesis tests switched
@@ -141,7 +141,7 @@ function out(text: string): void {
  */
 export async function suitesUnder(root: string): Promise<string[]> {
   const found: string[] = [];
-  for await (const path of new Bun.Glob("src/**/*.pg.ts").scan({ cwd: root })) {
+  for await (const path of new Bun.Glob("{src,examples}/**/*.pg.ts").scan({ cwd: root })) {
     found.push(`./${path}`);
   }
   return found.sort();

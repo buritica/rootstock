@@ -1,0 +1,350 @@
+/**
+ * examples/minimal: a whole GraphRAG app built only from rootstock. What is
+ * here is what any app writes itself: its vocabulary, its mappings, its
+ * policy numbers, its sources' connectors and its eval questions. The
+ * day-one checklist (docs/target.md §9) runs against it in CI.
+ */
+import type { McpServer } from "@modelcontextprotocol/server";
+import type { Transactor, TxSql } from "../../src/db/index.ts";
+import {
+  defineVocabulary,
+  type Embedder,
+  type GraphSpec,
+  graphSchemaSql,
+  graphSpec,
+  paragraphChunker,
+  type WriteOp,
+  writeUnit,
+} from "../../src/graph/index.ts";
+import { hashEmbedder } from "../../src/graph/testing.ts";
+import { acquireRunLock, type LockSession, lockSlice } from "../../src/lock/index.ts";
+import { type CursorTable, cursorTable } from "../../src/queue/index.ts";
+import { type PullReport, runPull } from "../../src/runner/index.ts";
+import {
+  proportionalBrake,
+  type QuarantineTable,
+  quarantineTable,
+  type RunsSlice,
+  runsSlice,
+} from "../../src/runs/index.ts";
+import {
+  type ArchivalPolicy,
+  type Connector,
+  contentHashOf,
+  graphPullSource,
+  type Mapping,
+  type PushDoor,
+  type ReconcileOutcome,
+  reconcileListing,
+} from "../../src/source/index.ts";
+import { type PackDeps, registerGraphTools, TOOL_NAMES } from "../../src/tools/index.ts";
+import { NOTES, type Note } from "./corpus.ts";
+
+// --- vocabulary and schema ---------------------------------------------------
+
+export const vocabulary = defineVocabulary({
+  kinds: [{ name: "tool", meaning: "A lendable tool in the library's inventory." }],
+  surfaces: ["notes", "chat"],
+});
+
+export const DIMS = 16;
+export const MIGRATION = "20261209200000_graph.sql";
+export const spec = (schema: string): GraphSpec =>
+  graphSpec({ schema, vocabulary, languages: [{ code: "en", config: "english" }], dims: DIMS });
+export const migrationText = (schema: string): string => graphSchemaSql(spec(schema));
+
+export const embedder: Embedder = hashEmbedder(DIMS);
+export const chunker = paragraphChunker(400);
+export const ACTOR = "minimal-sync";
+
+// --- policy numbers (config-as-code) -----------------------------------------
+
+export interface AppConfig {
+  readonly spec: GraphSpec;
+  readonly runs: RunsSlice;
+  readonly quarantine: QuarantineTable;
+  readonly cursors: CursorTable;
+  readonly lock: ReturnType<typeof lockSlice>;
+}
+
+export function config(schema: string): AppConfig {
+  const t = { schema };
+  const job = (lock: string, modes: string[]) => ({
+    lock,
+    modes,
+    reconciles: true,
+    metered: false,
+    maxAgeHours: 24,
+    interruptedGraceHours: 2,
+    staleHeartbeatSeconds: 300,
+  });
+  return {
+    spec: spec(schema),
+    lock: lockSlice({
+      table: t,
+      profile: "lock",
+      names: ["notes-sync", "chat-push"],
+      heartbeatSeconds: 5,
+      probeStallSeconds: 10,
+      maxRecoveries: 3,
+      endTimeoutSeconds: 1,
+      wait: { maxMs: 0, pollIntervalMs: 50 },
+    }),
+    runs: runsSlice(
+      {
+        modes: ["incremental", "push"],
+        jobs: {
+          "notes-sync": job("notes-sync", ["incremental"]),
+          "chat-push": job("chat-push", ["push"]),
+        },
+        prices: {},
+        // The target's default listing brake: refuse a pass archiving more than max(50, 10% of held).
+        brakes: { archive: { share: 0.1, allowance: 50, armAt: 0, rounding: "ceil" } },
+        budgets: {},
+        breakers: {},
+        retention: { keepDays: 30 },
+        maxCountKeys: 50,
+        maxReasonChars: 500,
+        maxScopeBytes: 65_536,
+      },
+      t,
+    ),
+    quarantine: quarantineTable({ table: t, maxPayloadBytes: 65_536, maxReasonChars: 500 }),
+    cursors: cursorTable({ table: t, value: "jsonb", maxNameChars: 200, maxValueChars: 10_000 }),
+  };
+}
+
+export const archivalPolicy = (c: AppConfig, graceMs = 0): ArchivalPolicy => {
+  const brake = proportionalBrake("archive", c.runs);
+  return { graceMs, wouldRefuse: (a) => brake.judge({ ...a, override: false }).wouldRefuse };
+};
+
+// --- mappings: the app's business logic --------------------------------------
+
+const slug = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+
+export const mapNote: Mapping = (r) => {
+  const doc = { kind: "artifact", slug: slug(r.nativeId) };
+  const people = (r.meta.people as string[]).map((name) => ({
+    kind: "person",
+    slug: slug(name),
+    name,
+  }));
+  const project = r.meta.project as string | null;
+  const ops: WriteOp[] = [
+    { op: "upsertEntity", ...doc, name: r.title, body: r.body },
+    {
+      op: "addRef",
+      entity: doc,
+      surface: "notes",
+      nativeId: r.nativeId,
+      url: null,
+      contentHash: r.contentHash,
+      snapshotAsOf: r.updatedAt,
+    },
+    ...people.map((p): WriteOp => ({ op: "upsertEntity", ...p })),
+  ];
+  const about: { target: { kind: string; slug: string }; relType: string }[] = people.map((p) => ({
+    target: p,
+    relType: "ABOUT",
+  }));
+  if (project) {
+    const proj = { kind: "project", slug: slug(project) };
+    ops.push({ op: "upsertEntity", ...proj, name: project });
+    for (const p of people)
+      ops.push({ op: "relate", source: proj, target: p, relType: "INVOLVES" });
+    about.push({ target: proj, relType: "ABOUT" });
+  }
+  const sourceRef = { surface: "notes", nativeId: r.nativeId };
+  ops.push({
+    op: "reconcileEdges",
+    source: doc,
+    relTypes: ["ABOUT"],
+    desired: about,
+    policy: "archive",
+    sourceRef,
+  });
+  return { ops, chunk: { entity: doc, body: r.body } };
+};
+
+export const mapChatDay: Mapping = (r) => {
+  const doc = { kind: "artifact", slug: slug(r.nativeId) };
+  const speakers = (r.meta.speakers as string[]).map((name) => ({
+    kind: "person",
+    slug: slug(name),
+    name,
+  }));
+  return {
+    ops: [
+      { op: "upsertEntity", ...doc, name: r.title, body: r.body },
+      {
+        op: "addRef",
+        entity: doc,
+        surface: "chat",
+        nativeId: r.nativeId,
+        contentHash: r.contentHash,
+        snapshotAsOf: r.updatedAt,
+      },
+      ...speakers.map((s): WriteOp => ({ op: "upsertEntity", ...s })),
+      // Participants are source data: the app's policy here is delete, not archive.
+      {
+        op: "reconcileEdges",
+        source: doc,
+        relTypes: ["PARTICIPANT"],
+        desired: speakers.map((s) => ({ target: s, relType: "PARTICIPANT" })),
+        policy: "delete",
+      },
+    ],
+    chunk: { entity: doc, body: r.body },
+  };
+};
+
+// --- a pull source: a synthetic notes folder ---------------------------------
+
+const noteRecord = (n: Note) => {
+  const fields = {
+    title: n.title,
+    body: n.body,
+    url: null,
+    updatedAt: "2026-03-01T00:00:00.000Z",
+    meta: { people: n.people, project: n.project },
+  };
+  return { ...fields, nativeId: n.id, contentHash: contentHashOf(fields) };
+};
+
+export function notesConnector(store: () => readonly Note[] = () => NOTES): Connector {
+  return {
+    surface: "notes",
+    capabilities: { incremental: false, completeListing: true },
+    async list() {
+      return {
+        refs: store().map((n) => ({
+          externalId: n.id,
+          contentHash: noteRecord(n).contentHash,
+          cursor: null,
+        })),
+      };
+    },
+    async fetch(ref) {
+      const n = store().find((x) => x.id === ref.externalId);
+      if (!n) throw new Error(`gone: ${ref.externalId}`);
+      return noteRecord(n);
+    },
+  };
+}
+
+export const unit = (c: AppConfig) => writeUnit(c.spec, { audit: true, lockTimeoutMs: 2_000 });
+
+/** One sync of the notes source: lock, pull, then retract what the listing dropped. */
+export async function syncNotes(
+  tx: Transactor,
+  c: AppConfig,
+  openLock: () => LockSession,
+  store: () => readonly Note[] = () => NOTES,
+): Promise<{ report: PullReport; reconcile: ReconcileOutcome | null }> {
+  const deps = { now: () => Date.now(), randomUUID: () => crypto.randomUUID() };
+  const lock = await acquireRunLock(openLock, c.lock, "notes-sync", {
+    ...deps,
+    setInterval: (fn, ms) => setInterval(fn, ms),
+    clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
+    sleep: (ms) => Bun.sleep(ms),
+  });
+  let reconcile: ReconcileOutcome | null = null;
+  try {
+    lock.startKeepalive();
+    const w = unit(c);
+    const source = graphPullSource({
+      spec: c.spec,
+      unit: w,
+      connector: notesConnector(store),
+      mapping: mapNote,
+      job: "notes-sync",
+      actor: ACTOR,
+      chunker,
+      sql: tx.sql,
+    });
+    const report = await runPull(
+      {
+        tx,
+        runs: c.runs,
+        quarantine: c.quarantine,
+        cursors: c.cursors,
+        source,
+        mode: "incremental",
+        lock,
+        batchSize: 25,
+        fetchConcurrency: 4,
+        beforeSettle: async (ctx) => {
+          await tx.begin(async (t: TxSql) => {
+            reconcile = await reconcileListing(t, {
+              spec: c.spec,
+              unit: w,
+              actor: ACTOR,
+              surface: "notes",
+              ...source.listingSeen(ctx),
+              declaredEmpty: false,
+              nowMs: Date.now(),
+              policy: archivalPolicy(c),
+            });
+            await ctx.ensureExclusive();
+          });
+          // On the run row, so a refused pass is visible and alertable.
+          const r = reconcile;
+          if (r && "refused" in r) ctx.count(`archive_refused_${r.refused}`);
+          else if (r) {
+            for (const [k, n] of Object.entries(r)) if (n > 0) ctx.count(k, n);
+          }
+        },
+      },
+      { runs: deps },
+    );
+    return { report, reconcile };
+  } finally {
+    await lock.release();
+  }
+}
+
+// --- the push door: a holder that reads a source this app cannot reach ------
+
+export const chatDoor = (c: AppConfig): PushDoor => ({
+  spec: c.spec,
+  unit: unit(c),
+  surface: "chat",
+  mapping: mapChatDay,
+  actor: "minimal-push",
+  chunker,
+  maxRecords: 200,
+  maxIdChars: 200,
+  maxBodyChars: 200_000,
+});
+
+// --- tools -------------------------------------------------------------------
+
+export const packDeps = (tx: Transactor, c: AppConfig): PackDeps => ({
+  sql: tx.sql,
+  spec: c.spec,
+  embedder,
+  limits: { searchMax: 20, bodyMaxChars: 2_000, neighborhoodMaxNodes: 50, historyMax: 20 },
+});
+
+/** The app's tool prefix; every pack tool is `lib_<name>`. */
+export const TOOL_PREFIX = "lib";
+
+/** What `serve`'s `registerTools` calls: the whole pack under the app's prefix. */
+export const registerTools = (server: McpServer, deps: PackDeps) =>
+  registerGraphTools(server, { prefix: TOOL_PREFIX, tools: TOOL_NAMES, deps });
+
+// --- eval: three questions, each answered by the pack's search ---------------
+
+export const QUESTIONS = [
+  { q: "Where is the workshop moving?", expect: "artifact/notes-workshop-move-md" },
+  {
+    q: "who does the safety walkthrough for power tools",
+    expect: "artifact/notes-lending-rules-md",
+  },
+  { q: "when is the repair cafe", expect: "artifact/notes-repair-cafe-md" },
+] as const;
