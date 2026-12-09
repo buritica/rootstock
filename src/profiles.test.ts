@@ -32,7 +32,8 @@ function walk(value: unknown, seen: Set<object>, visit: (v: object) => void): vo
 
 function specifiers(source: string): string[] {
   const found: string[] = [];
-  for (const m of source.matchAll(/(?:from|import)\s*\(?\s*["']([^"']+)["']/g)) {
+  // A quoted "from" (or a "path.from") is a string, not the keyword.
+  for (const m of source.matchAll(/(?<!["'.])\b(?:from|import)\s*\(?\s*["']([^"']+)["']/g)) {
     if (m[1] !== undefined) found.push(m[1]);
   }
   return found;
@@ -100,6 +101,7 @@ const PURE_SUBPATHS = [
   "src/runner/",
   "src/graph/",
   "src/source/",
+  "src/embed/",
 ] as const;
 // The one cross-subpath import a pure subpath may make: the shared slice
 // parser pieces, which are pure themselves and are no package export.
@@ -109,7 +111,13 @@ const PURE_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   "src/lock/": ["../db/index.ts"],
   "src/queue/": ["../db/index.ts"],
   "src/runs/": ["../db/index.ts", "../lock/index.ts"],
-  "src/graph/": ["../db/index.ts", "../hash/index.ts", "../retrieval/index.ts"],
+  "src/graph/": [
+    "../db/index.ts",
+    "../hash/index.ts",
+    "../retrieval/index.ts",
+    "../embed/index.ts",
+  ],
+  "src/embed/": ["../db/index.ts"],
   "src/source/": [
     "../db/index.ts",
     "../hash/index.ts",
@@ -363,6 +371,7 @@ const IMPORT_ALLOWLIST: Record<string, readonly string[]> = {
     "../queue/index.ts",
     "../runs/index.ts",
     "../usage/index.ts",
+    "../embed/index.ts",
     // The slice file only: serve's index loads the MCP SDK, an optional peer.
     "../serve/slice.ts",
     "../internal/slice.ts",

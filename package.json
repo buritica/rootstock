@@ -43,7 +43,9 @@
     "./retrieval": "./src/retrieval/index.ts",
     "./serve": "./src/serve/index.ts",
     "./serve/auth": "./src/serve/auth/index.ts",
-    "./usage": "./src/usage/index.ts"
+    "./usage": "./src/usage/index.ts",
+    "./embed": "./src/embed/index.ts",
+    "./embed/conformance": "./src/embed/conformance.ts"
   },
   "scripts": {
     "prepare": "git config core.hooksPath .githooks",

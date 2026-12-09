@@ -38,6 +38,7 @@ import { runGoldenCli, type GoldenSuite } from "@buritica/rootstock/golden";
 |---|---|---|
 | `golden` | v0.0.1 | Golden snapshots that prove a refactor or extraction changed nothing: canonical JSON, capture/check, a recording `fetch`, seeded vectors and throwaway Postgres |
 | `golden/bun-test` | v0.0.1 | Registers golden suites as `bun test` cases |
+| `embed` | unreleased | Embedding bookkeeping: an `embed` config slice per vector table, `stalePredicate` (the one SQL text for which vectors are stale and why), a read-only `census` by reason, guarded writes (`guardedReplaceSet`, `guardedUpsertRow`) that stamp exactly what was embedded and refuse a write whose source moved, run-start guards on the vector column and hash function, and a rewrite ceiling. `embed/conformance` is a DB-backed case kit an app runs against its own tables |
 | `retrieval` | v0.9.0 | Hybrid search pieces: `bm25Query` builds a top-K BM25 statement for a `lakebase_bm25` index (the `lakebase_text` Postgres extension), with an optional candidate `budget` (a `set local` run first, since the index caps candidates before SQL `limit`), and `reciprocalRankFusion` merges ranked lists whose scores are not comparable. The database needs the extension and a `lakebase_bm25` index built after the table is populated |
 | `runner` | v0.17.0 | The pull runner (`runPull`: fetch outside the transaction, a batch transaction per batch with its cursor, quarantine, a quota breaker, a run record, a `beforeSettle` hook for work that needs the whole listing), plan mode (`planPull`) and the queue drain (`drainQueue`) |
 | `serve` | v0.17.1 | An MCP server behind one `handle(req)`: `createMcpService` runs auth, Host/Origin checks, body limits, the refusal and serving buckets and a deadline in front of the SDK's entry, with every response byte that differs between servers named in a profile; one `registerTool` seam checks scopes, charges the per-tool buckets, concurrency groups and turn budget, and records every call; `installSeams` does the same for a stdio server; liveness, cached readiness probes and a draining shutdown; `serveSlice` for config |
@@ -408,6 +409,62 @@ forward on 0.8.x only: an older line can never ship a migration there.
 - **A killed drain's record is settled by the next drain that claims rows.**
   `record.start` runs only after a claim returned rows, so an empty drain
   leaves an earlier `running` row as it was.
+
+## Embedding bookkeeping
+
+`@buritica/rootstock/embed` keeps every stored vector stamped with the model
+and the hash of the input it was built from, and counts, guards and bounds
+re-embedding. It never calls an embedder: the app keeps its own text, model
+calls, candidate SELECT and ordering.
+
+- **Declare each vector table in the `embed` slice.** `embedSlice` (or the
+  config's `embed` key, whose table schema defaults to `public`) takes the
+  table, its key, its stamp columns, an optional set (window or chunk rows
+  with an index), the vector column's type and dims, the source the key
+  comes from (`from`, `alias`, `key`, `live`), an optional `expectedHash`
+  SQL expression, an optional hash-function guard, and a ceiling. The raw SQL
+  fields are your code, never input: the parser refuses `;`, `--`, `/*`
+  and `$`, and asks each one but `from` to name an alias-qualified column.
+  Qualify every column (`e.archived_at`): the writes join the vector table,
+  so a bare name can bind to the wrong side. `w` and `v` are reserved.
+- **Select candidates with `stalePredicate`.** It returns the LEFT JOIN that
+  anchors one vector row per source row, the per-reason conditions
+  (`missing`, `hashDrift`, `modelDrift`, `chunkingDrift`, `incomplete`,
+  `unstamped`) and their OR. Put them in your own SELECT beside your own
+  filters. A NULL expected hash is unknown, never drift.
+- **Count before you spend with `census`.** One `REPEATABLE READ, READ ONLY`
+  transaction, no lock, no writes: qualifying rows, candidates, each reason,
+  the stored rows a rewrite would delete, and the table's rows by model.
+  Pass your own filters as `where` and a label as `scope`.
+- **Write through the guards.** `guardedUpsertRow` (single-row tables) and
+  `guardedReplaceSet` (sets) write only while the source row still
+  qualifies and, with an `expression` guard, still hashes to the stamp
+  being written, re-evaluated in the write statement. A `priorStamp` guard
+  (atomic sets) replaces a set only while its anchor stamp (the index-0
+  row's, or the empty-set stamp) is still the one read with the candidate;
+  concurrent priorStamp writers of one key serialize on a transaction
+  advisory lock and the loser is refused. `exists` checks liveness only: use
+  it where a key's text can never change. A refusal returns `landed: false`
+  and a unique violation `conflict: true`; neither throws. With
+  `atomic: false` the delete and the insert are two autocommits, so a
+  refused insert leaves the delete committed.
+- **Refuse a mismatched schema at run start.** `assertVectorColumn` reads the
+  column's type and dims from the catalog; `assertHashFunction` checks that
+  the hash function carries the model and dims as literals
+  (`literalsInBody`), or carries no model and the key includes the model
+  column (`modelInKey`). Call them once per run.
+- **Bound a rewrite with `rewriteCeiling`.** `take` plans a candidate list
+  upfront; `admitter` admits one write at a time for passes that learn what
+  rewrites as they go. Over the cap the rest are deferred and stay
+  candidates; one candidate alone over the cap refuses. `override: true`
+  (only on a table with an `overrideFlag`) takes everything: record it with
+  `run.recordOverride(flag)` first.
+- **Prove your tables with the kit.** `embedConformanceCases(slice, name,
+  fixture)` from `embed/conformance` returns cases to run against a
+  throwaway database: stamps written, moved and retired sources refused,
+  priorStamp compare-and-swap and race, incomplete sets replaced, the census
+  matching the candidates, the column guard. `examples/minimal` runs it on
+  the target's `chunk_embeddings` (`defaultEmbedTable` in `graph`).
 
 ## Serving an MCP server
 

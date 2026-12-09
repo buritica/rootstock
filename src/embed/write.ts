@@ -1,0 +1,494 @@
+// Guarded writes (contract §5, G1 and G2). The stamp written always describes
+// the exact input the vector was built from, and a write whose source moved
+// (hash or liveness) before its statement began is refused. A source update
+// committing after the statement's snapshot is not seen; the stamp still
+// describes the vector, so the next census finds it as drift.
+
+import { pgCode, type Transactor, type TxSql } from "../db/index.ts";
+import { isRecord, own, quoteIdentifier } from "../internal/slice.ts";
+import { refusals } from "./errors.ts";
+import { type EmbedEvent, type Emit, emitter } from "./events.ts";
+import { col, emptyStamp, keyMatch, literal, sourceKey, tableSql, V, W } from "./predicate.ts";
+import type { EmbedSlice, Scalar, VectorTable } from "./slice.ts";
+import { vectorTable } from "./slice.ts";
+import { checkVector, vectorText } from "./vector.ts";
+
+/** `hash` is the stamp written. */
+export type WriteGuard =
+  /** The expected hash, re-evaluated in the write statement, still equals `hash`. */
+  | { kind: "expression"; hash: string }
+  /** The set's anchor stamp is still `prior` (set tables with atomic: true only). */
+  | { kind: "priorStamp"; hash: string; prior: string | null }
+  /** The source row still qualifies; no stamp check. Sound only where a key's text never changes. */
+  | { kind: "exists"; hash: string };
+
+export interface SetRow {
+  vector: readonly number[];
+  columns?: Readonly<Record<string, Scalar>>;
+}
+
+export interface ReplaceSetInput {
+  key: readonly Scalar[];
+  guard: WriteGuard;
+  /** Index i is written as i; empty = the guarded delete only. */
+  rows: readonly SetRow[];
+  /** Required when the table has a chunking column: the slice's chunking or null. */
+  chunking?: string | null;
+  /** atomic only: runs after a landed write, in the same transaction. */
+  after?: (tx: TxSql) => Promise<void>;
+}
+
+export interface WriteResult {
+  landed: boolean;
+  deleted: number;
+  written: number;
+  /** A unique violation (23505) refused the write; never thrown. */
+  conflict?: boolean;
+  /** guardedUpsertRow's update: true when the key has no vector row, false when the guard refused. */
+  missing?: boolean;
+}
+
+export interface UpsertRowInput {
+  key: readonly Scalar[];
+  guard: Exclude<WriteGuard, { kind: "priorStamp" }>;
+  vector: readonly number[];
+  columns?: Readonly<Record<string, Scalar>>;
+  onMissing: "insert" | "update";
+}
+
+type Opts = { onEvent?: (e: EmbedEvent) => void };
+
+/** One statement's text and parameters; every placeholder carries its cast. */
+class Statement {
+  readonly params: unknown[] = [];
+  /** `$n::<cast>` binding `value` (a bigint binds as its decimal text). */
+  bind(value: Scalar, cast: string): string {
+    this.params.push(typeof value === "bigint" ? value.toString() : value);
+    return `$${this.params.length}::${cast}`;
+  }
+}
+
+function isScalar(v: unknown): v is Scalar {
+  return (
+    v === null ||
+    typeof v === "string" ||
+    typeof v === "boolean" ||
+    typeof v === "bigint" ||
+    (typeof v === "number" && Number.isFinite(v))
+  );
+}
+
+/** `sk1 = $a AND … AND (<live>)`: the source row of this key, if it qualifies. */
+function sourceRow(s: Statement, t: VectorTable, key: readonly Scalar[]): string {
+  const sk = sourceKey(t);
+  const eq = t.source.keyTypes.map((type, i) => `${sk[i]} = ${s.bind(key[i] as Scalar, type)}`);
+  return `${eq.join(" AND ")} AND (${t.source.live})`;
+}
+
+/** The guard's condition after `sourceRow` ("" for exists). */
+function guardSql(
+  s: Statement,
+  slice: EmbedSlice,
+  t: VectorTable,
+  guard: WriteGuard,
+  key: readonly Scalar[],
+): string {
+  if (guard.kind === "exists") return "";
+  if (guard.kind === "expression") {
+    return ` AND (${t.expectedHash as string}) = ${s.bind(guard.hash, "text")}`;
+  }
+  const set = t.set as NonNullable<VectorTable["set"]>;
+  const w = t.key.map(
+    (k, i) => `${col(W, k)} = ${s.bind(key[i] as Scalar, t.source.keyTypes[i] as string)}`,
+  );
+  const anchor = `(SELECT ${col(W, t.stamps.hash)} FROM ${tableSql(t)} ${W} WHERE ${w.join(" AND ")} AND ${col(W, t.stamps.model)} = ${literal(slice.model)} AND ${col(W, set.index)} = 0)`;
+  return ` AND COALESCE(${anchor}, ${emptyStamp(t) ?? "NULL"}) IS NOT DISTINCT FROM ${s.bind(guard.prior, "text")}`;
+}
+
+/** `type(dims)`, the vector cast. */
+function vectorCast(t: VectorTable): string {
+  return `${t.vector.type}(${t.vector.dims})`;
+}
+
+const q = quoteIdentifier;
+
+// --- input checks, before any statement ---------------------------------------
+
+function checkKey(call: string, t: VectorTable, key: unknown): readonly Scalar[] {
+  if (!Array.isArray(key) || key.length !== t.key.length || !key.every(isScalar)) {
+    throw refusals.input(
+      call,
+      t.name,
+      "key",
+      `an array of ${t.key.length} scalar value(s), one per key column (${t.key.join(", ")})`,
+      key,
+    );
+  }
+  return key;
+}
+
+function checkGuard(call: string, t: VectorTable, guard: unknown, allowPrior: boolean): WriteGuard {
+  const kinds = allowPrior ? ["expression", "priorStamp", "exists"] : ["expression", "exists"];
+  const kind = isRecord(guard) ? own(guard, "kind") : undefined;
+  if (!isRecord(guard) || typeof kind !== "string" || !kinds.includes(kind)) {
+    throw refusals.input(call, t.name, "guard.kind", kinds.map((k) => `"${k}"`).join(" or "), kind);
+  }
+  const hash = own(guard, "hash");
+  if (typeof hash !== "string") throw refusals.input(call, t.name, "guard.hash", "a string", hash);
+  if (kind === "expression" && t.expectedHash === null) {
+    throw refusals.input(
+      call,
+      t.name,
+      "guard.kind",
+      '"exists" on a table without an expectedHash',
+      kind,
+    );
+  }
+  if (kind === "priorStamp") {
+    if (t.set?.atomic !== true) {
+      throw refusals.input(
+        call,
+        t.name,
+        "guard.kind",
+        "a guard other than priorStamp on a table whose set is not atomic",
+        kind,
+      );
+    }
+    const prior = own(guard, "prior");
+    if (prior !== null && typeof prior !== "string") {
+      throw refusals.input(call, t.name, "guard.prior", "a string or null", prior);
+    }
+    return { kind, hash, prior };
+  }
+  return { kind: kind as "expression" | "exists", hash };
+}
+
+/** Refuses unless `columns` names exactly `declared`' columns, each a scalar. */
+function checkColumns(
+  call: string,
+  t: VectorTable,
+  field: string,
+  columns: unknown,
+  declared: Readonly<Record<string, string>>,
+): Readonly<Record<string, Scalar>> {
+  const want = Object.keys(declared);
+  const got = columns === undefined ? {} : columns;
+  const names = isRecord(got) ? Object.keys(got) : null;
+  const same =
+    names !== null &&
+    names.length === want.length &&
+    want.every((c) => names.includes(c) && isScalar((got as Record<string, unknown>)[c]));
+  if (!same) {
+    throw refusals.input(
+      call,
+      t.name,
+      field,
+      want.length === 0
+        ? "absent or {} (the table declares no columns)"
+        : `an object of scalars with exactly the columns ${want.join(", ")}`,
+      names ?? got,
+    );
+  }
+  return got as Readonly<Record<string, Scalar>>;
+}
+
+function refusedEvent(emit: Emit, t: VectorTable, guard: WriteGuard, conflict: boolean): void {
+  emit({ name: "embed.guard_refused", table: t.name, guard: guard.kind, conflict });
+}
+
+// --- guardedReplaceSet ----------------------------------------------------------
+
+const REPLACE = "guardedReplaceSet";
+
+/** Thrown inside an atomic write's transaction to roll it back; never escapes. */
+class Refused {}
+
+/**
+ * Replaces the set of one key on a set table (G1, G2): a guarded delete of
+ * its rows, then a guarded insert of `rows`. Atomic sets run both in one
+ * transaction (a priorStamp write first takes a transaction advisory lock on
+ * the key) and roll back on refusal; non-atomic sets autocommit the delete,
+ * then the insert, so a refused insert leaves the delete committed. A unique
+ * violation returns `conflict: true`; a partial insert throws PARTIAL.
+ */
+export async function guardedReplaceSet(
+  t: Transactor,
+  slice: EmbedSlice,
+  name: string,
+  input: ReplaceSetInput,
+  opts?: Opts,
+): Promise<WriteResult> {
+  const table = vectorTable(REPLACE, slice, name);
+  const set = table.set;
+  if (set === null) throw refusals.input(REPLACE, table.name, "name", "a set table", name);
+  if (!isRecord(input)) throw refusals.input(REPLACE, table.name, "input", "an object", input);
+  const rows = own(input, "rows");
+  if (!Array.isArray(rows)) throw refusals.input(REPLACE, table.name, "rows", "an array", rows);
+  const vectors = rows.map((r: unknown, i) =>
+    checkVector(REPLACE, `rows[${i}].vector`, table, i, isRecord(r) ? own(r, "vector") : undefined),
+  );
+  const key = checkKey(REPLACE, table, own(input, "key"));
+  const columns = rows.map((r: Record<string, unknown>, i) =>
+    checkColumns(REPLACE, table, `rows[${i}].columns`, own(r, "columns"), set.columns),
+  );
+  const after = own(input, "after");
+  if (after !== undefined && (typeof after !== "function" || !set.atomic)) {
+    throw refusals.input(
+      REPLACE,
+      table.name,
+      "after",
+      set.atomic ? "a function" : "absent on a table whose set is not atomic",
+      typeof after,
+    );
+  }
+  const guard = checkGuard(REPLACE, table, own(input, "guard"), true);
+  const chunking = own(input, "chunking");
+  if (table.stamps.chunking !== null) {
+    if (chunking !== null && chunking !== slice.chunking) {
+      throw refusals.input(
+        REPLACE,
+        table.name,
+        "chunking",
+        `the slice's chunking (${String(slice.chunking)}) or null`,
+        chunking,
+      );
+    }
+  } else if (chunking !== undefined && chunking !== null) {
+    throw refusals.input(
+      REPLACE,
+      table.name,
+      "chunking",
+      "absent on a table without a chunking column",
+      chunking,
+    );
+  }
+  const emit = emitter(opts?.onEvent);
+  const T = tableSql(table);
+  const model = literal(slice.model);
+
+  const statement = (build: (s: Statement) => string) => {
+    const s = new Statement();
+    return { text: build(s), params: s.params };
+  };
+  const probe = statement(
+    (s) =>
+      `SELECT 1 FROM ${table.source.from} WHERE ${sourceRow(s, table, key)}${guardSql(s, slice, table, guard, key)}`,
+  );
+  const del = statement((s) => {
+    const modelOnly = set.deleteAllModels ? "" : ` AND ${col(V, table.stamps.model)} = ${model}`;
+    return `DELETE FROM ${T} ${V} USING ${table.source.from} WHERE ${keyMatch(V, table, sourceKey(table))} AND ${sourceRow(s, table, key)}${guardSql(s, slice, table, guard, key)}${modelOnly} RETURNING 1`;
+  });
+  // In an atomic write the delete has already removed the anchor row this
+  // transaction compares, so a priorStamp guard is held by the probe (under
+  // the advisory lock) and the delete, and the insert re-checks the source.
+  const insertGuard = guard.kind === "priorStamp" ? null : guard;
+  const setCols = Object.keys(set.columns);
+  const ins =
+    rows.length === 0
+      ? null
+      : statement((s) => {
+          const target = [
+            ...table.key,
+            table.stamps.model,
+            table.stamps.hash,
+            ...(table.stamps.chunking === null ? [] : [table.stamps.chunking]),
+            set.index,
+            ...(set.parts === null ? [] : [set.parts]),
+            table.vector.column,
+            ...setCols,
+            ...table.refreshOnWrite,
+          ].map(q);
+          const values = [
+            ...sourceKey(table),
+            model,
+            s.bind(guard.hash, "text"),
+            ...(table.stamps.chunking === null
+              ? []
+              : [s.bind((chunking ?? null) as Scalar, "text")]),
+            `${W}."i"`,
+            ...(set.parts === null ? [] : [String(rows.length)]),
+            `${W}."vec"::${vectorCast(table)}`,
+            ...setCols.map((_, j) => `${W}."c${j}"`),
+            ...table.refreshOnWrite.map(() => "now()"),
+          ];
+          const tuples = vectors.map((vec, i) => {
+            const cells = [
+              s.bind(i, "int"),
+              s.bind(vectorText(vec), "text"),
+              ...setCols.map((c) =>
+                s.bind(
+                  (columns[i] as Record<string, Scalar>)[c] as Scalar,
+                  set.columns[c] as string,
+                ),
+              ),
+            ];
+            return `(${cells.join(", ")})`;
+          });
+          const aliases = [`"i"`, `"vec"`, ...setCols.map((_, j) => `"c${j}"`)];
+          const where = `${sourceRow(s, table, key)}${insertGuard === null ? "" : guardSql(s, slice, table, insertGuard, key)}`;
+          return `INSERT INTO ${T} (${target.join(", ")}) SELECT ${values.join(", ")} FROM ${table.source.from} CROSS JOIN (VALUES ${tuples.join(", ")}) AS ${W}(${aliases.join(", ")}) WHERE ${where} RETURNING 1`;
+        });
+
+  if (set.atomic) {
+    const refused = new Refused();
+    let afterStarted = false;
+    try {
+      return await t.begin(async (tx) => {
+        if (guard.kind === "priorStamp") {
+          const lockKey = `${table.table.schema}.${table.table.name}:${key.map((k) => String(k)).join(":")}`;
+          await tx.unsafe("SELECT pg_advisory_xact_lock(hashtext($1::text))", [lockKey]);
+        }
+        if (ins === null || guard.kind === "priorStamp") {
+          if ((await tx.unsafe(probe.text, probe.params)).length === 0) throw refused;
+        }
+        const deleted = (await tx.unsafe(del.text, del.params)).length;
+        let written = 0;
+        if (ins !== null) {
+          written = (await tx.unsafe(ins.text, ins.params)).length;
+          if (written === 0) throw refused;
+          if (written !== rows.length) throw refusals.partial(table.name, written, rows.length);
+        }
+        if (typeof after === "function") {
+          afterStarted = true;
+          await (after as NonNullable<ReplaceSetInput["after"]>)(tx);
+        }
+        return { landed: true, deleted, written };
+      });
+    } catch (err) {
+      if (err === refused) {
+        refusedEvent(emit, table, guard, false);
+        return { landed: false, deleted: 0, written: 0 };
+      }
+      if (!afterStarted && pgCode(err) === "23505") {
+        refusedEvent(emit, table, guard, true);
+        return { landed: false, deleted: 0, written: 0, conflict: true };
+      }
+      throw err;
+    }
+  }
+
+  // Two autocommits: the delete stands whatever the insert does.
+  if (ins === null && (await t.sql.unsafe(probe.text, probe.params)).length === 0) {
+    refusedEvent(emit, table, guard, false);
+    return { landed: false, deleted: 0, written: 0 };
+  }
+  let deleted: number;
+  try {
+    deleted = (await t.sql.unsafe(del.text, del.params)).length;
+  } catch (err) {
+    if (pgCode(err) !== "23505") throw err;
+    refusedEvent(emit, table, guard, true);
+    return { landed: false, deleted: 0, written: 0, conflict: true };
+  }
+  if (ins === null) return { landed: true, deleted, written: 0 };
+  let written: number;
+  try {
+    written = (await t.sql.unsafe(ins.text, ins.params)).length;
+  } catch (err) {
+    if (pgCode(err) !== "23505") throw err;
+    refusedEvent(emit, table, guard, true);
+    return { landed: false, deleted, written: 0, conflict: true };
+  }
+  if (written === 0) {
+    refusedEvent(emit, table, guard, false);
+    return { landed: false, deleted, written: 0 };
+  }
+  if (written !== rows.length) throw refusals.partial(table.name, written, rows.length);
+  return { landed: true, deleted, written };
+}
+
+// --- guardedUpsertRow -----------------------------------------------------------
+
+const UPSERT = "guardedUpsertRow";
+
+/**
+ * Writes one key's vector on a single-row table in one autocommitted
+ * statement (G1, G2). `insert` upserts on the slice's conflict key; `update`
+ * changes an existing row only, and on zero rows reports `missing: true` when
+ * the key has no vector row, `missing: false` when the guard refused.
+ */
+export async function guardedUpsertRow(
+  t: Transactor,
+  slice: EmbedSlice,
+  name: string,
+  input: UpsertRowInput,
+  opts?: Opts,
+): Promise<WriteResult> {
+  const table = vectorTable(UPSERT, slice, name);
+  if (table.set !== null)
+    throw refusals.input(UPSERT, table.name, "name", "a single-row table", name);
+  if (!isRecord(input)) throw refusals.input(UPSERT, table.name, "input", "an object", input);
+  const vector = checkVector(UPSERT, "vector", table, 0, own(input, "vector"));
+  const key = checkKey(UPSERT, table, own(input, "key"));
+  const columns = checkColumns(UPSERT, table, "columns", own(input, "columns"), table.columns);
+  const guard = checkGuard(UPSERT, table, own(input, "guard"), false);
+  const onMissing = own(input, "onMissing");
+  if (onMissing !== "insert" && onMissing !== "update") {
+    throw refusals.input(UPSERT, table.name, "onMissing", '"insert" or "update"', onMissing);
+  }
+  const emit = emitter(opts?.onEvent);
+  const T = tableSql(table);
+  const model = literal(slice.model);
+  const cols = Object.keys(table.columns);
+  const s = new Statement();
+  // A join table's row is its key under the current model.
+  const modelOnly =
+    table.modelMatch === "join" ? ` AND ${col(V, table.stamps.model)} = ${model}` : "";
+  let text: string;
+  if (onMissing === "insert") {
+    const target = [
+      ...table.key,
+      table.stamps.model,
+      table.stamps.hash,
+      table.vector.column,
+      ...cols,
+      ...table.refreshOnWrite,
+    ].map(q);
+    const values = [
+      ...sourceKey(table),
+      model,
+      s.bind(guard.hash, "text"),
+      s.bind(vectorText(vector), vectorCast(table)),
+      ...cols.map((c) => s.bind(columns[c] as Scalar, table.columns[c] as string)),
+      ...table.refreshOnWrite.map(() => "now()"),
+    ];
+    const excluded = [table.stamps.model, table.stamps.hash, table.vector.column, ...cols].map(
+      (c) => `${q(c)} = EXCLUDED.${q(c)}`,
+    );
+    const refresh = table.refreshOnWrite.map((c) => `${q(c)} = now()`);
+    text = `INSERT INTO ${T} (${target.join(", ")}) SELECT ${values.join(", ")} FROM ${table.source.from} WHERE ${sourceRow(s, table, key)}${guardSql(s, slice, table, guard, key)} ON CONFLICT (${(table.conflict as readonly string[]).map(q).join(", ")}) DO UPDATE SET ${[...excluded, ...refresh].join(", ")} RETURNING 1`;
+  } else {
+    const sets = [
+      `${q(table.stamps.model)} = ${model}`,
+      `${q(table.stamps.hash)} = ${s.bind(guard.hash, "text")}`,
+      `${q(table.vector.column)} = ${s.bind(vectorText(vector), vectorCast(table))}`,
+      ...cols.map((c) => `${q(c)} = ${s.bind(columns[c] as Scalar, table.columns[c] as string)}`),
+      ...table.refreshOnWrite.map((c) => `${q(c)} = now()`),
+    ];
+    text = `UPDATE ${T} ${V} SET ${sets.join(", ")} FROM ${table.source.from} WHERE ${keyMatch(V, table, sourceKey(table))} AND ${sourceRow(s, table, key)}${guardSql(s, slice, table, guard, key)}${modelOnly} RETURNING 1`;
+  }
+  let written: number;
+  try {
+    written = (await t.sql.unsafe(text, s.params)).length;
+  } catch (err) {
+    if (pgCode(err) !== "23505") throw err;
+    refusedEvent(emit, table, guard, true);
+    return { landed: false, deleted: 0, written: 0, conflict: true };
+  }
+  if (written > 0) return { landed: true, deleted: 0, written };
+  if (onMissing === "insert") {
+    refusedEvent(emit, table, guard, false);
+    return { landed: false, deleted: 0, written: 0 };
+  }
+  const m = new Statement();
+  const exists = table.key.map(
+    (k, i) => `${col(V, k)} = ${m.bind(key[i] as Scalar, table.source.keyTypes[i] as string)}`,
+  );
+  const found = await t.sql.unsafe(
+    `SELECT 1 FROM ${T} ${V} WHERE ${exists.join(" AND ")}${modelOnly}`,
+    m.params,
+  );
+  if (found.length === 0) return { landed: false, deleted: 0, written: 0, missing: true };
+  refusedEvent(emit, table, guard, false);
+  return { landed: false, deleted: 0, written: 0, missing: false };
+}

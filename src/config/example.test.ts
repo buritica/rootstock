@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { concurrencySlice } from "../concurrency/index.ts";
 import { clientSlice } from "../db/index.ts";
+import { embedSlice } from "../embed/index.ts";
 import { lockSlice } from "../lock/index.ts";
 import { migrateSlice } from "../migrate/index.ts";
 import { QUEUE_INPUT } from "../queue/fixtures.test-support.ts";
@@ -46,6 +47,7 @@ const unfrozen = {
   runsSlice,
   usageSlice,
   serveSlice,
+  embedSlice,
 } satisfies SliceParsers;
 
 const define = defineRootstockConfig;
@@ -444,6 +446,7 @@ describe("print", () => {
       runsSlice,
       usageSlice,
       serveSlice,
+      embedSlice,
     } satisfies SliceParsers;
     expect(printRootstockConfig(composeRootstockConfig(leaky, exampleInput))).toBe(EXAMPLE_PRINT);
   });
@@ -507,6 +510,10 @@ describe("define", () => {
       serveSlice: (i) => {
         calls.push("serve");
         return serveSlice(i);
+      },
+      embedSlice: (i, d) => {
+        calls.push("embed");
+        return embedSlice(i, d);
       },
     };
     let caught: unknown;
@@ -678,6 +685,7 @@ describe("brand and failure paths", () => {
       runsSlice,
       usageSlice,
       serveSlice,
+      embedSlice,
     } satisfies SliceParsers;
     const config = composeRootstockConfig(recording, exampleInput);
     expect(config.client).toBe(made.client as typeof config.client);
@@ -856,6 +864,7 @@ describe("brand and failure paths", () => {
       runsSlice,
       usageSlice,
       serveSlice,
+      embedSlice,
     } satisfies SliceParsers;
     let caught: unknown;
     try {

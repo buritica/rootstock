@@ -3,7 +3,7 @@ import { isRootstockConfig, type RootstockConfig } from "./define.ts";
 
 // Slices later stages add. Each prints as "absent" until its stage lands, so
 // a config golden shows what a repo has not adopted yet.
-const ABSENT = ["embed", "runner"] as const;
+const ABSENT = ["runner"] as const;
 
 const table = (t: { name: string; schema: string }) => ({ name: t.name, schema: t.schema });
 
@@ -159,6 +159,46 @@ function serveView(serve: NonNullable<RootstockConfig["serve"]>): unknown {
   };
 }
 
+function embedView(embed: RootstockConfig["embed"]): unknown {
+  if (embed === null) return "absent";
+  return {
+    chunking: embed.chunking,
+    model: embed.model,
+    tables: mapView(embed.tables, (t) => ({
+      ceiling: { cap: t.ceiling.cap, overrideFlag: t.ceiling.overrideFlag },
+      chunkingScope: t.chunkingScope,
+      columns: { ...t.columns },
+      conflict: t.conflict === null ? null : [...t.conflict],
+      expectedHash: t.expectedHash,
+      hashFunction: t.hashFunction === null ? null : { ...t.hashFunction },
+      key: [...t.key],
+      modelMatch: t.modelMatch,
+      refreshOnWrite: [...t.refreshOnWrite],
+      set:
+        t.set === null
+          ? null
+          : {
+              atomic: t.set.atomic,
+              columns: { ...t.set.columns },
+              deleteAllModels: t.set.deleteAllModels,
+              emptyStamp: t.set.emptyStamp,
+              index: t.set.index,
+              parts: t.set.parts,
+            },
+      source: {
+        alias: t.source.alias,
+        from: t.source.from,
+        key: [...t.source.key],
+        keyTypes: [...t.source.keyTypes],
+        live: t.source.live,
+      },
+      stamps: { ...t.stamps },
+      table: table(t.table),
+      vector: { ...t.vector },
+    })),
+  };
+}
+
 /**
  * The config as canonical JSON, every field spelled out, for a repo to pin
  * as its config golden. No version field: a patch release must not move it.
@@ -193,6 +233,8 @@ export function printRootstockConfig(config: RootstockConfig): string {
   const view: Record<string, unknown> = {
     client: { profiles },
     concurrency: { widths },
+    // "absent" until a repo declares the slice, so no golden moves before then.
+    embed: embedView(config.embed),
     invariants: [...config.invariants],
     lock: lockView(config.lock),
     migrate: { accepted: config.migrate.accepted, schema: config.migrate.schema },

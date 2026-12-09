@@ -1,5 +1,6 @@
 import type { concurrencySlice } from "../concurrency/index.ts";
 import type { clientSlice } from "../db/index.ts";
+import type { embedSlice } from "../embed/index.ts";
 import type { lockSlice } from "../lock/index.ts";
 import type { migrateSlice } from "../migrate/index.ts";
 import type { queueSlice } from "../queue/index.ts";
@@ -17,6 +18,7 @@ export interface SliceParsers {
   runsSlice: typeof runsSlice;
   usageSlice: typeof usageSlice;
   serveSlice: typeof serveSlice;
+  embedSlice: typeof embedSlice;
 }
 
 type Slice<K extends keyof SliceParsers> = ReturnType<SliceParsers[K]>;
@@ -30,6 +32,7 @@ export type QueueInput = Input<"queueSlice">;
 export type RunsInput = Input<"runsSlice">;
 export type UsageInput = Input<"usageSlice">;
 export type ServeInput = Input<"serveSlice">;
+export type EmbedInput = Input<"embedSlice">;
 
 export type ClientSlice = Slice<"clientSlice">;
 export type MigrateSlice = Slice<"migrateSlice">;
@@ -39,3 +42,4 @@ export type QueueSlice = Slice<"queueSlice">;
 export type RunsSlice = Slice<"runsSlice">;
 export type UsageSlice = Slice<"usageSlice">;
 export type ServeSlice = Slice<"serveSlice">;
+export type EmbedSlice = Slice<"embedSlice">;
