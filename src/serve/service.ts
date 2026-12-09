@@ -42,6 +42,7 @@ import { raceDeadline } from "./deadline.ts";
 import {
   className,
   configError,
+  isNonNegativeInteger,
   isNonNegativeNumber,
   isPositiveInteger,
   safeLog,
@@ -133,7 +134,11 @@ const POLL_MS = 50;
 const UA_MAX = 200;
 const MCP_PROTOCOL_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
 
-/** A JWKS answer read once and replayed; `keep`: a 200 that sets no cookie. */
+/**
+ * A JWKS answer read once and replayed; `keep`: a 200 that sets no cookie.
+ * `headers` are final (a kept answer's carry its cache-control). Each replay
+ * hands `body` and `headers` to `new Response`, which copies both.
+ */
 interface KeptAnswer {
   status: number;
   statusText: string;
@@ -142,13 +147,17 @@ interface KeptAnswer {
   keep: boolean;
 }
 
-async function keep(res: Response): Promise<KeptAnswer> {
+/** Reads `res` once into a replayable answer, kept for `ttlMs` when it may be. */
+async function readAnswer(res: Response, ttlMs: number): Promise<KeptAnswer> {
+  const keep = res.status === 200 && !res.headers.has("set-cookie");
+  const headers = new Headers(res.headers);
+  if (keep) headers.set("cache-control", `public, max-age=${Math.floor(ttlMs / 1000)}`);
   return {
     status: res.status,
     statusText: res.statusText,
-    headers: new Headers(res.headers),
+    headers,
     body: await res.arrayBuffer(),
-    keep: res.status === 200 && !res.headers.has("set-cookie"),
+    keep,
   };
 }
 
@@ -311,7 +320,7 @@ function validate(o: McpServiceOptions): void {
   if (p.logRequestId !== undefined && typeof p.logRequestId !== "boolean") {
     throw configError("createMcpService", "profile.logRequestId must be a boolean", p.logRequestId);
   }
-  if (p.jwksCacheMs !== undefined && !(Number.isSafeInteger(p.jwksCacheMs) && p.jwksCacheMs >= 0)) {
+  if (p.jwksCacheMs !== undefined && !isNonNegativeInteger(p.jwksCacheMs)) {
     throw configError(
       "createMcpService",
       "profile.jwksCacheMs must be an integer >= 0",
@@ -610,7 +619,7 @@ export function createMcpService(o: McpServiceOptions): McpService {
       entry === undefined ||
       (entry.expiresAt !== undefined && clock.monotonic() >= entry.expiresAt)
     ) {
-      const read = auth.handle(req).then(keep);
+      const read = auth.handle(req).then((res) => readAnswer(res, jwksTtl));
       const e: { read: Promise<KeptAnswer>; expiresAt?: number } = { read };
       entry = e;
       jwksCache.set(pathname, e);
@@ -626,12 +635,10 @@ export function createMcpService(o: McpServiceOptions): McpService {
       );
     }
     const a = await entry.read;
-    const headers = new Headers(a.headers);
-    if (a.keep) headers.set("cache-control", `public, max-age=${Math.floor(jwksTtl / 1000)}`);
-    const res = new Response(a.body.slice(0), {
+    const res = new Response(a.body, {
       status: a.status,
       statusText: a.statusText,
-      headers,
+      headers: a.headers,
     });
     log("serve.auth_request", { method: req.method, sourceKey, pathname, status: res.status });
     return res;

@@ -195,12 +195,16 @@ export function cursorStatements(
   // One statement for every entry. Each value is bound as text inside the
   // JSON array and cast as K2 casts `$2`. `xmax = 0` marks a row this
   // statement inserted; `previous` reads the statement's snapshot, so it is
-  // the value before the overwrite (null for an insert).
-  const imp = (onConflict: string): string => `INSERT INTO ${C} AS c (name, value, updated_at)
+  // the value before the overwrite (null for an insert). Under DO NOTHING
+  // only inserted rows return, so importKeep's `previous` is always null.
+  const imp = (
+    onConflict: string,
+    previous: string,
+  ): string => `INSERT INTO ${C} AS c (name, value, updated_at)
 SELECT v.name, v.value${value === "text" ? "" : "::jsonb"}, clock_timestamp()
 FROM json_to_recordset($1::text::json) AS v(name text, value text)
 ON CONFLICT (name) ${onConflict}
-RETURNING c.name, (c.xmax = 0) AS inserted, (SELECT p.value::text FROM ${C} AS p WHERE p.name = c.name) AS previous`;
+RETURNING c.name, (c.xmax = 0) AS inserted, ${previous} AS previous`;
   return Object.freeze({
     get: `SELECT value::text AS value FROM ${C} WHERE name = $1`,
     set: `INSERT INTO ${C} (name, value, updated_at)
@@ -210,7 +214,10 @@ RETURNING (SELECT value::text FROM ${C} WHERE name = $1) AS previous`,
     touch: `INSERT INTO ${C} (name, value, updated_at)
 VALUES ($1, ${V}, clock_timestamp())
 ON CONFLICT (name) DO UPDATE SET updated_at = clock_timestamp()`,
-    importKeep: imp("DO NOTHING"),
-    importOverwrite: imp("DO UPDATE SET value = excluded.value, updated_at = clock_timestamp()"),
+    importKeep: imp("DO NOTHING", "NULL::text"),
+    importOverwrite: imp(
+      "DO UPDATE SET value = excluded.value, updated_at = clock_timestamp()",
+      `(SELECT p.value::text FROM ${C} AS p WHERE p.name = c.name)`,
+    ),
   });
 }

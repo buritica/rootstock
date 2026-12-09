@@ -12,7 +12,7 @@ import {
   type Sql,
   type Transactor,
 } from "../db/index.ts";
-import type { MigrationStatus } from "../migrate/index.ts";
+import { isMigrationReady, type MigrationStatus } from "../migrate/index.ts";
 import { raceDeadline } from "./deadline.ts";
 import { className, configError, isNonNegativeNumber } from "./errors.ts";
 import type { Clock, LogEvent, Timers } from "./types.ts";
@@ -179,7 +179,7 @@ export function migrationsProbe(
   return async () => {
     const status = await read();
     return Object.freeze({
-      ok: !(status.behind || status.tampered),
+      ok: isMigrationReady(status),
       behind: status.sources.flatMap((s) => s.pending.map((m) => `${s.source}/${m.id}`)),
       ahead: status.sources.flatMap((s) => s.ahead.map((id) => `${s.source}/${id}`)),
       tampered: status.sources.flatMap((s) => s.tampered.map((t) => `${s.source}/${t.id}`)),

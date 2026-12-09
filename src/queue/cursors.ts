@@ -140,23 +140,25 @@ export async function importCursors(
       `importCursors(): overwrite must be a boolean when given — got ${q(overwrite)}`,
     );
   }
-  const rows: { name: string; value: string }[] = [];
-  const given = new Map<string, CursorValue>();
+  /** `value` is bound as text; `given` is the entry's own value, for the event. */
+  const rows: { name: string; value: string; given: CursorValue }[] = [];
+  const seen = new Set<string>();
   for (const e of entries) {
     const n = text(emit, e?.name, t.maxNameChars, "cursor name", "cursor_name_invalid");
-    if (given.has(n)) {
+    if (seen.has(n)) {
       throw refuse(emit, "cursor_name_invalid", `cursor name ${q(n)} is given twice`);
     }
-    rows.push({ name: n, value: bound(emit, t, e.value) });
-    given.set(n, e.value);
+    seen.add(n);
+    rows.push({ name: n, value: bound(emit, t, e.value), given: e.value });
   }
   if (rows.length === 0) return { inserted: 0, kept: 0, overwritten: 0 };
   const statement = overwrite === true ? st.importOverwrite : st.importKeep;
-  const written = await guarded(t.table, () => sql.unsafe(statement, [JSON.stringify(rows)]));
+  const payload = JSON.stringify(rows, ["name", "value"]);
+  const written = await guarded(t.table, () => sql.unsafe(statement, [payload]));
   const byName = new Map(written.map((r) => [String(r.name), r]));
   let inserted = 0;
   // In entry order, whatever order the server returned the rows in.
-  for (const { name } of rows) {
+  for (const { name, given } of rows) {
     const row = byName.get(name);
     if (row === undefined) continue;
     if (row.inserted === true) inserted += 1;
@@ -164,7 +166,7 @@ export async function importCursors(
       type: "queue.cursor_written",
       name,
       from: row.previous === null || row.previous === undefined ? null : read(t, row.previous),
-      to: given.get(name),
+      to: given,
     });
   }
   return {

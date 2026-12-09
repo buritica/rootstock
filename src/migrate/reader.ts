@@ -2,7 +2,7 @@ import type { Transactor } from "../db/index.ts";
 import { q } from "../internal/slice.ts";
 import { fail } from "./errors.ts";
 import { assertMigrateSlice, type MigrateSlice } from "./slice.ts";
-import { type MigrationStatus, migrationStatus } from "./status.ts";
+import { isMigrationReady, type MigrationStatus, migrationStatus } from "./status.ts";
 import type { TrackedSource } from "./tracked.ts";
 
 export interface MigrationsReaderOptions {
@@ -21,6 +21,10 @@ export interface MigrationsReaderOptions {
    * (neither behind nor tampered, `migrationsProbe`'s rule) is reused for
    * this many ms; a failed read and a not-ready one are never reused, so a
    * deploy's migrate is seen on the next call. Needs `clock`.
+   *
+   * This stacks on readiness's own `cacheTtlMs`: on a ready answer, a migrate
+   * can show up to `cacheTtlMs + okTtlMs` late. Not-ready answers are never
+   * kept here, so they add nothing.
    */
   readonly okTtlMs?: number;
   /** Reads `monotonic()` for `okTtlMs`. */
@@ -52,9 +56,6 @@ export function migrationsReader(
   if (!(Number.isFinite(okTtlMs) && okTtlMs >= 0)) {
     fail(`${FN}: okTtlMs must be a finite number >= 0 — got ${q(okTtlMs)}`);
   }
-  if (okTtlMs > 0 && typeof clock?.monotonic !== "function") {
-    fail(`${FN}: okTtlMs needs a clock`);
-  }
   const read =
     timeout === undefined
       ? () => migrationStatus(transactor.sql, slice, sources)
@@ -64,13 +65,15 @@ export function migrationsReader(
             await tx.unsafe(`SET LOCAL statement_timeout = ${timeout}`);
             return migrationStatus(tx, slice, sources);
           });
-  if (okTtlMs === 0 || clock === undefined) return read;
+  if (okTtlMs === 0) return read;
+  // Still a build-time refusal; the check also narrows `clock` for the cache.
+  if (typeof clock?.monotonic !== "function") fail(`${FN}: okTtlMs needs a clock`);
   let cached: { at: number; status: MigrationStatus } | undefined;
   return async () => {
     if (cached && clock.monotonic() - cached.at < okTtlMs) return cached.status;
     cached = undefined;
     const status = await read();
-    if (!(status.behind || status.tampered)) cached = { at: clock.monotonic(), status };
+    if (isMigrationReady(status)) cached = { at: clock.monotonic(), status };
     return status;
   };
 }

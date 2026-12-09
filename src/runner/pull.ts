@@ -1,6 +1,6 @@
 import { forEachBounded } from "../concurrency/index.ts";
 import type { TxSql } from "../db/index.ts";
-import { intIn, q, safeHook } from "../internal/slice.ts";
+import { declaredEntry, intIn, q, safeHook } from "../internal/slice.ts";
 import type { RunLock } from "../lock/index.ts";
 import { getCursor, setCursor } from "../queue/index.ts";
 import {
@@ -42,7 +42,6 @@ export const PULL_BOUNDS = Object.freeze({
   batchSize: Object.freeze({ lo: 1, hi: 10_000 }),
   fetchConcurrency: Object.freeze({ lo: 1, hi: 64 }),
 } as const);
-const { batchSize: BATCH, fetchConcurrency: WIDTH } = PULL_BOUNDS;
 const REFS = { lo: 1, hi: 1_000_000 } as const;
 
 /** An error's message when it has a non-empty one, else its string form. Never throws. */
@@ -149,13 +148,11 @@ function checkSource(fn: string, source: unknown, since: unknown, needsLoad: boo
   for (const k of ["cursorOf", "list", "fetch", "existing"] as const) {
     if (!isFn(s[k])) throw input(fn, `source.${k}`, "must be a function", s[k]);
   }
-  if (needsLoad && !isFn(s.load)) throw input(fn, "source.load", "must be a function", s.load);
-  const optional = needsLoad
-    ? (["tryRepoint", "planLoad"] as const)
-    : (["load", "tryRepoint", "planLoad"] as const);
-  for (const k of optional) {
-    if (s[k] !== undefined && !isFn(s[k])) {
-      throw input(fn, `source.${k}`, "must be a function when given", s[k]);
+  for (const k of ["load", "tryRepoint", "planLoad"] as const) {
+    const required = k === "load" && needsLoad;
+    if (required ? !isFn(s[k]) : s[k] !== undefined && !isFn(s[k])) {
+      const what = required ? "must be a function" : "must be a function when given";
+      throw input(fn, `source.${k}`, what, s[k]);
     }
   }
   if (since !== undefined) {
@@ -176,22 +173,21 @@ type Quota = NonNullable<PullArgs<PullRef, PullDoc, unknown>["quota"]>;
 /** `quota` is `{ make, isQuota }` or `{ breaker, isQuota }` naming a breaker the runs slice declares. */
 function checkQuota(fn: string, quota: unknown, runs: unknown): void {
   if (quota === undefined) return;
-  const qt = quota as { make?: unknown; breaker?: unknown; isQuota?: unknown } | null;
   const shape = "must be { make, isQuota } or { breaker, isQuota } when given";
-  if (typeof qt !== "object" || qt === null || !isFn(qt.isQuota)) {
-    throw input(fn, "quota", shape, quota);
-  }
+  if (typeof quota !== "object" || quota === null) throw input(fn, "quota", shape, quota);
+  const qt: { make?: unknown; breaker?: unknown; isQuota?: unknown } = quota;
+  if (!isFn(qt.isQuota)) throw input(fn, "quota", shape, quota);
   if (qt.breaker === undefined) {
     if (!isFn(qt.make)) throw input(fn, "quota", shape, quota);
     return;
   }
   if (qt.make !== undefined) throw input(fn, "quota", shape, quota);
-  const declared = (runs as { breakers?: Record<string, unknown> } | null)?.breakers;
+  // The runs slice is validated later, at startRun; only its breaker map is read here.
+  const breakers = (runs as Partial<RunsSlice> | null)?.breakers;
   if (
-    typeof qt.breaker !== "string" ||
-    typeof declared !== "object" ||
-    declared === null ||
-    !Object.hasOwn(declared, qt.breaker)
+    typeof breakers !== "object" ||
+    breakers === null ||
+    declaredEntry(breakers, qt.breaker) === undefined
   ) {
     throw input(fn, "quota.breaker", "must name a breaker the runs slice declares", qt.breaker);
   }
@@ -204,10 +200,11 @@ function makeBreaker(
   deps: Pick<RunsDeps, "onEvent">,
 ): Breaker | undefined {
   if (quota === undefined) return undefined;
-  const name = (quota as { breaker?: string }).breaker;
-  return name === undefined
-    ? (quota as Extract<Quota, { make: unknown }>).make(deps)
-    : consecutiveBreaker(name, runs, deps);
+  // checkQuota: `breaker` set means no `make`, and `breaker` unset means `make`.
+  if ("breaker" in quota && quota.breaker !== undefined) {
+    return consecutiveBreaker(quota.breaker, runs, deps);
+  }
+  return "make" in quota ? quota.make(deps) : undefined;
 }
 
 function checkCommon(
@@ -487,11 +484,9 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
   // P2
   const breaker = makeBreaker(args.quota, args.runs, deps.runs);
   // P3
-  if (!intIn(args.batchSize, BATCH.lo, BATCH.hi)) {
-    return settle({ kind: "options", field: "batchSize", value: args.batchSize });
-  }
-  if (!intIn(args.fetchConcurrency, WIDTH.lo, WIDTH.hi)) {
-    return settle({ kind: "options", field: "fetchConcurrency", value: args.fetchConcurrency });
+  for (const field of ["batchSize", "fetchConcurrency"] as const) {
+    const { lo, hi } = PULL_BOUNDS[field];
+    if (!intIn(args[field], lo, hi)) return settle({ kind: "options", field, value: args[field] });
   }
   const gate = (): Promise<void> => lock.ensureExclusive();
   /** Set when a gate inside a batch transaction refused (F7). */
@@ -978,16 +973,11 @@ export async function planPull<R extends PullRef, D extends PullDoc, N>(
   checkCommon(fn, args);
   if (args.lock !== undefined) checkLock(fn, args.lock, "lock");
   checkSource(fn, args.source, args.since, false);
-  if (!intIn(args.batchSize, BATCH.lo, BATCH.hi)) {
-    throw input(fn, "batchSize", `must be an integer in ${BATCH.lo}–${BATCH.hi}`, args.batchSize);
-  }
-  if (!intIn(args.fetchConcurrency, WIDTH.lo, WIDTH.hi)) {
-    throw input(
-      fn,
-      "fetchConcurrency",
-      `must be an integer in ${WIDTH.lo}–${WIDTH.hi}`,
-      args.fetchConcurrency,
-    );
+  for (const field of ["batchSize", "fetchConcurrency"] as const) {
+    const { lo, hi } = PULL_BOUNDS[field];
+    if (!intIn(args[field], lo, hi)) {
+      throw input(fn, field, `must be an integer in ${lo}–${hi}`, args[field]);
+    }
   }
   if (args.maxRefs !== undefined && !intIn(args.maxRefs, REFS.lo, REFS.hi)) {
     throw input(

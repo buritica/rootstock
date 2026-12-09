@@ -40,6 +40,7 @@ export {
   unmarkedAfterBaseline,
 } from "./sources.ts";
 export {
+  isMigrationReady,
   type MigrationStatus,
   migrationStatus,
   type RootstockMigrationStatus,
