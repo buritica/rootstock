@@ -68,6 +68,7 @@ describe("connectionLost", () => {
   test("a class 08 or 57P01-03 SQLSTATE, or a driver or socket code, on the chain", () => {
     expect(connectionLost({ code: "08006" })).toBe(true);
     expect(connectionLost({ code: "57P01" })).toBe(true);
+    expect(connectionLost({ code: "25P03" })).toBe(true);
     expect(connectionLost(wrap({ code: "ERR_POSTGRES_CONNECTION_CLOSED" }))).toBe(true);
     expect(connectionLost({ code: "EPIPE" })).toBe(true);
   });

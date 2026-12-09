@@ -288,6 +288,22 @@ describe("day one", () => {
     expect((await receivePush(begin, renaming, [named("b")])).counts.indexed).toBe(1);
     expect(await count("entities", "slug = 'renamed-a' AND archived_at IS NOT NULL")).toBe(1);
     expect(await count("entities", "slug = 'renamed-b' AND archived_at IS NULL")).toBe(1);
+    // ...but never one the same mapping still upserts.
+    const keeping = {
+      ...renaming,
+      mapping: (r: Parameters<typeof door.mapping>[0]) => {
+        const m = renaming.mapping(r);
+        return {
+          ops: [
+            { op: "upsertEntity" as const, kind: "artifact", slug: "renamed-b", name: "b" },
+            ...m.ops,
+          ],
+        };
+      },
+    };
+    expect((await receivePush(begin, keeping, [named("c")])).counts.indexed).toBe(1);
+    expect(await count("entities", "slug = 'renamed-b' AND archived_at IS NULL")).toBe(1);
+    expect(await count("entities", "slug = 'renamed-c' AND archived_at IS NULL")).toBe(1);
   });
 
   test("8. chunks are stamped and embedded outside any transaction, once", async () => {

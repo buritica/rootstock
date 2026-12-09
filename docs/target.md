@@ -198,13 +198,15 @@ skip. A holder in another language must produce the same bytes.
   the fields as sent, `updatedAt`, `body`, optional title, url and meta),
   checks each record's shape, size and hash before any write, and answers a
   verdict per record in the push's order: `indexed`, `unchanged`, `retry`
-  (lock contention or a transient database failure: a lost connection, a
-  timeout, a shutdown; push it again) or `error` (the record is bad:
-  malformed, refused, its mapping threw, or the database rejects it the same
-  way every time, such as a schema the code is ahead of). One bad record
-  never fails the batch; each writes in its own savepoint. A mapping that
-  moves a ref to another entity retires the entity it left once nothing else
-  points at it. A verdict's reason
+  (lock contention or a transient wait such as a timeout; push it again) or
+  `error` (the record is bad: malformed, refused, its mapping threw, or the
+  database rejects its values). One bad record never fails the batch; each
+  writes in its own savepoint. A failure that is the deployment's, not the
+  record's (a lost connection, a dead transaction, a schema or privilege the
+  code does not match), fails the whole push instead, so the holder backs off
+  rather than marking its corpus bad. A mapping that moves a ref to another
+  entity retires the entity it left once no ref points at it, unless the same
+  mapping still upserts it. A verdict's reason
   is short and never carries database text; `onRecordError` hands the app
   the cause to log.
   `receiveManifest` takes the holder's complete
