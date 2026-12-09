@@ -1,9 +1,21 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "extraKnownMarketplaces": {
+    "sharpen": {
+      "source": {
+        "source": "github",
+        "repo": "buritica/sharpen"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "sdlc@sharpen": true,
+    "grumpy@sharpen": true
+  },
   "permissions": {
     "allow": [
-      "Bash(gh pr merge *)",
-      "Bash(gh api -X PUT repos/buritica/rootstock/pulls/*/merge *)",
+      "Bash(gh pr merge * --squash*)",
+      "Bash(gh api -X PUT repos/buritica/rootstock/pulls/*/merge -f merge_method=squash*)",
       "Bash(python3 \"$CLAUDE_PLUGIN_ROOT/scripts/record-gate.py\" --init *)",
       "Bash(python3 \"$CLAUDE_PLUGIN_ROOT/scripts/record-gate.py\" --record *)",
       "Bash(python3 \"$CLAUDE_PLUGIN_ROOT/scripts/record-gate.py\" --status *)",
@@ -13,8 +25,8 @@
       "Bash(gh pr merge *--admin*)",
       "Bash(gh pr merge *--merge*)",
       "Bash(gh pr merge *--rebase*)",
-      "Bash(gh api *pulls/*/merge* merge_method=merge*)",
-      "Bash(gh api *pulls/*/merge* merge_method=rebase*)"
+      "Bash(gh api *pulls/*/merge*merge_method=merge*)",
+      "Bash(gh api *pulls/*/merge*merge_method=rebase*)"
     ]
   }
 }
