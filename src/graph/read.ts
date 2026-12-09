@@ -4,7 +4,17 @@
  * served. Every function takes the autocommit `Sql` and runs read-only.
  */
 import type { Sql } from "../db/index.ts";
-import { reciprocalRankFusion } from "../retrieval/index.ts";
+import {
+  allThenAny,
+  cutLeg,
+  type LexicalForm,
+  lexicalRanked,
+  reciprocalRankFusion,
+  sql,
+  trusted,
+  tsquery,
+  vectorRanked,
+} from "../retrieval/index.ts";
 import type { Embedder } from "./chunks.ts";
 import { type GraphSpec, graphSpec, table } from "./schema.ts";
 import { iso, parseJson } from "./sql.ts";
@@ -70,21 +80,11 @@ export interface SearchResult {
   };
 }
 
-function tsq(config: string, form: "all" | "any", param: string): string {
-  const q = `plainto_tsquery('${config}'::regconfig, ${param})`;
-  return form === "all" ? q : `replace(${q}::text, '&', '|')::tsquery`;
-}
-
-function tsQuery(spec: GraphSpec, alias: string, form: "all" | "any", param: string): string {
-  return spec.languages
-    .map((l) => `${alias}.tsv_${l.code} @@ ${tsq(l.config, form, param)}`)
-    .join(" OR ");
-}
-
-function tsRank(spec: GraphSpec, alias: string, form: "all" | "any", param: string): string {
-  return `greatest(${spec.languages
-    .map((l) => `ts_rank_cd(${alias}.tsv_${l.code}, ${tsq(l.config, form, param)})`)
-    .join(", ")})`;
+function documents(spec: GraphSpec, alias: string, form: LexicalForm, query: string) {
+  return spec.languages.map((l) => ({
+    match: sql`${trusted(`${alias}.tsv_${l.code}`)}`,
+    query: tsquery(query, form, { config: l.config }),
+  }));
 }
 
 /** `body` cut to `max` characters, and whether it was cut. */
@@ -130,7 +130,7 @@ function toHit(r: HitRow): Hit {
 }
 
 export async function search(
-  sql: Sql,
+  db: Sql,
   input: GraphSpec,
   query: string,
   opts: SearchOptions,
@@ -139,39 +139,49 @@ export async function search(
   const E = table(spec, "entities");
   const C = table(spec, "chunks");
   const V = table(spec, "chunk_embeddings");
-  const pref = opts.lexical ?? "all-then-any";
   const kinds = JSON.stringify(opts.kinds ?? []);
-  const kindFilter =
-    "(jsonb_array_length($2::text::jsonb) = 0 OR e.kind IN (SELECT jsonb_array_elements_text($2::text::jsonb)))";
+  const kindFilter = sql`(jsonb_array_length(${kinds}::text::jsonb) = 0 OR e.kind IN (SELECT jsonb_array_elements_text(${kinds}::text::jsonb)))`;
   const take = opts.limit + 1;
   const statements = {
-    entities: (form: "all" | "any") =>
-      `SELECT e.id AS entity_id, e.kind, e.slug, e.name, ${tsRank(spec, "e", form, "$1")}::float8 AS score
-         FROM ${E} e WHERE e.archived_at IS NULL AND (${tsQuery(spec, "e", form, "$1")}) AND ${kindFilter}
-        ORDER BY score DESC, e.id LIMIT $3`,
-    passages: (form: "all" | "any") =>
-      `SELECT e.id AS entity_id, e.kind, e.slug, e.name, ${tsRank(spec, "c", form, "$1")}::float8 AS score,
-              c.idx, c.text, c.char_start, c.char_end
-         FROM ${C} c JOIN ${E} e ON e.id = c.entity_id
-        WHERE e.archived_at IS NULL AND (${tsQuery(spec, "c", form, "$1")}) AND ${kindFilter}
-        ORDER BY score DESC, e.id, c.idx LIMIT $3`,
+    entities: (form: LexicalForm) =>
+      lexicalRanked({
+        select: sql`e.id AS entity_id, e.kind, e.slug, e.name`,
+        from: sql`${trusted(E)} e`,
+        documents: documents(spec, "e", form, query),
+        where: sql`e.archived_at IS NULL AND ${kindFilter}`,
+        rankAs: "score",
+        tiebreak: sql`e.id`,
+        limit: take,
+      }),
+    passages: (form: LexicalForm) =>
+      lexicalRanked({
+        select: sql`e.id AS entity_id, e.kind, e.slug, e.name, c.idx, c.text, c.char_start, c.char_end`,
+        from: sql`${trusted(C)} c JOIN ${trusted(E)} e ON e.id = c.entity_id`,
+        documents: documents(spec, "c", form, query),
+        where: sql`e.archived_at IS NULL AND ${kindFilter}`,
+        rankAs: "score",
+        tiebreak: sql`e.id, c.idx`,
+        limit: take,
+      }),
   };
   const legs: Record<string, readonly Hit[]> = {};
   const truncated: Record<string, boolean> = {};
-  const lexicalMode: Record<string, "all" | "any"> = {};
+  const lexicalMode: Record<string, LexicalForm> = {};
   for (const [leg, statement] of Object.entries(statements)) {
-    let form: "all" | "any" = pref === "any" ? "any" : "all";
-    let rows = await sql.unsafe<HitRow>(statement(form), [query, kinds, take]);
-    if (rows.length === 0 && pref === "all-then-any") {
-      form = "any";
-      rows = await sql.unsafe<HitRow>(statement(form), [query, kinds, take]);
-    }
-    legs[leg] = rows.slice(0, opts.limit).map(toHit);
-    truncated[leg] = rows.length > opts.limit;
-    lexicalMode[leg] = form;
+    const run = await allThenAny(
+      (form) => {
+        const f = statement(form);
+        return db.unsafe<HitRow>(f.text, f.params);
+      },
+      { prefer: opts.lexical },
+    );
+    const cut = cutLeg(run.items, opts.limit);
+    legs[leg] = cut.items.map(toHit);
+    truncated[leg] = cut.truncated;
+    lexicalMode[leg] = run.mode;
   }
   let queryEmbedded: boolean | null = null;
-  const [counts] = await sql.unsafe<{ chunks: number; embedded: number }>(
+  const [counts] = await db.unsafe<{ chunks: number; embedded: number }>(
     `SELECT (SELECT count(*) FROM ${C} c JOIN ${E} e ON e.id = c.entity_id AND e.archived_at IS NULL)::int AS chunks,
             (SELECT count(*) FROM ${V} v JOIN ${C} c ON c.entity_id = v.entity_id AND c.idx = v.idx
                 AND c.chunk_hash = v.embedded_hash
@@ -197,18 +207,23 @@ export async function search(
     }
     queryEmbedded = vec !== undefined;
     if (vec) {
-      const rows = await sql.unsafe<HitRow>(
-        `SELECT e.id AS entity_id, e.kind, e.slug, e.name, (1 - (v.embedding <=> $1::halfvec))::float8 AS score,
-                c.idx, c.text, c.char_start, c.char_end
-           FROM ${V} v JOIN ${C} c ON c.entity_id = v.entity_id AND c.idx = v.idx
+      const f = vectorRanked({
+        select: sql`e.id AS entity_id, e.kind, e.slug, e.name, c.idx, c.text, c.char_start, c.char_end`,
+        from: sql`${trusted(V)} v JOIN ${trusted(C)} c ON c.entity_id = v.entity_id AND c.idx = v.idx
             AND c.chunk_hash = v.embedded_hash
-           JOIN ${E} e ON e.id = v.entity_id
-          WHERE v.model = $3 AND e.archived_at IS NULL AND ${kindFilter}
-          ORDER BY v.embedding <=> $1::halfvec, e.id, c.idx LIMIT $4`,
-        [`[${vec.join(",")}]`, kinds, opts.embedder.model, take],
-      );
-      legs.vector = rows.slice(0, opts.limit).map(toHit);
-      truncated.vector = rows.length > opts.limit;
+           JOIN ${trusted(E)} e ON e.id = v.entity_id`,
+        column: sql`v.embedding`,
+        vector: vec,
+        cast: "halfvec",
+        where: sql`v.model = ${opts.embedder.model} AND e.archived_at IS NULL AND ${kindFilter}`,
+        score: "similarity",
+        scoreAs: "score",
+        tiebreak: sql`e.id, c.idx`,
+        limit: take,
+      });
+      const cut = cutLeg(await db.unsafe<HitRow>(f.text, f.params), opts.limit);
+      legs.vector = cut.items.map(toHit);
+      truncated.vector = cut.truncated;
     }
   }
   return {
