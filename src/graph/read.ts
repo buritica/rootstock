@@ -46,6 +46,12 @@ export interface SearchOptions {
   readonly lexical?: "all-then-any" | "all" | "any";
   /** null: no vector leg. */
   readonly embedder: Embedder | null;
+  /**
+   * Called when the query could not be embedded (the embedder threw or
+   * returned a non-finite vector); the search answers lexically and reports
+   * `queryEmbedded: false`. Log it: a revoked key looks exactly like this.
+   */
+  readonly onEmbedError?: (error: unknown) => void;
 }
 
 export interface SearchResult {
@@ -166,24 +172,36 @@ export async function search(
   }
   let queryEmbedded: boolean | null = null;
   const [counts] = await sql.unsafe<{ chunks: number; embedded: number }>(
-    `SELECT (SELECT count(*) FROM ${C})::int AS chunks,
-            (SELECT count(*) FROM ${V} WHERE model = $1)::int AS embedded`,
+    `SELECT (SELECT count(*) FROM ${C} c JOIN ${E} e ON e.id = c.entity_id AND e.archived_at IS NULL)::int AS chunks,
+            (SELECT count(*) FROM ${V} v JOIN ${C} c ON c.entity_id = v.entity_id AND c.idx = v.idx
+                AND c.chunk_hash = v.embedded_hash
+               JOIN ${E} e ON e.id = v.entity_id AND e.archived_at IS NULL
+              WHERE v.model = $1)::int AS embedded`,
     [opts.embedder?.model ?? ""],
   );
   if (opts.embedder) {
+    if (opts.embedder.dims !== spec.dims) {
+      throw new Error(
+        `search: embedder ${opts.embedder.model} has ${opts.embedder.dims} dims, the graph ${spec.dims}`,
+      );
+    }
     let vec: readonly number[] | undefined;
     try {
       [vec] = await opts.embedder.embed([query]);
-    } catch {
+      if (vec?.length !== spec.dims || !vec.every(Number.isFinite)) {
+        throw new Error(`search: the query vector is not ${spec.dims} finite numbers`);
+      }
+    } catch (error) {
       vec = undefined;
+      opts.onEmbedError?.(error);
     }
-    if (vec?.length !== spec.dims) vec = undefined;
     queryEmbedded = vec !== undefined;
     if (vec) {
       const rows = await sql.unsafe<HitRow>(
         `SELECT e.id AS entity_id, e.kind, e.slug, e.name, (1 - (v.embedding <=> $1::halfvec))::float8 AS score,
                 c.idx, c.text, c.char_start, c.char_end
            FROM ${V} v JOIN ${C} c ON c.entity_id = v.entity_id AND c.idx = v.idx
+            AND c.chunk_hash = v.embedded_hash
            JOIN ${E} e ON e.id = v.entity_id
           WHERE v.model = $3 AND e.archived_at IS NULL AND ${kindFilter}
           ORDER BY v.embedding <=> $1::halfvec, e.id, c.idx LIMIT $4`,
@@ -202,12 +220,28 @@ export async function search(
   };
 }
 
-/** Reciprocal rank fusion by entity; each entity keeps its best-ranked passage. */
+/**
+ * Reciprocal rank fusion by entity. Each fused hit carries the passage that
+ * ranked best in any leg (an entity matched by name in one leg and by text in
+ * another keeps the text), or none when no leg found one.
+ */
 export function fuse(legs: Readonly<Record<string, readonly Hit[]>>, limit: number): Hit[] {
+  const best = new Map<string, { rank: number; passage: Passage }>();
+  for (const hits of Object.values(legs)) {
+    hits.forEach((h, rank) => {
+      const cur = best.get(h.entityId);
+      if (h.passage && (!cur || rank < cur.rank))
+        best.set(h.entityId, { rank, passage: h.passage });
+    });
+  }
   return reciprocalRankFusion(
     Object.values(legs).map((items) => ({ items: [...items] })),
     { key: (h: Hit) => h.entityId, limit },
-  ).map((f) => ({ ...f.item, score: f.score }));
+  ).map((f) => {
+    const passage = best.get(f.item.entityId)?.passage;
+    const { passage: _drop, ...rest } = f.item;
+    return passage ? { ...rest, score: f.score, passage } : { ...rest, score: f.score };
+  });
 }
 
 export interface EntityView {
@@ -323,8 +357,10 @@ export async function neighborhood(
   const edges = new Map<string, NeighborhoodEdge>();
   let frontier = [rootId];
   let truncated = false;
+  // Rows read per hop: enough to fill maxNodes several times over, never a hub's every edge.
+  const edgeCap = opts.maxNodes * 4;
   for (let d = 1; d <= opts.depth && frontier.length > 0; d++) {
-    const rows = await sql.unsafe<{
+    const read = await sql.unsafe<{
       id: string;
       source_id: string;
       target_id: string;
@@ -337,9 +373,11 @@ export async function neighborhood(
         WHERE r.archived_at IS NULL
           AND (r.source_id IN (SELECT (jsonb_array_elements_text($1::text::jsonb))::uuid)
             OR r.target_id IN (SELECT (jsonb_array_elements_text($1::text::jsonb))::uuid))
-        ORDER BY r.created_at, r.id`,
-      [JSON.stringify(frontier)],
+        ORDER BY r.created_at, r.id LIMIT $2`,
+      [JSON.stringify(frontier), edgeCap + 1],
     );
+    if (read.length > edgeCap) truncated = true;
+    const rows = read.slice(0, edgeCap);
     const next: string[] = [];
     for (const r of rows) {
       for (const id of [r.source_id, r.target_id]) {
@@ -364,7 +402,8 @@ export async function neighborhood(
     frontier = next;
   }
   const nodes = await sql.unsafe<{ id: string; kind: string; slug: string; name: string }>(
-    `SELECT id, kind, slug, name FROM ${E} WHERE id IN (SELECT (jsonb_array_elements_text($1::text::jsonb))::uuid) ORDER BY id`,
+    `SELECT id, kind, slug, name FROM ${E}
+      WHERE archived_at IS NULL AND id IN (SELECT (jsonb_array_elements_text($1::text::jsonb))::uuid) ORDER BY id`,
     [JSON.stringify([...seen.keys()])],
   );
   return {

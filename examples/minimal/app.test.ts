@@ -9,7 +9,7 @@ test("the committed migration is the template's text: an app snapshots it once",
   expect(await Bun.file(`${DIR}/migrations/${MIGRATION}`).text()).toBe(migrationText("minimal"));
 });
 
-test("the vocabulary is the core plus the app's one kind, and a core term cannot be redefined", () => {
+test("2. the vocabulary is the core plus the app's one kind, and a core term cannot be redefined", () => {
   expect(vocabulary.kinds).toEqual([...CORE_KINDS.map((k) => k.name), "tool"]);
   expect(vocabulary.edges).toEqual(CORE_EDGES.map((e) => e.name));
   expect(() =>
@@ -37,7 +37,7 @@ test("the default listing brake refuses a broken listing that would archive half
   expect(partial).toMatchObject({ kind: "refused", reason: "incomplete" });
 });
 
-test("the whole app stays within the size budget (target §9: a few hundred lines)", async () => {
+test("12. the whole app stays within the size budget (target §9: under 500 lines)", async () => {
   let lines = 0;
   for (const f of ["app.ts", "serve.ts"])
     lines += (await Bun.file(`${DIR}/${f}`).text()).split("\n").length;

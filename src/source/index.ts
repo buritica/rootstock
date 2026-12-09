@@ -15,12 +15,21 @@
 import type { Sql, TxSql } from "../db/index.ts";
 import { type Chunker, writeChunks } from "../graph/chunks.ts";
 import { type GraphSpec, graphSpec, table } from "../graph/schema.ts";
-import { iso } from "../graph/sql.ts";
-import type { EntityKey, WriteOp, WriteUnit } from "../graph/write.ts";
+import { iso, stableJson } from "../graph/sql.ts";
+import {
+  type EntityKey,
+  WriteContentionError,
+  type WriteOp,
+  type WriteUnit,
+} from "../graph/write.ts";
 import { sha256Hex } from "../hash/index.ts";
 import type { PullListing, PullRef, PullSource } from "../runner/index.ts";
 
-/** One record as a connector delivers it: text plus the hash of exactly that text. */
+/**
+ * One record as a connector delivers it. `contentHash` is `contentHashOf` over
+ * everything the mapping may read (title, body, url, meta), so a change to
+ * any of them is a change, never a skip.
+ */
 export interface SourceRecord {
   readonly nativeId: string;
   readonly contentHash: string;
@@ -76,41 +85,104 @@ export interface GraphSourceOptions {
 
 type Doc = SourceRecord & { externalId: string };
 
+/** What `contentHashOf` covers: every field a mapping may read. */
+export interface HashedFields {
+  readonly title?: string | null;
+  readonly body: string;
+  readonly url?: string | null;
+  readonly meta?: Readonly<Record<string, unknown>>;
+}
+
 /**
- * The hash a holder or connector computes over a record body: sha256 of the
- * UTF-8 text, lowercase hex.
+ * The hash a holder or connector computes over a record: sha256, lowercase
+ * hex, of the key-sorted JSON of `{title, body, url, meta}` (a missing title
+ * or url is null, a missing meta is `{}`). Both doors skip on it and refuse a
+ * record whose hash does not match, so it must cover what the mapping reads.
  */
-export function contentHashOf(body: string): string {
-  return sha256Hex(body);
+export function contentHashOf(r: HashedFields): string {
+  return sha256Hex(
+    stableJson({ title: r.title ?? null, body: r.body, url: r.url ?? null, meta: r.meta ?? {} }),
+  );
+}
+
+/** What the last listing of a run saw, for `reconcileListing`. */
+export interface ListingSeen {
+  readonly listed: ReadonlySet<string>;
+  /**
+   * True only when the connector declares complete listings, the listing
+   * started from no cursor (or the connector is not incremental), nothing was
+   * excluded, and the run was no backfill: then absence means removal.
+   */
+  readonly complete: boolean;
+}
+
+export interface GraphPullSource extends PullSource<ConnectorRef, Doc, unknown> {
+  /** The ids the run's listing returned and whether absence from it means removal. */
+  listingSeen(ctx: { readonly backfill: boolean }): ListingSeen;
 }
 
 /** A connector plus a mapping as the pull runner's source. */
-export function graphPullSource(o: GraphSourceOptions): PullSource<ConnectorRef, Doc, unknown> {
+export function graphPullSource(o: GraphSourceOptions): GraphPullSource {
   const spec = graphSpec(o.spec);
+  let seen: { cursor: unknown; ids: Set<string>; excluded: number } | null = null;
   return {
     job: o.job,
     cursorOf: (ref) => ref.cursor,
-    list: (cursor) => o.connector.list(cursor ?? null),
+    async list(cursor) {
+      seen = null;
+      const listing = await o.connector.list(cursor ?? null);
+      seen = {
+        cursor: cursor ?? null,
+        ids: new Set(listing.refs.map((r) => r.externalId)),
+        excluded: (listing.excluded ?? []).reduce((n, e) => n + e.count, 0),
+      };
+      return listing;
+    },
+    listingSeen(ctx) {
+      if (!seen) return { listed: new Set(), complete: false };
+      const caps = o.connector.capabilities;
+      return {
+        listed: seen.ids,
+        complete:
+          caps.completeListing &&
+          (seen.cursor === null || !caps.incremental) &&
+          seen.excluded === 0 &&
+          !ctx.backfill,
+      };
+    },
     fetch: async (ref) => {
       const record = await o.connector.fetch(ref);
       return { ...record, externalId: record.nativeId };
     },
     existing: (ids) => storedHashes(o.sql, spec, o.connector.surface, ids),
     async load(_native, doc, _ctx, tx) {
-      await loadRecord(tx, o, doc);
+      await loadRecord(tx, { ...o, surface: o.connector.surface }, doc);
     },
   };
 }
 
 async function loadRecord(
   tx: TxSql,
-  o: Omit<GraphSourceOptions, "connector" | "job" | "sql">,
+  o: Omit<GraphSourceOptions, "connector" | "job" | "sql"> & { readonly surface: string },
   record: SourceRecord,
+  hashChecked = false,
 ): Promise<void> {
-  if (contentHashOf(record.body) !== record.contentHash) {
-    throw new Error(`record ${record.nativeId}: content hash does not match its body`);
+  if (!hashChecked && contentHashOf(record) !== record.contentHash) {
+    throw new Error(`record ${record.nativeId}: content hash does not match its fields`);
   }
   const mapped = o.mapping(record);
+  const owns = mapped.ops.some(
+    (op) =>
+      op.op === "addRef" &&
+      op.surface === o.surface &&
+      op.nativeId === record.nativeId &&
+      op.contentHash === record.contentHash,
+  );
+  if (!owns) {
+    throw new Error(
+      `record ${record.nativeId}: the mapping writes no ${o.surface} ref with its id and content hash`,
+    );
+  }
   const results = await o.unit.apply(tx, o.actor, mapped.ops);
   if (mapped.chunk) {
     const ent = mapped.chunk.entity;
@@ -130,9 +202,10 @@ async function storedHashes(
   ids: readonly string[],
 ): Promise<Map<string, string | null>> {
   const rows = await sql.unsafe<{ native_id: string; content_hash: string | null }>(
-    `SELECT native_id, content_hash FROM ${table(spec, "surface_refs")}
-      WHERE surface = $1 AND archived_at IS NULL AND missing_since IS NULL
-        AND native_id IN (SELECT jsonb_array_elements_text($2::text::jsonb))`,
+    `SELECT r.native_id, r.content_hash FROM ${table(spec, "surface_refs")} r
+       JOIN ${table(spec, "entities")} e ON e.id = r.entity_id AND e.archived_at IS NULL
+      WHERE r.surface = $1 AND r.archived_at IS NULL AND r.missing_since IS NULL
+        AND r.native_id IN (SELECT jsonb_array_elements_text($2::text::jsonb))`,
     [surface, JSON.stringify(ids)],
   );
   return new Map(rows.map((r) => [r.native_id, r.content_hash]));
@@ -185,6 +258,10 @@ export function decideArchival(
     readonly policy: ArchivalPolicy;
   },
 ): ArchivalDecision {
+  if (!Number.isFinite(a.policy.graceMs) || a.policy.graceMs < 0) {
+    throw new Error(`archival: graceMs must be a finite number >= 0, got ${a.policy.graceMs}`);
+  }
+  if (!Number.isFinite(a.nowMs)) throw new Error(`archival: nowMs must be finite, got ${a.nowMs}`);
   const absent = held.filter((h) => !listed.has(h.nativeId));
   if (!a.complete)
     return { kind: "refused", reason: "incomplete", planned: absent.length, held: held.length };
@@ -266,24 +343,40 @@ export async function reconcileListing(
   };
   await stamp(decision.park, "now()");
   await stamp(decision.unpark, "NULL");
-  for (const nativeId of decision.archive) {
-    const [ref] = await tx.unsafe<{ kind: string; slug: string; others: number }>(
-      `SELECT e.kind, e.slug,
-              (SELECT count(*) FROM ${S} o WHERE o.entity_id = r.entity_id AND o.archived_at IS NULL AND o.id <> r.id)::int AS others
+  if (decision.archive.length > 0) {
+    // One read, one write-unit call for the whole pass. The "only ref" count is
+    // read before the unit locks; a write-unit guard that rechecks it under
+    // the lock replaces this read (handed to the write-unit work).
+    const refs = await tx.unsafe<{ native_id: string; kind: string; slug: string; others: number }>(
+      `SELECT r.native_id, e.kind, e.slug,
+              (SELECT count(*) FROM ${S} o WHERE o.entity_id = r.entity_id AND o.archived_at IS NULL
+                  AND NOT (o.surface = $1 AND o.native_id IN (SELECT jsonb_array_elements_text($2::text::jsonb))))::int AS others
          FROM ${S} r JOIN ${E} e ON e.id = r.entity_id
-        WHERE r.surface = $1 AND r.native_id = $2 AND r.archived_at IS NULL`,
-      [o.surface, nativeId],
+        WHERE r.surface = $1 AND r.archived_at IS NULL
+          AND r.native_id IN (SELECT jsonb_array_elements_text($2::text::jsonb))
+        ORDER BY r.native_id`,
+      [o.surface, JSON.stringify(decision.archive)],
     );
-    const ops: WriteOp[] = [
-      { op: "archiveRef", surface: o.surface, nativeId, reason: "absent from the listing" },
-    ];
-    if (ref && ref.others === 0)
+    const ops: WriteOp[] = [];
+    const entities = new Set<string>();
+    for (const ref of refs) {
       ops.push({
-        op: "archiveEntity",
-        kind: ref.kind,
-        slug: ref.slug,
-        reason: "its only source dropped it",
+        op: "archiveRef",
+        surface: o.surface,
+        nativeId: ref.native_id,
+        reason: "absent from the listing",
       });
+      const key = `${ref.kind}/${ref.slug}`;
+      if (ref.others === 0 && !entities.has(key)) {
+        entities.add(key);
+        ops.push({
+          op: "archiveEntity",
+          kind: ref.kind,
+          slug: ref.slug,
+          reason: "its only source dropped it",
+        });
+      }
+    }
     await o.unit.apply(tx, o.actor, ops);
   }
   return {
@@ -308,7 +401,11 @@ export interface PushRecord {
   readonly meta?: Readonly<Record<string, unknown>>;
 }
 
-export type PushStatus = "indexed" | "unchanged" | "error";
+/**
+ * `retry`: the record lost a lock race (write contention); push it again.
+ * `error`: the record itself is bad (malformed, refused, mapping threw).
+ */
+export type PushStatus = "indexed" | "unchanged" | "retry" | "error";
 
 export interface PushResult {
   readonly id: string;
@@ -325,6 +422,9 @@ export interface PushDoor {
   readonly chunker: Chunker;
   /** Most records in one push. */
   readonly maxRecords: number;
+  /** Longest record id and body accepted, in characters. */
+  readonly maxIdChars: number;
+  readonly maxBodyChars: number;
 }
 
 /**
@@ -340,21 +440,31 @@ export async function receivePush(
   if (records.length > door.maxRecords) {
     throw new Error(`push: ${records.length} records, at most ${door.maxRecords} per push`);
   }
-  const results: PushResult[] = [];
+  // Results keep the push's order, whatever stage answered each record.
+  const results: PushResult[] = new Array(records.length);
+  const seen = new Set<string>();
+  const valid: { at: number; r: PushRecord }[] = [];
+  records.forEach((r, at) => {
+    const bad = malformed(r, door);
+    if (bad)
+      results[at] = { id: typeof r?.id === "string" ? r.id : "", status: "error", reason: bad };
+    else if (seen.has(r.id))
+      results[at] = { id: r.id, status: "error", reason: "duplicate id in push" };
+    else {
+      seen.add(r.id);
+      valid.push({ at, r });
+    }
+  });
   await begin(async (tx) => {
     const stored = await storedHashes(
       tx,
       door.spec,
       door.surface,
-      records.map((r) => r.id),
+      valid.map((v) => v.r.id),
     );
-    for (const r of records) {
-      if (contentHashOf(r.body) !== r.contentHash) {
-        results.push({ id: r.id, status: "error", reason: "contentHash does not match body" });
-        continue;
-      }
+    for (const { at, r } of valid) {
       if (stored.get(r.id) === r.contentHash) {
-        results.push({ id: r.id, status: "unchanged" });
+        results[at] = { id: r.id, status: "unchanged" };
         continue;
       }
       const record: SourceRecord = {
@@ -367,20 +477,42 @@ export async function receivePush(
         meta: r.meta ?? {},
       };
       try {
-        await tx.savepoint((sp) => loadRecord(sp, door, record));
-        results.push({ id: r.id, status: "indexed" });
+        // The hash was checked over the fields as pushed, before defaults.
+        await tx.savepoint((sp) => loadRecord(sp, door, record, true));
+        results[at] = { id: r.id, status: "indexed" };
       } catch (err) {
-        results.push({
+        results[at] = {
           id: r.id,
-          status: "error",
+          status: err instanceof WriteContentionError ? "retry" : "error",
           reason: err instanceof Error ? err.message : String(err),
-        });
+        };
       }
     }
   });
-  const counts: Record<PushStatus, number> = { indexed: 0, unchanged: 0, error: 0 };
+  const counts: Record<PushStatus, number> = { indexed: 0, unchanged: 0, retry: 0, error: 0 };
   for (const r of results) counts[r.status] += 1;
   return { results, counts };
+}
+
+/** Why a pushed record is malformed, or null. Checked before any write. */
+function malformed(r: PushRecord, door: PushDoor): string | null {
+  if (typeof r !== "object" || r === null) return "not an object";
+  if (typeof r.id !== "string" || r.id.length === 0 || r.id.length > door.maxIdChars)
+    return `id must be a string of 1..${door.maxIdChars} characters`;
+  if (typeof r.body !== "string") return "body must be a string";
+  if (r.body.length > door.maxBodyChars) return `body over ${door.maxBodyChars} characters`;
+  if (r.title !== undefined && typeof r.title !== "string") return "title must be a string";
+  if (r.url !== undefined && r.url !== null && typeof r.url !== "string")
+    return "url must be a string or null";
+  if (
+    r.meta !== undefined &&
+    (typeof r.meta !== "object" || r.meta === null || Array.isArray(r.meta))
+  )
+    return "meta must be an object";
+  if (typeof r.updatedAt !== "string" || Number.isNaN(Date.parse(r.updatedAt)))
+    return "updatedAt must be an ISO-8601 time";
+  if (contentHashOf(r) !== r.contentHash) return "contentHash does not match the record";
+  return null;
 }
 
 export interface ManifestEntry {
@@ -398,6 +530,8 @@ export async function receiveManifest(
   door: PushDoor & {
     readonly policy: ArchivalPolicy;
     readonly nowMs: number;
+    /** Most entries one manifest may carry; a larger one is refused whole (page it as pushes, not manifests). */
+    readonly maxEntries: number;
     readonly maxStale: number;
   },
   manifest: { readonly entries: readonly ManifestEntry[]; readonly emptied?: boolean },
@@ -406,6 +540,14 @@ export async function receiveManifest(
   stale: string[];
   staleTruncated: boolean;
 }> {
+  if (!Number.isInteger(door.maxStale) || door.maxStale < 0) {
+    throw new Error(`manifest: maxStale must be a non-negative integer, got ${door.maxStale}`);
+  }
+  if (manifest.entries.length > door.maxEntries) {
+    throw new Error(
+      `manifest: ${manifest.entries.length} entries, at most ${door.maxEntries}; a manifest is the whole surface, never a page`,
+    );
+  }
   const reconciled = await reconcileListing(tx, {
     ...door,
     listed: new Set(manifest.entries.map((e) => e.id)),
@@ -418,7 +560,9 @@ export async function receiveManifest(
     door.surface,
     manifest.entries.map((e) => e.id),
   );
-  const stale = manifest.entries.filter((e) => stored.get(e.id) !== e.contentHash).map((e) => e.id);
+  const stale = [
+    ...new Set(manifest.entries.filter((e) => stored.get(e.id) !== e.contentHash).map((e) => e.id)),
+  ];
   return {
     reconciled,
     stale: stale.slice(0, door.maxStale),

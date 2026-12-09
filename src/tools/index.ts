@@ -121,6 +121,9 @@ const env = (
   untrusted: { fields, notice: UNTRUSTED_NOTICE },
 });
 
+/** The legs `search` itself runs; an extension's extra legs take other names. */
+const CORE_LEGS: readonly string[] = ["entities", "passages", "vector"];
+
 // --- the plain functions -----------------------------------------------------
 
 export async function searchTool(
@@ -136,23 +139,19 @@ export async function searchTool(
     embedder: d.embedder,
     ...(input.kinds ? { kinds: input.kinds } : {}),
   });
-  const legs: Record<string, readonly Hit[]> = {
-    ...r.legs,
-    ...(strategies.extraLegs ? await strategies.extraLegs(query, app) : {}),
-  };
+  const extra = strategies.extraLegs ? await strategies.extraLegs(query, app) : {};
+  for (const k of Object.keys(extra)) {
+    if (Object.hasOwn(r.legs, k) || CORE_LEGS.includes(k))
+      throw new Error(`search: extra leg "${k}" would replace a core leg`);
+  }
+  const legs: Record<string, readonly Hit[]> = { ...r.legs, ...extra };
   if (strategies.filter) {
     const keep = strategies.filter;
     for (const k of Object.keys(legs)) legs[k] = (legs[k] ?? []).filter((h) => keep(h, app));
   }
   let fused: readonly Hit[] = fuse(legs, limit);
-  if (strategies.rerank) fused = await strategies.rerank(query, fused);
-  const ids = [
-    ...new Set(
-      Object.values(legs)
-        .flat()
-        .map((h) => h.entityId),
-    ),
-  ];
+  if (strategies.rerank) fused = (await strategies.rerank(query, fused)).slice(0, limit);
+  const ids = [...new Set([...Object.values(legs).flat(), ...fused].map((h) => h.entityId))];
   return {
     query,
     legs,
@@ -161,7 +160,16 @@ export async function searchTool(
     ...env(
       await citationsFor(d.sql, d.spec, ids),
       r.truncated,
-      ["legs.*[].name", "legs.*[].passage.text", "fused[].name", "fused[].passage.text"],
+      [
+        "legs.*[].name",
+        "legs.*[].slug",
+        "legs.*[].passage.text",
+        "fused[].name",
+        "fused[].slug",
+        "fused[].passage.text",
+        "citations[].nativeId",
+        "citations[].url",
+      ],
       r.coverage,
     ),
   };
@@ -174,6 +182,7 @@ export async function readTool(d: PackDeps, input: { kind: string; slug: string 
   return {
     entity: { ...e, body },
     ...env(await citationsFor(d.sql, d.spec, [e.id]), { body: cut }, [
+      "entity.slug",
       "entity.name",
       "entity.description",
       "entity.body",
@@ -201,7 +210,7 @@ export async function neighborhoodTool(
         n.nodes.map((x) => x.id),
       ),
       { nodes: n.truncated },
-      ["neighborhood.nodes[].name"],
+      ["neighborhood.nodes[].name", "neighborhood.nodes[].slug", "neighborhood.edges[].role"],
     ),
   };
 }
@@ -249,17 +258,22 @@ export async function historyTool(d: PackDeps, input: { kind: string; slug: stri
 export function checkEnvelope(answer: Readonly<Record<string, unknown>>): string[] {
   const problems: string[] = [];
   if (!Array.isArray(answer.citations)) problems.push("citations is not an array");
-  if (answer.coverage !== null && typeof answer.coverage !== "object")
+  const isObject = (v: unknown): v is Record<string, unknown> =>
+    typeof v === "object" && v !== null && !Array.isArray(v);
+  if (answer.coverage !== null && !isObject(answer.coverage))
     problems.push("coverage is not an object or null");
-  if (typeof answer.truncated !== "object" || answer.truncated === null)
-    problems.push("truncated is not an object");
+  if (!isObject(answer.truncated)) problems.push("truncated is not an object");
   else if (Object.values(answer.truncated).some((v) => typeof v !== "boolean"))
     problems.push("truncated holds a non-boolean");
   const u = answer.untrusted as { fields?: unknown; notice?: unknown } | undefined;
-  if (!u || !Array.isArray(u.fields) || u.notice !== UNTRUSTED_NOTICE)
+  if (
+    !u ||
+    !Array.isArray(u.fields) ||
+    u.fields.some((f) => typeof f !== "string") ||
+    u.notice !== UNTRUSTED_NOTICE
+  )
     problems.push("untrusted is missing or changed");
-  if (answer.app !== undefined && (typeof answer.app !== "object" || answer.app === null))
-    problems.push("app is not an object");
+  if (answer.app !== undefined && !isObject(answer.app)) problems.push("app is not an object");
   return problems;
 }
 
@@ -356,6 +370,8 @@ export function registerGraphTools(
   const descriptions: Record<string, string> = {};
   for (const tool of o.tools) {
     const ext = o.extend?.[tool] ?? {};
+    if (ext.strategies && tool !== "search")
+      throw new Error(`registerGraphTools: strategies apply to search only, not ${tool}`);
     const core = INPUTS[tool];
     for (const k of Object.keys(ext.inputs ?? {})) {
       if (Object.hasOwn(core, k))

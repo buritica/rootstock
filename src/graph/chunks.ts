@@ -5,7 +5,7 @@
  * Model calls never run inside a write transaction: plan outside, write
  * guarded inside.
  */
-import type { Sql, TxSql } from "../db/index.ts";
+import { pgCode, type Sql, type TxSql } from "../db/index.ts";
 import { sha256Hex } from "../hash/index.ts";
 import { type GraphSpec, graphSpec, table } from "./schema.ts";
 
@@ -82,13 +82,17 @@ export async function writeChunks(
     [entityId],
   );
   if (cur && cur.doc_hash === docHash && cur.chunking === chunker.version) return false;
-  await tx.unsafe(`DELETE FROM ${C} WHERE entity_id = $1`, [entityId]);
   const pieces = chunker.cut(body);
-  if (pieces.length === 0) return true;
+  if (!cur && pieces.length === 0) return false;
+  // Upsert by position and drop the tail: a chunk whose text did not move
+  // keeps its row, so its vectors survive an edit elsewhere in the body.
   await tx.unsafe(
     `INSERT INTO ${C} (entity_id, idx, chunking, text, char_start, char_end, chunk_hash, doc_hash)
      SELECT $1, (p->>'idx')::int, $2, p->>'text', (p->>'start')::int, (p->>'end')::int, p->>'hash', $3
-       FROM jsonb_array_elements($4::text::jsonb) AS p`,
+       FROM jsonb_array_elements($4::text::jsonb) AS p
+     ON CONFLICT (entity_id, idx) DO UPDATE
+        SET chunking = EXCLUDED.chunking, text = EXCLUDED.text, char_start = EXCLUDED.char_start,
+            char_end = EXCLUDED.char_end, chunk_hash = EXCLUDED.chunk_hash, doc_hash = EXCLUDED.doc_hash`,
     [
       entityId,
       chunker.version,
@@ -104,6 +108,7 @@ export async function writeChunks(
       ),
     ],
   );
+  await tx.unsafe(`DELETE FROM ${C} WHERE entity_id = $1 AND idx >= $2`, [entityId, pieces.length]);
   return true;
 }
 
@@ -115,9 +120,10 @@ export interface EmbedReport {
 }
 
 /**
- * Embeds chunks with no vector for `embedder.model`, or whose vector was
- * made from other text. The model call runs outside any transaction; each
- * write lands only if the chunk still hashes to what was embedded.
+ * Embeds chunks of active entities with no vector for `embedder.model`, or
+ * whose vector was made from other text. The model call runs outside any
+ * transaction; each write lands only if the chunk still hashes to what was
+ * embedded (a chunk rewritten or removed meanwhile is a guard rejection).
  */
 export async function embedChunks(
   sql: Sql,
@@ -140,6 +146,7 @@ export async function embedChunks(
     chunk_hash: string;
   }>(
     `SELECT c.entity_id, c.idx, c.text, c.chunk_hash FROM ${C} c
+       JOIN ${table(spec, "entities")} e ON e.id = c.entity_id AND e.archived_at IS NULL
        LEFT JOIN ${V} v ON v.entity_id = c.entity_id AND v.idx = c.idx AND v.model = $1
       WHERE v.entity_id IS NULL OR v.embedded_hash <> c.chunk_hash
       ORDER BY c.entity_id, c.idx LIMIT $2`,
@@ -153,15 +160,25 @@ export async function embedChunks(
   for (const [i, d] of due.entries()) {
     const vec = vectors[i] as readonly number[];
     if (vec.length !== spec.dims) throw new Error(`embedChunks: a vector has ${vec.length} dims`);
-    const rows = await sql.unsafe(
-      `INSERT INTO ${V} (entity_id, idx, model, dims, embedding, embedded_hash)
+    if (!vec.every(Number.isFinite))
+      throw new Error("embedChunks: a vector holds a non-finite value");
+    let rows: readonly unknown[];
+    try {
+      rows = await sql.unsafe(
+        `INSERT INTO ${V} (entity_id, idx, model, dims, embedding, embedded_hash)
        SELECT c.entity_id, c.idx, $3, $4, $5::halfvec, c.chunk_hash FROM ${C} c
         WHERE c.entity_id = $1 AND c.idx = $2 AND c.chunk_hash = $6
        ON CONFLICT (entity_id, idx, model)
        DO UPDATE SET embedding = EXCLUDED.embedding, embedded_hash = EXCLUDED.embedded_hash, created_at = now()
        RETURNING 1 AS ok`,
-      [d.entity_id, d.idx, embedder.model, spec.dims, `[${vec.join(",")}]`, d.chunk_hash],
-    );
+        [d.entity_id, d.idx, embedder.model, spec.dims, `[${vec.join(",")}]`, d.chunk_hash],
+      );
+    } catch (err) {
+      // 23503: the chunk row was deleted by a concurrent rechunk after this
+      // statement's snapshot; the guard's answer, not a failure.
+      if (pgCode(err) === "23503") continue;
+      throw err;
+    }
     if (rows.length > 0) written++;
   }
   return { candidates: due.length, written, guardRejected: due.length - written };

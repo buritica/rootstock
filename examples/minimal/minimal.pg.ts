@@ -1,6 +1,7 @@
 // The day-one checklist (docs/target.md §9), run against the example app on
-// every transactor kind. Each test is one checklist line, in order: later
-// lines read what earlier ones wrote.
+// every transactor kind. Each test is numbered by its checklist line (2 and
+// 12 are in app.test.ts); they run in order, and later lines read what
+// earlier ones wrote.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { TxSql } from "../../src/db/index.ts";
 import { openSecond, openTestTransactor } from "../../src/db/transactor.pg-support.ts";
@@ -24,7 +25,7 @@ import {
   sqlFolderFrom,
 } from "../../src/migrate/index.ts";
 import type { CallRecord } from "../../src/serve/index.ts";
-import { receiveManifest, receivePush } from "../../src/source/index.ts";
+import { contentHashOf, receiveManifest, receivePush } from "../../src/source/index.ts";
 import { checkEnvelope, searchTool } from "../../src/tools/index.ts";
 import {
   ACTOR,
@@ -93,7 +94,7 @@ describe("day one", () => {
     expect(await count("entities")).toBe(0);
   });
 
-  test("2. one source runs through runPull and the run reconciles", async () => {
+  test("3. one source runs through runPull and the run reconciles", async () => {
     const { report } = await syncNotes(tx, c, openLock);
     expect(report.status).toBe("ok");
     expect(report).toMatchObject({ listed: 4, written: 4, quarantined: 0, unchanged: 0 });
@@ -107,14 +108,18 @@ describe("day one", () => {
     expect(await count("chunks")).toBeGreaterThanOrEqual(4);
   });
 
-  test("3. a second run writes nothing: unchanged records skip, no audit rows", async () => {
+  test("4. a second run writes nothing: unchanged records skip, no audit rows", async () => {
     const audit = await count("audit");
     const { report } = await syncNotes(tx, c, openLock);
     expect(report).toMatchObject({ listed: 4, written: 0, unchanged: 4 });
     expect(await count("audit")).toBe(audit);
+    // The skip key covers what the mapping reads, not just the body.
+    const retitled = () => NOTES.map((n, i) => (i === 0 ? { ...n, title: `${n.title} (v2)` } : n));
+    expect((await syncNotes(tx, c, openLock, retitled)).report).toMatchObject({ written: 1 });
+    expect((await syncNotes(tx, c, openLock)).report).toMatchObject({ written: 1 });
   });
 
-  test("4. writes go through the write unit: compare, audit, bounded locks, vocabulary rules", async () => {
+  test("5. writes go through the write unit: compare, audit, bounded locks, vocabulary rules", async () => {
     const w = unit(c);
     const person = {
       op: "upsertEntity" as const,
@@ -122,13 +127,14 @@ describe("day one", () => {
       slug: "ines-okafor",
       name: "Ines Okafor",
     };
+    const updates = await count("audit", "action = 'entity.update'");
     const [same] = await tx.begin((t: TxSql) => w.apply(t, ACTOR, [person]));
     expect(same?.change).toBe("unchanged");
     const [changed] = await tx.begin((t: TxSql) =>
       w.apply(t, ACTOR, [{ ...person, description: "Runs safety walkthroughs." }]),
     );
     expect(changed?.change).toBe("updated");
-    expect(await count("audit", "action = 'entity.update'")).toBe(1);
+    expect(await count("audit", "action = 'entity.update'")).toBe(updates + 1);
 
     await expect(
       tx.begin((t: TxSql) =>
@@ -143,6 +149,21 @@ describe("day one", () => {
         ]),
       ),
     ).rejects.toBeInstanceOf(WriteRefusedError);
+    // The refusal is whole: the org in the same call was not written.
+    expect(await count("entities", "slug = 'tool-library'")).toBe(0);
+    for (const op of [
+      { op: "upsertEntity" as const, kind: "spaceship", slug: "x", name: "X" },
+      {
+        op: "addRef" as const,
+        entity: { kind: "person", slug: "ines-okafor" },
+        surface: "fax",
+        nativeId: "1",
+      },
+    ]) {
+      await expect(tx.begin((t: TxSql) => w.apply(t, ACTOR, [op]))).rejects.toBeInstanceOf(
+        WriteRefusedError,
+      );
+    }
 
     const other = openSecond();
     try {
@@ -169,7 +190,7 @@ describe("day one", () => {
     }
   });
 
-  test("5. a record the source drops is archived, never deleted, behind the brake", async () => {
+  test("6. a record the source drops is archived, never deleted, behind the brake", async () => {
     const without = () => NOTES.filter((n) => n.id !== "notes/inventory.md");
     const { reconcile } = await syncNotes(tx, c, openLock, without);
     expect(reconcile).toEqual({ archived: 1, parked: 0, unparked: 0 });
@@ -183,7 +204,7 @@ describe("day one", () => {
     expect(empty).toMatchObject({ refused: "empty" });
   });
 
-  test("6. a holder pushes through the push door: verdicts, then a manifest with stale ids", async () => {
+  test("7. a holder pushes through the push door: verdicts, then a manifest with stale ids", async () => {
     const door = chatDoor(c);
     const begin = <T>(fn: (t: TxSql) => Promise<T>) => tx.begin(fn);
     const records = CHAT.map(pushRecordOf);
@@ -192,13 +213,28 @@ describe("day one", () => {
       ...records,
       { ...one, id: "chat/bad", contentHash: "0" },
     ]);
-    expect(first.counts).toEqual({ indexed: 2, unchanged: 0, error: 1 });
+    expect(first.counts).toEqual({ indexed: 2, unchanged: 0, retry: 0, error: 1 });
+    // One bad record is that record's error, never the batch's: a malformed
+    // one is refused before any write, and a mapping that throws mid-write
+    // rolls back only its own savepoint.
+    const noSpeakers = { id: "chat/x-throws", body: "x", title: "x", meta: {} };
+    const good = { id: "chat/x-good", body: "y", title: "y", meta: { speakers: ["Ines Okafor"] } };
+    const at = "2026-03-05T00:00:00.000Z";
+    const mixed = await receivePush(begin, door, [
+      { ...noSpeakers, contentHash: contentHashOf(noSpeakers), updatedAt: at },
+      { ...good, body: 5 as unknown as string, contentHash: "0", updatedAt: at },
+      { ...good, contentHash: contentHashOf(good), updatedAt: at },
+    ]);
+    expect(mixed.results.map((r) => r.status)).toEqual(["error", "error", "indexed"]);
+    expect(await count("entities", "slug = 'chat-x-throws'")).toBe(0);
+    expect(await count("entities", "slug = 'chat-x-good' AND archived_at IS NULL")).toBe(1);
     expect((await receivePush(begin, door, records)).counts.unchanged).toBe(2);
-    expect(await count("relationships", "rel_type = 'PARTICIPANT'")).toBe(4);
+    // 2 + 2 from the corpus days, 1 from chat/x-good.
+    expect(await count("relationships", "rel_type = 'PARTICIPANT'")).toBe(5);
     const manifest = await tx.begin((t: TxSql) =>
       receiveManifest(
         t,
-        { ...door, policy: archivalPolicy(c), nowMs: Date.now(), maxStale: 100 },
+        { ...door, policy: archivalPolicy(c), nowMs: Date.now(), maxEntries: 1_000, maxStale: 100 },
         {
           entries: [
             { id: one.id, contentHash: one.contentHash },
@@ -207,21 +243,23 @@ describe("day one", () => {
         },
       ),
     );
-    expect(manifest.reconciled).toEqual({ archived: 1, parked: 0, unparked: 0 });
+    // The second corpus day and chat/x-good are absent from the manifest.
+    expect(manifest.reconciled).toEqual({ archived: 2, parked: 0, unparked: 0 });
     expect(manifest.stale).toEqual(["chat/new"]);
   });
 
-  test("7. chunks are stamped and embedded outside any transaction, once", async () => {
+  test("8. chunks are stamped and embedded outside any transaction, once", async () => {
     const first = await embedChunks(tx.sql, c.spec, embedder, { limit: 1_000 });
+    const active = `entity_id IN (SELECT id FROM ${T("entities")} WHERE archived_at IS NULL)`;
     expect(first.written).toBe(first.candidates);
-    expect(first.candidates).toBe(await count("chunks"));
+    expect(first.candidates).toBe(await count("chunks", active));
     expect((await embedChunks(tx.sql, c.spec, embedder, { limit: 1_000 })).candidates).toBe(0);
-    expect(await count("chunk_embeddings", `model = '${embedder.model}' AND dims = 16`)).toBe(
-      await count("chunks"),
-    );
+    expect(
+      await count("chunk_embeddings", `model = '${embedder.model}' AND dims = 16 AND ${active}`),
+    ).toBe(await count("chunks", active));
   });
 
-  test("8. search returns one list per leg, a fused list, its lexical mode and coverage", async () => {
+  test("9. search returns one list per leg, a fused list, its lexical mode and coverage", async () => {
     const r = await searchTool(packDeps(tx, c), { query: "ventilation fan shelving quotes" });
     expect(Object.keys(r.legs).sort()).toEqual(["entities", "passages", "vector"]);
     expect(r.fused[0]?.slug).toBe("notes-workshop-move-md");
@@ -230,9 +268,17 @@ describe("day one", () => {
     const loose = await searchTool(packDeps(tx, c), { query: "toaster spaceship" });
     expect(loose.lexicalMode.passages).toBe("any");
     expect(checkEnvelope(r)).toEqual([]);
+    expect(r.fused[0]?.passage?.text).toBeTruthy();
+    // Archived rows are never served, by any leg.
+    const gone = await searchTool(packDeps(tx, c), { query: "yearly inventory chisels" });
+    expect(
+      Object.values(gone.legs)
+        .flat()
+        .some((h) => h.slug === "notes-inventory-md"),
+    ).toBe(false);
   });
 
-  test("9. the pack is served through serve: structured content, read-only, every call logged", async () => {
+  test("10. the pack is served through serve: structured content, read-only, every call logged", async () => {
     const records: CallRecord[] = [];
     const service = minimalService(packDeps(tx, c), records);
     const list = await service.handle(
@@ -294,7 +340,7 @@ describe("day one", () => {
     expect(records.map((r) => r.tool)).toEqual(["lib_context_pack", "lib_resolve", "lib_history"]);
   });
 
-  test("10. three eval questions: each answer's source is in the fused top 3", async () => {
+  test("11. three eval questions: each answer's source is in the fused top 3", async () => {
     for (const { q, expect: want } of QUESTIONS) {
       const r = await searchTool(packDeps(tx, c), { query: q, limit: 3 });
       expect(

@@ -204,6 +204,16 @@ export const mapChatDay: Mapping = (r) => {
 
 // --- a pull source: a synthetic notes folder ---------------------------------
 
+const noteRecord = (n: Note) => {
+  const fields = {
+    title: n.title,
+    body: n.body,
+    url: null,
+    meta: { people: n.people, project: n.project },
+  };
+  return { ...fields, nativeId: n.id, contentHash: contentHashOf(fields) };
+};
+
 export function notesConnector(store: () => readonly Note[] = () => NOTES): Connector {
   return {
     surface: "notes",
@@ -212,7 +222,7 @@ export function notesConnector(store: () => readonly Note[] = () => NOTES): Conn
       return {
         refs: store().map((n) => ({
           externalId: n.id,
-          contentHash: contentHashOf(n.body),
+          contentHash: noteRecord(n).contentHash,
           cursor: null,
         })),
       };
@@ -220,15 +230,7 @@ export function notesConnector(store: () => readonly Note[] = () => NOTES): Conn
     async fetch(ref) {
       const n = store().find((x) => x.id === ref.externalId);
       if (!n) throw new Error(`gone: ${ref.externalId}`);
-      return {
-        nativeId: n.id,
-        contentHash: contentHashOf(n.body),
-        title: n.title,
-        body: n.body,
-        url: null,
-        updatedAt: "2026-03-01T00:00:00.000Z",
-        meta: { people: n.people, project: n.project },
-      };
+      return { ...noteRecord(n), updatedAt: "2026-03-01T00:00:00.000Z" };
     },
   };
 }
@@ -251,25 +253,25 @@ export async function syncNotes(
   });
   lock.startKeepalive();
   let reconcile: unknown = null;
-  const listed = new Set(store().map((n) => n.id));
   try {
     const w = unit(c);
+    const source = graphPullSource({
+      spec: c.spec,
+      unit: w,
+      connector: notesConnector(store),
+      mapping: mapNote,
+      job: "notes-sync",
+      actor: ACTOR,
+      chunker,
+      sql: tx.sql,
+    });
     const report = await runPull(
       {
         tx,
         runs: c.runs,
         quarantine: c.quarantine,
         cursors: c.cursors,
-        source: graphPullSource({
-          spec: c.spec,
-          unit: w,
-          connector: notesConnector(store),
-          mapping: mapNote,
-          job: "notes-sync",
-          actor: ACTOR,
-          chunker,
-          sql: tx.sql,
-        }),
+        source,
         mode: "incremental",
         lock,
         batchSize: 25,
@@ -281,8 +283,7 @@ export async function syncNotes(
               unit: w,
               actor: ACTOR,
               surface: "notes",
-              listed,
-              complete: !ctx.backfill,
+              ...source.listingSeen(ctx),
               declaredEmpty: false,
               nowMs: Date.now(),
               policy: archivalPolicy(c),
@@ -309,6 +310,8 @@ export const chatDoor = (c: AppConfig): PushDoor => ({
   actor: "minimal-push",
   chunker,
   maxRecords: 200,
+  maxIdChars: 200,
+  maxBodyChars: 200_000,
 });
 
 // --- tools -------------------------------------------------------------------
