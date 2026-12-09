@@ -562,6 +562,13 @@ process.on("SIGTERM", async () => {
   stateless handler), which non-POST methods authenticate first, body
   limits per caller kind, the deadline, Host/Origin rules and each refusal's
   exact bytes. Every field is required; nothing defaults.
+- **Both entries serve 2026-07-28 clients.** The JSON transport answers a
+  2025-era request itself, byte for byte as before, and hands a request
+  that claims a later revision (the `MCP-Protocol-Version` header or the
+  per-request `_meta` envelope) to the SDK's modern-only handler, with JSON
+  answers and the same deadline. Only such a header lets a request skip
+  the transport's Accept check; a 2025-era or unparsable body still gets
+  the 406.
 - **A tool's throw can stay on the server.** `toolThrow: "generic"` answers
   a handler's throw with `{"error":"<tool> failed"}` (`isError: true`), so a
   database driver's message (SQL, parameters) never reaches the client;
