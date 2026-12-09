@@ -638,6 +638,12 @@ describe("locks and transactions", () => {
         return w.apply(t, ACTOR, [person(s)]);
       }),
     ).rejects.toThrow(/READ COMMITTED/i);
+    await expect(
+      tx.begin(async (t: TxSql) => {
+        await t.unsafe("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
+        await acquireLocks(t, [["person", s]], 2_000);
+      }),
+    ).rejects.toBeInstanceOf(WriteRefusedError);
     expect(await rows(`SELECT 1 FROM ${T("entities")} WHERE slug = $1`, [s])).toEqual([]);
   });
 

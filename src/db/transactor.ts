@@ -634,7 +634,8 @@ function drizzleDriver(deps: { sql: DrizzleSqlTagLike }, hooks: TransactorHooks)
 /**
  * Runs fn with a transaction handle over a drizzle transaction the caller
  * already opened (`db.transaction(async (native) => ...)`), for a caller that
- * needs drizzle's own options on it, such as an isolation level. Nothing is
+ * needs drizzle's own options on it, such as an access mode or an explicit
+ * isolation level. Nothing is
  * sent to begin or end it: the transaction commits or rolls back with the
  * caller's callback, so fn's rejection must reach that callback. The handle
  * closes when fn settles, and behaves as `drizzleTransactor`'s does.

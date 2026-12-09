@@ -33,6 +33,7 @@
  * `delete` policy of `reconcileEdges`, for apps whose edge lifecycle is delete.
  */
 import { pgCode, type Sql, type TxSql } from "../db/index.ts";
+import { own } from "../internal/slice.ts";
 import { type GraphSpec, graphSpec, table } from "./schema.ts";
 import { iso, parseJson, stableJson } from "./sql.ts";
 
@@ -364,21 +365,24 @@ export function sortLockKeys(keys: readonly LockKey[]): LockKey[] {
  * The lock protocol, in one statement pair: bound every lock wait in the
  * transaction, then take the keys as transaction advisory locks, deduplicated
  * and in canonical order, so two callers can never hold each other's next key.
- * Returns the transaction's isolation level.
+ * A transaction that is not READ COMMITTED is refused before it waits: under
+ * a snapshot, the reads that follow the lock would not see what the previous
+ * holder committed, which is the whole point of waiting.
  */
-async function takeLocks(
-  tx: Sql,
-  keys: readonly LockKey[],
-  timeoutMs: number,
-): Promise<string | undefined> {
+async function takeLocks(tx: Sql, keys: readonly LockKey[], timeoutMs: number): Promise<void> {
   const ordered = sortLockKeys(keys);
   const [settings] = await tx.unsafe<{ isolation: string }>(
     "SELECT set_config('lock_timeout', $1, true) AS timeout, current_setting('transaction_isolation') AS isolation",
     [`${timeoutMs}ms`],
   );
+  if (settings?.isolation !== "read committed") {
+    throw new WriteRefusedError(
+      `write: the transaction is ${settings?.isolation ?? "of unknown isolation"}, not read committed — a writer that waited for a lock would not see what the holder committed`,
+    );
+  }
   const first = ordered[0];
   const last = ordered[ordered.length - 1];
-  if (first === undefined || last === undefined) return settings?.isolation;
+  if (first === undefined || last === undefined) return;
   try {
     // The sorted subquery fixes the order: the outer scan takes each row's
     // lock as it reads it.
@@ -403,7 +407,6 @@ async function takeLocks(
       { cause: err },
     );
   }
-  return settings?.isolation;
 }
 
 /**
@@ -538,6 +541,11 @@ function describeShape(value: unknown): string {
   return value === null ? "null" : typeof value;
 }
 
+const notActive = (label: string, key: EntityKey): WriteRefusedError =>
+  new WriteRefusedError(
+    `${label}: no active ${key.kind} with slug "${key.slug}" — it does not exist, or it was archived by the time this write held its locks`,
+  );
+
 function withReason(summary: string, reason: string | undefined): string {
   return reason ? `${summary} (${reason})` : summary;
 }
@@ -561,14 +569,14 @@ export function writeUnit(input: GraphSpec, options: WriteUnitOptions): WriteUni
   const labelOf = (op: CoreOp["op"]): string => options.labels?.[op] ?? op;
 
   const extensionOf = (name: string): Extension => {
-    const ext = Object.hasOwn(extensions, name) ? extensions[name] : undefined;
+    const ext = own(extensions, name);
     if (!ext) throw new WriteRefusedError(`unknown extension op "${name}"`);
     return ext;
   };
 
   const ruleKeys = (relTypes: readonly string[]): LockKey[] =>
     relTypes.flatMap((t) => {
-      const key = Object.hasOwn(rules, t) ? rules[t]?.lockKey : undefined;
+      const key = own(rules, t)?.lockKey;
       return key ? [key] : [];
     });
 
@@ -684,22 +692,19 @@ export function writeUnit(input: GraphSpec, options: WriteUnitOptions): WriteUni
         checkEdge(op.relType);
         checkKinds([op.source, op.target]);
         return;
-      case "reconcileEdges":
+      case "reconcileEdges": {
         for (const t of op.relTypes) checkEdge(t);
-        for (const [i, d] of op.desired.entries()) {
+        const seen = new Set<string>();
+        for (const d of op.desired) {
           checkRole(d.relType, d.role, op.source, d.target);
           // The same edge twice with two roles would flip the role on every run.
-          const twice = op.desired.findIndex(
-            (o) =>
-              o.relType === d.relType &&
-              o.target.kind === d.target.kind &&
-              o.target.slug === d.target.slug,
-          );
-          if (twice !== i) {
+          const triple = JSON.stringify([d.relType, d.target.kind, d.target.slug]);
+          if (seen.has(triple)) {
             throw new WriteRefusedError(
               `reconcileEdges: ${d.relType} to ${d.target.kind}/${d.target.slug} is desired twice`,
             );
           }
+          seen.add(triple);
           if (!op.relTypes.includes(d.relType)) {
             throw new WriteRefusedError(`reconcileEdges: ${d.relType} is not in relTypes`);
           }
@@ -707,6 +712,7 @@ export function writeUnit(input: GraphSpec, options: WriteUnitOptions): WriteUni
         if (op.sourceRef) checkSurface(op.sourceRef.surface);
         checkKinds([op.source, ...op.desired.map((d) => d.target)]);
         return;
+      }
       case "archiveRef":
         checkSurface(op.surface);
         return;
@@ -775,9 +781,7 @@ export function writeUnit(input: GraphSpec, options: WriteUnitOptions): WriteUni
   async function mustFindRow(tx: Sql, key: EntityKey, label: string): Promise<EntityRow> {
     const found = await findRow(tx, key);
     if (!found) {
-      throw new WriteRefusedError(
-        `${label}: no active ${key.kind} with slug "${key.slug}" — it does not exist, or it was archived by the time this write held its locks`,
-      );
+      throw notActive(label, key);
     }
     return found;
   }
@@ -882,9 +886,7 @@ export function writeUnit(input: GraphSpec, options: WriteUnitOptions): WriteUni
       // A create has no prior attrs, so there is nothing for attrsUnset to drop.
       if (op.op === "upsertEntity") return createEntity(c, op);
       // No name to create a row with: a miss is a stale slug or an archived row.
-      throw new WriteRefusedError(
-        `${label}: no active ${op.kind} with slug "${op.slug}" — it does not exist, or it was archived by the time this write held its locks`,
-      );
+      throw notActive(label, op);
     }
 
     const b = binder();
@@ -902,7 +904,6 @@ export function writeUnit(input: GraphSpec, options: WriteUnitOptions): WriteUni
       op.name !== undefined && op.name !== prior.name ? "name" : null,
       op.description !== undefined && op.description !== prior.description ? "description" : null,
       bodyChanged ? "body" : null,
-      attrsUpdate !== undefined &&
       stableJson(mergedAttrs(prior.attrs, op.attrs, mode, unset)) !== stableJson(prior.attrs)
         ? "attrs"
         : null,
@@ -926,8 +927,7 @@ export function writeUnit(input: GraphSpec, options: WriteUnitOptions): WriteUni
       undo: {
         entityId: prior.id,
         prior: {
-          ...(op.op === "upsertEntity" ? { name: prior.name } : {}),
-          ...(op.op === "updateEntity" && op.name !== undefined ? { name: prior.name } : {}),
+          ...(op.name !== undefined ? { name: prior.name } : {}),
           description: prior.description,
           attrs: prior.attrs,
           ...(carryBody ? { body: prior.body } : {}),
@@ -1072,38 +1072,28 @@ export function writeUnit(input: GraphSpec, options: WriteUnitOptions): WriteUni
   ): Promise<{ id: string; change: Change }> {
     const mode = edge.attrsMode ?? "merge";
     const unset = edge.attrsUnset ?? [];
-    const rule = Object.hasOwn(rules, edge.relType) ? rules[edge.relType] : undefined;
+    const rule = own(rules, edge.relType);
     if (rule) await rule.check(c.tx, { source, target, relType: edge.relType });
 
     const existing = await findActiveEdge(c.tx, source.id, target.id, edge.relType);
     const arrow = `${source.slug} -[${edge.relType}]-> ${target.slug}`;
     if (existing) {
-      const b = binder();
-      const id = b.bind(existing.id);
-      const attrsUpdate = attrsSql(b, edge.attrs, mode, unset);
       const roleChanged = edge.role !== undefined && edge.role !== existing.role;
       const attrsChanged =
-        attrsUpdate !== undefined &&
         stableJson(mergedAttrs(existing.attrs, edge.attrs, mode, unset)) !==
-          stableJson(existing.attrs);
+        stableJson(existing.attrs);
       // A repeat relate that changes nothing changed nothing: an edge has no
       // updated_at to move, so an audit row would record a write that never
       // happened.
       if (!roleChanged && !attrsChanged) return { id: existing.id, change: "unchanged" };
+      // Bound only when written: one driver refuses a value the statement
+      // does not name.
+      const b = binder();
+      const id = b.bind(existing.id);
       const sets: string[] = [];
-      if (attrsChanged) sets.push(`attrs = ${attrsUpdate}`);
+      if (attrsChanged) sets.push(`attrs = ${attrsSql(b, edge.attrs, mode, unset)}`);
       if (roleChanged) sets.push(`role = ${b.bind(edge.role ?? null)}`);
-      // attrsSql bound its values whether or not attrs changed; a bound value
-      // the statement does not name is refused by one driver, so the unchanged
-      // case is rebuilt with only the role.
-      if (attrsChanged) {
-        await c.tx.unsafe(`UPDATE ${R} SET ${sets.join(", ")} WHERE id = ${id}::uuid`, b.params);
-      } else {
-        await c.tx.unsafe(`UPDATE ${R} SET role = $2 WHERE id = $1::uuid`, [
-          existing.id,
-          edge.role ?? null,
-        ]);
-      }
+      await c.tx.unsafe(`UPDATE ${R} SET ${sets.join(", ")} WHERE id = ${id}::uuid`, b.params);
       await audit(c, {
         action: "relationship.update",
         entityId: source.id,
@@ -1166,12 +1156,13 @@ export function writeUnit(input: GraphSpec, options: WriteUnitOptions): WriteUni
     policy: "archive" | "delete",
     reason: string | undefined,
   ): Promise<void> {
-    if (policy === "delete") {
-      await c.tx.unsafe(`DELETE FROM ${R} WHERE id = $1::uuid`, [edge.id]);
-    } else {
-      await c.tx.unsafe(`UPDATE ${R} SET archived_at = now() WHERE id = $1::uuid`, [edge.id]);
-    }
     const verb = policy === "delete" ? "deleted" : "archived";
+    await c.tx.unsafe(
+      policy === "delete"
+        ? `DELETE FROM ${R} WHERE id = $1::uuid`
+        : `UPDATE ${R} SET archived_at = now() WHERE id = $1::uuid`,
+      [edge.id],
+    );
     await audit(c, {
       action: `relationship.${policy}`,
       entityId: source.id,
@@ -1493,14 +1484,12 @@ export function writeUnit(input: GraphSpec, options: WriteUnitOptions): WriteUni
         audits: (rows) => writeAudits(c.tx, c.actor, rows),
         entity: (key) => findRow(c.tx, key),
         mustEntity: (key, label) => mustFindRow(c.tx, key, label),
-        run(inner) {
+        async run(inner) {
           check(inner);
           const outside = keysOf(inner).find((key) => !held.has(keyText(key)));
           if (outside) {
-            return Promise.reject(
-              new WriteRefusedError(
-                `extension "${op.name}" ran ${inner.op} on ${outside[0]}/${outside[1]}, a key it did not declare — the op would run without its lock`,
-              ),
+            throw new WriteRefusedError(
+              `extension "${op.name}" ran ${inner.op} on ${outside[0]}/${outside[1]}, a key it did not declare — the op would run without its lock`,
             );
           }
           return applyCore(c, inner);
@@ -1516,12 +1505,7 @@ export function writeUnit(input: GraphSpec, options: WriteUnitOptions): WriteUni
     async apply(tx, actor, ops) {
       if (actor.trim() === "") throw new WriteRefusedError("actor is required");
       for (const op of ops) check(op);
-      const isolation = await takeLocks(tx, ops.flatMap(keysOf), options.lockTimeoutMs);
-      if (isolation !== "read committed") {
-        throw new WriteRefusedError(
-          `write unit: the transaction is ${isolation ?? "of unknown isolation"}, not read committed — a writer that waited for a lock would not see what the holder committed`,
-        );
-      }
+      await takeLocks(tx, ops.flatMap(keysOf), options.lockTimeoutMs);
       const c: Call = { tx, actor };
       const results: OpResult[] = [];
       for (const op of ops) {
