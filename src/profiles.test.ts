@@ -127,6 +127,8 @@ const PURE_IMPORTS: Readonly<Record<string, readonly string[]>> = {
     "../queue/index.ts",
     "../runs/index.ts",
     "../concurrency/index.ts",
+    // currentLoadContext: the load in progress, carried across its awaits.
+    "node:async_hooks",
   ],
 };
 // A name read as a value. A property access (`deps.setInterval(...)`) and a
@@ -450,6 +452,8 @@ interface ImportRule {
 const W5_RULES: readonly ImportRule[] = [
   // Pure: nothing outside itself.
   { prefix: "src/serve/types.ts", own: null, targets: [], packages: [] },
+  // Event severity: `usage` re-exports it, so it loads nothing either.
+  { prefix: "src/serve/severity.ts", own: null, targets: [], packages: [] },
   {
     prefix: "src/serve/auth/",
     own: "src/serve/auth/",
@@ -491,7 +495,13 @@ const W5_RULES: readonly ImportRule[] = [
   {
     prefix: "src/usage/",
     own: "src/usage/",
-    targets: ["src/serve/types.ts", "src/db/index.ts", "src/runs/index.ts", "src/internal/"],
+    targets: [
+      "src/serve/types.ts",
+      "src/serve/severity.ts",
+      "src/db/index.ts",
+      "src/runs/index.ts",
+      "src/internal/",
+    ],
     packages: [],
   },
 ];
@@ -582,6 +592,7 @@ describe("serve, serve/auth and usage", () => {
       ["src/serve/auth/index.ts", "../../internal/slice.ts"],
       ["src/usage/index.ts", "./sinks.ts"],
       ["src/usage/index.ts", "../serve/types.ts"],
+      ["src/usage/index.ts", "../serve/severity.ts"],
       ["src/usage/index.ts", "../db/index.ts"],
       ["src/usage/index.ts", "../runs/index.ts"],
       ["src/usage/index.ts", "../internal/slice.ts"],
@@ -605,6 +616,8 @@ describe("serve, serve/auth and usage", () => {
       // types.ts is pure: not even a sibling.
       ["src/serve/types.ts", 'import { x } from "./limits.ts";'],
       ["src/serve/types.ts", 'import type { SqlSubset } from "../db/index.ts";'],
+      // severity.ts is pure too: usage loads it.
+      ["src/serve/severity.ts", 'import { x } from "./call.ts";'],
       // serve never loads Better Auth, directly or through serve/auth.
       ["src/serve/index.ts", 'import { betterAuth } from "better-auth";'],
       ["src/serve/index.ts", 'import { mcp } from "@better-auth/mcp";'],

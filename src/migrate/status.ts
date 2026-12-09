@@ -25,6 +25,15 @@ export interface MigrationStatus {
 }
 
 /**
+ * Readiness's rule: ready unless behind or tampered. Ahead stays ready (an
+ * old instance after a deploy's migrate is ahead by design); never gate on
+ * `red`.
+ */
+export function isMigrationReady(status: MigrationStatus): boolean {
+  return !(status.behind || status.tampered);
+}
+
+/**
  * Read-only, lock-free status of every source (contract §1.3): one snapshot
  * per source, so a concurrent apply can make two sources disagree in time.
  * Build `sources` once at boot; each call costs two queries per source, in

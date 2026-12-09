@@ -194,6 +194,7 @@ const OPTION_KEYS: readonly (keyof AuthOptions)[] = [
   "pageHeaders",
   "authHeaders",
   "assets",
+  "cimdFetch",
   "clock",
   "timers",
   "log",
@@ -390,6 +391,10 @@ export function checkOptions(o: AuthOptions): CheckedOptions {
     if (!isRecord(get(key))) throw fail(`${key} is required`);
   }
   if (typeof get("log") !== "function") throw fail("log must be a function");
+  const cimdFetch = get("cimdFetch");
+  if (cimdFetch !== undefined && typeof cimdFetch !== "function") {
+    throw fail("cimdFetch must be a function when given");
+  }
 
   return {
     scopes,

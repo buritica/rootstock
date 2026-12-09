@@ -8,6 +8,7 @@ import {
   type CursorTable,
   cursorTable,
   getCursor,
+  importCursors,
   type QueueEvent,
   RootstockQueueError,
   setCursor,
@@ -154,11 +155,131 @@ describe("KD1: cursors", () => {
       () => getCursor(sql, t, "a"),
       () => setCursor(sql, t, "a", 1),
       () => touchCursor(sql, t, "a", 1),
+      () => importCursors(sql, t, [{ name: "a", value: 1 }]),
     ]) {
       await expect(call()).rejects.toMatchObject({
         code: "ERR_ROOTSTOCK_QUEUE_NOTABLE",
         table: "rs_missing.cursors",
       });
     }
+  });
+});
+
+describe("K4: importCursors", () => {
+  for (const kind of ["jsonb", "text"] as const) {
+    const table = () => (kind === "jsonb" ? jsonT : textT);
+    const v = (x: string): unknown => (kind === "jsonb" ? { at: x } : x);
+
+    test(`${kind}: inserts new names, keeps existing ones, emits for what it wrote`, async () => {
+      const p = `${kind}-imp-keep`;
+      await setCursor(sql, table(), `${p}-old`, v("stored"));
+      const r = recorder();
+      const out = await importCursors(
+        sql,
+        table(),
+        [
+          { name: `${p}-old`, value: v("legacy") },
+          { name: `${p}-new`, value: v("legacy") },
+        ],
+        {},
+        r.hooks,
+      );
+      expect(out).toEqual({ inserted: 1, kept: 1, overwritten: 0 });
+      expect(await getCursor(sql, table(), `${p}-old`)).toEqual(v("stored"));
+      expect(await getCursor(sql, table(), `${p}-new`)).toEqual(v("legacy"));
+      expect(r.events).toEqual([
+        { type: "queue.cursor_written", name: `${p}-new`, from: null, to: v("legacy") },
+      ]);
+    });
+
+    test(`${kind}: overwrite replaces existing names and says what they moved from`, async () => {
+      const p = `${kind}-imp-over`;
+      await setCursor(sql, table(), `${p}-old`, v("stored"));
+      const r = recorder();
+      const out = await importCursors(
+        sql,
+        table(),
+        [
+          { name: `${p}-old`, value: v("legacy") },
+          { name: `${p}-new`, value: v("legacy") },
+        ],
+        { overwrite: true },
+        r.hooks,
+      );
+      expect(out).toEqual({ inserted: 1, kept: 0, overwritten: 1 });
+      expect(await getCursor(sql, table(), `${p}-old`)).toEqual(v("legacy"));
+      expect(r.events).toEqual([
+        { type: "queue.cursor_written", name: `${p}-old`, from: v("stored"), to: v("legacy") },
+        { type: "queue.cursor_written", name: `${p}-new`, from: null, to: v("legacy") },
+      ]);
+    });
+  }
+
+  test("overlapping imports in opposite orders both land (rows lock in name order)", async () => {
+    const names = Array.from({ length: 40 }, (_, i) => `imp-race-${String(i).padStart(2, "0")}`);
+    const entries = names.map((name) => ({ name, value: { at: name } }));
+    const outs = await Promise.all([
+      importCursors(sql, jsonT, entries, { overwrite: true }),
+      importCursors(sql, jsonT, [...entries].reverse(), { overwrite: true }),
+    ]);
+    for (const out of outs) expect(out.kept).toBe(0);
+    expect(await getCursor(sql, jsonT, names[0] as string)).toEqual({ at: names[0] });
+  });
+
+  test("an empty list does nothing", async () => {
+    expect(await importCursors(sql, jsonT, [])).toEqual({ inserted: 0, kept: 0, overwritten: 0 });
+  });
+
+  test("a bad entry, a repeated name or a bad overwrite refuses before any write", async () => {
+    const bad: [unknown, unknown][] = [
+      [
+        [
+          { name: "imp-a", value: 1 },
+          { name: "", value: 1 },
+        ],
+        {},
+      ],
+      [
+        [
+          { name: "imp-a", value: 1 },
+          { name: "imp-a", value: 2 },
+        ],
+        {},
+      ],
+      [
+        [
+          { name: "imp-a", value: 1 },
+          { name: "imp-b", value: Number.NaN },
+        ],
+        {},
+      ],
+      [[{ name: "imp-a", value: 1 }, null], {}],
+      ["not an array", {}],
+      [[{ name: "imp-a", value: 1 }], { overwrite: "yes" }],
+    ];
+    for (const [entries, opts] of bad) {
+      await expect(
+        importCursors(sql, jsonT, entries as never, opts as never),
+      ).rejects.toMatchObject({ code: "ERR_ROOTSTOCK_QUEUE_INPUT" });
+    }
+    expect(await getCursor(sql, jsonT, "imp-a")).toBeUndefined();
+  });
+
+  test("one statement: a server refusal lands nothing", async () => {
+    const wrong = cursorTable(
+      { table: { name: "cursors" }, value: "text", maxNameChars: 128, maxValueChars: 512 },
+      { schema: jsonT.table.schema },
+    );
+    let err: unknown;
+    try {
+      await importCursors(sql, wrong, [
+        { name: "imp-x", value: "a" },
+        { name: "imp-y", value: "b" },
+      ]);
+    } catch (e) {
+      err = e;
+    }
+    expect(pgCode(err)).toBe("42804");
+    expect(await getCursor(sql, jsonT, "imp-x")).toBeUndefined();
   });
 });

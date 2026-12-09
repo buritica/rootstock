@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import {
   ANTI_FRAMING,
   authRequest,
@@ -8,7 +9,7 @@ import {
   jsonPost,
   type Shape,
 } from "./auth.test-support.ts";
-import type { AuthLayer } from "./types.ts";
+import type { AuthLayer, AuthOptions } from "./types.ts";
 
 type Plugin = { id: string; options?: Record<string, unknown> };
 const pluginsOf = (layer: AuthLayer): Plugin[] =>
@@ -166,6 +167,78 @@ describe("listed redirects are refused at authorize", () => {
       }),
     );
     expect(res.status).toBe(403);
+  });
+});
+
+describe("CIMD through an injected fetcher (0.17.0)", () => {
+  const CLIENT_ID = "https://client.example.test/oauth/client.json";
+  const LISTED = "https://client.example.test/cb";
+  const UNLISTED = "https://other.example.test/cb";
+  const REFUSED = `${BASE}/api/auth/error?error=invalid_redirect&error_description=invalid+redirect+uri`;
+
+  /** A CIMD-only harness whose fetcher serves one synthetic metadata document. */
+  function cimdHarness(redirects?: AuthOptions["redirects"]) {
+    const fetched: string[] = [];
+    const cimdFetch: NonNullable<AuthOptions["cimdFetch"]> = async (input) => {
+      fetched.push(input instanceof Request ? input.url : String(input));
+      return Response.json(
+        {
+          client_id: CLIENT_ID,
+          client_name: "synthetic",
+          // Both hosts are the document's own; only the allowlist tells them apart.
+          redirect_uris: [LISTED, UNLISTED],
+          token_endpoint_auth_method: "none",
+        },
+        { headers: { "cache-control": "max-age=60" } },
+      );
+    };
+    const h = harness("owner", (o) => ({ ...o, cimdFetch, ...(redirects ? { redirects } : {}) }));
+    return { ...h, fetched };
+  }
+
+  async function authorize(layer: AuthLayer, redirectUri: string): Promise<string> {
+    const q = new URLSearchParams({
+      response_type: "code",
+      client_id: CLIENT_ID,
+      redirect_uri: redirectUri,
+      scope: "openid mcp:tools",
+      code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+      code_challenge_method: "S256",
+      state: "s",
+    });
+    const res = await layer.handle(authRequest(`/oauth2/authorize?${q}`));
+    expect(res.status).toBe(302);
+    return res.headers.get("location") ?? "";
+  }
+
+  test("the default is the package's SSRF-safe fetcher", async () => {
+    const fetcherOf = async (layer: AuthLayer) => {
+      await layer.instance.$context; // the cimd plugin attaches its discovery at init
+      const extensions = providerOptions(layer).extensions as {
+        clientDiscovery?: { fetchClientMetadataResource?: unknown };
+      }[];
+      return extensions.find((e) => e.clientDiscovery)?.clientDiscovery
+        ?.fetchClientMetadataResource;
+    };
+    expect(await fetcherOf(harness("owner").layer)).toBe(fetchClientMetadataResource);
+    expect(await fetcherOf(cimdHarness().layer)).not.toBe(fetchClientMetadataResource);
+  });
+
+  test("a URL client id resolves through it, and the listed-redirect check still refuses", async () => {
+    const { layer, fetched } = cimdHarness();
+    expect(await authorize(layer, LISTED)).toStartWith("/login?");
+    // In the client's own document, but not a listed host (D82).
+    expect(await authorize(layer, UNLISTED)).toBe(REFUSED);
+    // Not in the document at all.
+    expect(await authorize(layer, "https://client.example.test/other")).toBe(REFUSED);
+    // The document is fetched once and kept per its cache-control.
+    expect(fetched).toEqual([CLIENT_ID]);
+  });
+
+  test("without the allowlist the same document's second redirect passes", async () => {
+    // Shows the refusal above is the allowlist's, not CIMD's own match.
+    const { layer } = cimdHarness({ kind: "any" });
+    expect(await authorize(layer, UNLISTED)).toStartWith("/login?");
   });
 });
 
