@@ -622,6 +622,34 @@ function drizzleSurface(x: DrizzleExecutor, sql: DrizzleSqlTagLike): Sql {
   });
 }
 
+function drizzleDriver(deps: { sql: DrizzleSqlTagLike }, hooks: TransactorHooks): Driver {
+  return {
+    id: "drizzle",
+    surfaceOf: (native) => drizzleSurface(native as DrizzleExecutor, deps.sql),
+    savepointOf: (native) => (cb) => (native as DrizzleExecutor).transaction(cb),
+    hooks,
+  };
+}
+
+/**
+ * Runs fn with a transaction handle over a drizzle transaction the caller
+ * already opened (`db.transaction(async (native) => ...)`), for a caller that
+ * needs drizzle's own options on it, such as an explicit isolation level
+ * (the write unit wants READ COMMITTED stated, whatever the session default
+ * is). Nothing is
+ * sent to begin or end it: the transaction commits or rolls back with the
+ * caller's callback, so fn's rejection must reach that callback. The handle
+ * closes when fn settles, and behaves as `drizzleTransactor`'s does.
+ */
+export function withDrizzleTransaction<T, N = unknown>(
+  native: DrizzleDbLike,
+  deps: { sql: DrizzleSqlTagLike },
+  fn: (tx: TxSql<N>, native: N) => Promise<T>,
+  hooks: TransactorHooks = {},
+): Promise<T> {
+  return enter(drizzleDriver(deps, hooks), (cb) => Promise.resolve(cb(native)), fn);
+}
+
 /**
  * A transactor over a drizzle database. `deps.sql` is the consumer's own `sql`
  * tag, so rootstock never imports drizzle. `native` is drizzle's transaction;
@@ -645,12 +673,7 @@ export function drizzleTransactor<N = unknown>(
   deps: { sql: DrizzleSqlTagLike },
   hooks: TransactorHooks = {},
 ): Transactor<N> {
-  const driver: Driver = {
-    id: "drizzle",
-    surfaceOf: (native) => drizzleSurface(native as DrizzleExecutor, deps.sql),
-    savepointOf: (native) => (cb) => (native as DrizzleExecutor).transaction(cb),
-    hooks,
-  };
+  const driver = drizzleDriver(deps, hooks);
   return Object.freeze({
     id: "drizzle" as const,
     sql: drizzleSurface(db, deps.sql),

@@ -1,6 +1,6 @@
 {
   "name": "@buritica/rootstock",
-  "version": "0.17.1",
+  "version": "0.18.0",
   "description": "Shared capabilities for Bun + Postgres knowledge systems: ingestion, chunking, embeddings, retrieval, judgments, and the goldens that prove extractions change nothing.",
   "license": "MIT",
   "type": "module",
@@ -44,6 +44,10 @@
     "./serve": "./src/serve/index.ts",
     "./serve/auth": "./src/serve/auth/index.ts",
     "./usage": "./src/usage/index.ts",
+    "./graph": "./src/graph/index.ts",
+    "./source": "./src/source/index.ts",
+    "./tools": "./src/tools/index.ts",
+    "./source/notion": "./src/source/notion/index.ts",
     "./embed": "./src/embed/index.ts",
     "./embed/conformance": "./src/embed/conformance.ts"
   },

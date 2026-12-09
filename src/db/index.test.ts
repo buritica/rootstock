@@ -10,5 +10,6 @@ test("db exports exactly the frozen surface", async () => {
     "postgresJsOptions",
     "postgresJsTransactor",
     "quoteIdentifier",
+    "withDrizzleTransaction",
   ]);
 });

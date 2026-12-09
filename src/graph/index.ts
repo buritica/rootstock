@@ -31,6 +31,7 @@ export {
   search,
 } from "./read.ts";
 export { type GraphSpec, graphSchemaSql, graphSpec, type Language } from "./schema.ts";
+export { stableJson } from "./sql.ts";
 export {
   CORE_EDGES,
   CORE_KINDS,
@@ -42,11 +43,25 @@ export {
 } from "./vocabulary.ts";
 export {
   type AttrsMode,
+  type AuditRow,
+  acquireLocks,
+  acyclicRule,
   type Change,
+  type CoreOp,
+  contentionCode,
+  type EdgeRule,
   type EntityKey,
-  lockKeysOf,
+  type EntityRow,
+  type Extension,
+  type ExtensionCall,
+  type ExtensionContext,
+  edgeReaches,
+  entityLockKey,
+  type LockKey,
   type OpResult,
   type RefKey,
+  refLockKey,
+  sortLockKeys,
   WriteContentionError,
   type WriteOp,
   WriteRefusedError,

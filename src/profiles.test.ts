@@ -118,6 +118,8 @@ const PURE_IMPORTS: Readonly<Record<string, readonly string[]>> = {
     "../embed/index.ts",
   ],
   "src/embed/": ["../db/index.ts"],
+  // The Notion connector: the retry envelope and the source contract it implements.
+  "src/source/notion/": ["../../retry/index.ts", "../index.ts"],
   "src/source/": [
     "../db/index.ts",
     "../hash/index.ts",
