@@ -135,7 +135,7 @@ export interface ServeProfile {
   authPrefixes: { api: readonly string[]; wellKnown: readonly string[] };
   /** Which SDK entry serves `mcpPath`. */
   entry:
-    | { kind: "transport"; json: true } // WebStandardStreamableHTTPServerTransport, enableJsonResponse
+    | { kind: "transport"; json: true } // WebStandardStreamableHTTPServerTransport, enableJsonResponse; a 2026-07-28 request goes to createMcpHandler (modern-only, JSON responses)
     | { kind: "handler"; legacy: "stateless" }; // createMcpHandler, SSE responses, also serves 2026-07-28 requests
   /** Bytes; over → bodies.tooLarge. null: no rootstock cap (the server's own cap is the only one). */
   bodyLimit: Readonly<Record<Caller["kind"], number | null>>;

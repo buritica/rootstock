@@ -23,10 +23,10 @@ import {
   createMcpHandler,
   isJsonContentType,
   isLegacyRequest,
+  LATEST_PROTOCOL_VERSION,
   McpServer,
   PROTOCOL_VERSION_META_KEY,
   readRequestBody,
-  SUPPORTED_PROTOCOL_VERSIONS,
   WebStandardStreamableHTTPServerTransport,
 } from "@modelcontextprotocol/server";
 import * as bodies from "./bodies.ts";
@@ -252,7 +252,8 @@ async function isModernRequest(r: Request, parsed: unknown): Promise<boolean> {
  */
 function headerClaimsModern(r: Request): boolean {
   const v = r.headers.get("mcp-protocol-version");
-  return v !== null && MCP_PROTOCOL_SHAPE.test(v) && !SUPPORTED_PROTOCOL_VERSIONS.includes(v);
+  // Dates compare as strings; LATEST_PROTOCOL_VERSION is the SDK's newest 2025-era one.
+  return v !== null && MCP_PROTOCOL_SHAPE.test(v) && v > LATEST_PROTOCOL_VERSION;
 }
 
 function validate(o: McpServiceOptions): void {

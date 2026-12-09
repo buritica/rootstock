@@ -140,6 +140,23 @@ describe("protocol eras: the transport entry's 2025-era answers do not move", ()
     expect((await snapshot(res))?.status).toBe(406);
   });
 
+  test("an unknown pre-2026 header keeps the pre-body Accept check (406 before 415)", async () => {
+    const { service } = withAuth(TRANSPORT_TEXT);
+    const res = await service.handle(
+      mcpRequest(call("echo", { text: "x" }), {
+        token: "good:u",
+        headers: {
+          ...HOST,
+          accept: "application/json",
+          "content-type": "text/plain",
+          "mcp-protocol-version": "1999-01-01",
+        },
+      }),
+      {},
+    );
+    expect((await snapshot(res))?.status).toBe(406);
+  });
+
   test("a modern header on a claim-less body still needs the streamable Accept", async () => {
     const { service } = withAuth(TRANSPORT_TEXT);
     const res = await service.handle(
@@ -177,6 +194,46 @@ describe("protocol eras: the transport entry's modern leg", () => {
     gate.resolve();
     await until(() => records.length > 0);
     expect(records[0]).toMatchObject({ tool: "slow", ok: false, errorClass: "DeadlineExceeded" });
+  });
+
+  for (const profile of [TRANSPORT_EMPTY, TRANSPORT_TEXT]) {
+    test(`${profile.id}: unknownTool and toolThrow hold on the modern leg`, async () => {
+      const { service } = withAuth(profile);
+      const send = async (name: string) =>
+        (await rpcOf(
+          (await service.handle(
+            mcpRequest(modern("tools/call", { name, arguments: {} }), {
+              token: "good:u",
+              headers: modernHeaders("tools/call", { "mcp-name": name }),
+            }),
+            {},
+          )) as Response,
+        )) as Rpc;
+      const unknown = await send("nope");
+      if (profile.unknownTool === "protocolError") {
+        expect(unknown.error).toEqual({ code: -32602, message: "Tool nope not found" });
+      } else {
+        expect(unknown.result).toMatchObject({
+          content: [{ type: "text", text: "Tool nope not found" }],
+          isError: true,
+        });
+      }
+      expect((await send("boom")).result).toMatchObject({
+        content: [{ type: "text", text: "kaboom" }],
+        isError: true,
+      });
+    });
+  }
+
+  test("a modern batch gets the SDK's refusal, logged as the rejection", async () => {
+    const { service, log } = withAuth(TRANSPORT_TEXT);
+    const res = (await service.handle(
+      mcpRequest([modern("tools/list")], { token: "good:u", headers: modernHeaders("tools/list") }),
+      {},
+    )) as Response;
+    expect(res.status).toBe(400);
+    const line = log.lines.find(([e]) => e === "serve.request")?.[1] as { rejection?: string };
+    expect(line.rejection).toContain("batches may not contain");
   });
 
   test("an envelope naming a revision the SDK does not serve gets the SDK's answer, not a 406", async () => {
