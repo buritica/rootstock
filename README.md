@@ -599,6 +599,30 @@ process.on("SIGTERM", async () => {
 - **`handle` answers `null` for a path it does not own** when the profile
   sets `passUnknown`; otherwise it answers the profile's 404. Mount
   `liveness` and `readiness` on your own routes, before `handle`.
+- **Readiness fails closed.** A gating probe that answers nothing (a
+  timeout, a throw, a skip while one is pending) reads `"unreachable"` and
+  answers 503, as `db` does; its next answer logs `serve.ready_recovered`
+  with `{ probe }`. A non-gating probe that answers nothing is omitted.
+  `timing.logRepeatMs` (default 0, every failure logs) throttles a probe's
+  failure logs: the first of a streak logs, repeats inside the window are
+  counted into the next log's `suppressed`.
+- **A migrations field is three calls.** `migrationsReader(transactor,
+  config.migrate, sources, { statementTimeoutMs?, okTtlMs?, clock? })`
+  (`./migrate`) reads the status through any transactor, optionally in one
+  read-only transaction with `SET LOCAL statement_timeout`, optionally
+  reusing a ready status for `okTtlMs`; `migrationsProbe` turns it into the
+  field. For another database, `probePool({ client: config.client, connect:
+  { driver: "bun-sql", open: (o) => new SQL(url, o) }, reader })` opens a
+  dedicated client from the `probe` profile and returns `{ read, close }`:
+
+  ```ts
+  const auth = probePool({
+    client: config.client,
+    connect: { driver: "bun-sql", open: (o) => new SQL(authUrl, o) },
+    reader: (t) => migrationsProbe(migrationsReader(t, config.migrate, authSources)),
+  });
+  readiness({ ...rest, probes: { authMigrations: { read: auth.read, gates: true } } });
+  ```
 - **Every tool goes through one seam.** `registerTools` gets an `McpServer`
   whose `registerTool` checks the caller's scopes against `toolScopes`,
   charges the per-tool bucket, concurrency group and turn budget, and hands

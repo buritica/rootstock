@@ -235,6 +235,19 @@ function limits(raw: unknown): ServeSlice["limits"] {
   });
 }
 
+/** The probe timing; `logRepeatMs` is optional and left out when absent. */
+function probes(raw: unknown): ProbeTiming {
+  const r = refuse.record("probes", raw);
+  const repeat = own(r, "logRepeatMs");
+  const { logRepeatMs: _, ...fixed } = r;
+  const timing = numbers("probes", fixed, PROBES, (p, v) =>
+    // A 0 ms bound answers every probe "timed out": /ready would never be 200.
+    p === "probes.timeoutMs" ? num(p, v, isAtLeastOne, "a finite number >= 1") : nonNeg(p, v),
+  );
+  if (repeat === undefined) return timing;
+  return Object.freeze({ ...timing, logRepeatMs: nonNeg("probes.logRepeatMs", repeat) });
+}
+
 /**
  * Parses the serve slice: one serving profile's body limits, deadline and
  * shutdown numbers, the listener's idle timeout, the limits' numbers and the
@@ -261,10 +274,7 @@ export function serveSlice(input: ServeSliceInput): ServeSlice {
     ),
     shutdown: numbers("shutdown", own(raw, "shutdown"), SHUTDOWN, nonNeg),
     limits: limits(own(raw, "limits")),
-    probes: numbers("probes", own(raw, "probes"), PROBES, (p, v) =>
-      // A 0 ms bound answers every probe "timed out": /ready would never be 200.
-      p === "probes.timeoutMs" ? num(p, v, isAtLeastOne, "a finite number >= 1") : nonNeg(p, v),
-    ),
+    probes: probes(own(raw, "probes")),
   }) as ServeSlice;
   return brand.mark(slice);
 }

@@ -1,7 +1,17 @@
 // Liveness and readiness (contract §4). The consumer mounts both on its own
 // routes; neither is a profile route.
 
-import type { Sql } from "../db/index.ts";
+import {
+  type BunSqlClientLike,
+  bunSqlOptions,
+  bunSqlTransactor,
+  type ClientSlice,
+  type PostgresJsClientLike,
+  postgresJsOptions,
+  postgresJsTransactor,
+  type Sql,
+  type Transactor,
+} from "../db/index.ts";
 import type { MigrationStatus } from "../migrate/index.ts";
 import { raceDeadline } from "./deadline.ts";
 import { className, configError, isNonNegativeNumber } from "./errors.ts";
@@ -24,6 +34,14 @@ export interface ProbeTiming {
   cacheTtlMs: number;
   /** No new computation while one younger than this is still running. */
   pendingMaxMs: number;
+  /**
+   * Throttles a probe's failure logs. 0 (the default) logs every failed,
+   * timed-out or skipped computation. Above 0, the first failure of a streak
+   * logs, failures within this many ms of the last logged one are only
+   * counted, and the next failure log carries `suppressed: n` (the count since
+   * the last one). A success ends the streak, so the next failure logs at once.
+   */
+  logRepeatMs?: number;
 }
 
 function assertTiming(fn: string, t: ProbeTiming): void {
@@ -33,6 +51,39 @@ function assertTiming(fn: string, t: ProbeTiming): void {
       throw configError(fn, `timing.${k} must be a finite number >= 0`, v);
     }
   }
+  const repeat = t.logRepeatMs;
+  if (repeat !== undefined && !isNonNegativeNumber(repeat)) {
+    throw configError(fn, "timing.logRepeatMs must be a finite number >= 0", repeat);
+  }
+}
+
+/**
+ * The failure-log gate of one probe (`ProbeTiming.logRepeatMs`): `fail` logs
+ * or counts, `ok` ends the streak.
+ */
+function failureLog(
+  repeatMs: number,
+  clock: Clock,
+  log: LogEvent,
+): { fail: (event: string, fields: Record<string, unknown>) => void; ok: () => void } {
+  let lastLoggedAt: number | undefined;
+  let suppressed = 0;
+  return {
+    fail(event, fields) {
+      const now = clock.monotonic();
+      if (repeatMs > 0 && lastLoggedAt !== undefined && now - lastLoggedAt < repeatMs) {
+        suppressed++;
+        return;
+      }
+      if (repeatMs > 0) lastLoggedAt = now;
+      const n = suppressed;
+      suppressed = 0;
+      log(event, n > 0 ? { ...fields, suppressed: n } : fields);
+    },
+    ok() {
+      lastLoggedAt = undefined;
+    },
+  };
 }
 
 /**
@@ -41,8 +92,8 @@ function assertTiming(fn: string, t: ProbeTiming): void {
  * still running and younger than `pendingMaxMs` (a wedged database is not
  * hit again on every poll). Never rejects: a failed, timed-out or skipped
  * computation answers `undefined` and logs `serve.probe_failed`,
- * `serve.probe_timeout` or `serve.probe_skipped` with `probe: label`.
- * Durations read `clock.monotonic()`.
+ * `serve.probe_timeout` or `serve.probe_skipped` with `probe: label`
+ * (throttled by `timing.logRepeatMs`). Durations read `clock.monotonic()`.
  */
 export function cachedProbe<T>(
   compute: () => Promise<T>,
@@ -52,6 +103,7 @@ export function cachedProbe<T>(
 ): () => Promise<T | undefined> {
   assertTiming("cachedProbe", timing);
   const { clock, timers, log } = deps;
+  const failures = failureLog(timing.logRepeatMs ?? 0, clock, log);
   let inFlight: Promise<T | undefined> | undefined;
   let verdict: { state: T | undefined; expiresAt: number } | undefined;
   let pendingSince: number | undefined;
@@ -59,7 +111,7 @@ export function cachedProbe<T>(
   const probeOnce = async (): Promise<T | undefined> => {
     const pendingMs = pendingSince === undefined ? undefined : clock.monotonic() - pendingSince;
     if (pendingMs !== undefined && pendingMs < timing.pendingMaxMs) {
-      log("serve.probe_skipped", { probe: label, pendingMs: Math.round(pendingMs) });
+      failures.fail("serve.probe_skipped", { probe: label, pendingMs: Math.round(pendingMs) });
       return undefined;
     }
     const startedAt = clock.monotonic();
@@ -73,13 +125,14 @@ export function cachedProbe<T>(
     try {
       const outcome = await raceDeadline(timers, timing.timeoutMs, query);
       if (outcome === "timeout") {
-        log("serve.probe_timeout", { probe: label, timeoutMs: timing.timeoutMs });
+        failures.fail("serve.probe_timeout", { probe: label, timeoutMs: timing.timeoutMs });
         return undefined;
       }
+      failures.ok();
       return outcome.value;
     } catch (err) {
       // The message is for the operator's log only; the unauthenticated route never carries it.
-      log("serve.probe_failed", { probe: label, errorClass: className(err), error: err });
+      failures.fail("serve.probe_failed", { probe: label, errorClass: className(err), error: err });
       return undefined;
     }
   };
@@ -135,12 +188,14 @@ export function migrationsProbe(
 }
 
 /**
- * `{ status, sha, db, ...probes }`: probes in insertion order, an `undefined`
- * one omitted. 503 when `db` is not "ok" (`null` db answers "unconfigured",
- * which is not ready) or a gating probe reports `ok: false`. The db probe
- * and every other probe go through `cachedProbe` with `timing`; `db` reads
- * "unreachable" when its probe answers nothing, and the first "ok" after
- * that logs `serve.ready_recovered`.
+ * `{ status, sha, db, ...probes }`: probes in insertion order. 503 when `db`
+ * is not "ok" (`null` db answers "unconfigured", which is not ready) or a
+ * gating probe reports `ok: false` or answers nothing. The db probe and every
+ * other probe go through `cachedProbe` with `timing`. Readiness fails closed
+ * (D116): `db` and a gating probe read "unreachable" when their probe answers
+ * nothing (a timeout, a throw, a skip), and the first answer after that logs
+ * `serve.ready_recovered` (`{}` for db, `{ probe }` for a gating probe). A
+ * non-gating probe that answers nothing is omitted.
  */
 export function readiness(o: {
   sha: string | null;
@@ -162,6 +217,7 @@ export function readiness(o: {
   );
   const headers = { ...o.headers };
   let lastDb: "ok" | "unreachable" | undefined;
+  const unreachable = new Set<string>();
   return async () => {
     const [dbState, ...values] = await Promise.all([
       db === null ? Promise.resolve("unconfigured" as const) : db(),
@@ -176,11 +232,73 @@ export function readiness(o: {
     let ok = dbField === "ok";
     probes.forEach(([name, gates], i) => {
       const v = values[i];
-      if (v === undefined) return;
+      if (v === undefined) {
+        if (!gates) return;
+        fields[name] = "unreachable";
+        unreachable.add(name);
+        ok = false;
+        return;
+      }
+      if (unreachable.delete(name)) o.log("serve.ready_recovered", { probe: name });
       fields[name] = v;
       if (gates && v.ok === false) ok = false;
     });
     const body = { status: ok ? "ok" : "not_ready", sha: o.sha, db: dbField, ...fields };
     return new Response(JSON.stringify(body), { status: ok ? 200 : 503, headers });
+  };
+}
+
+type DriverOptions = Readonly<Record<string, unknown>>;
+
+/**
+ * How `probePool` opens its client: the driver, and a function that builds
+ * the client from the rendered profile options (`postgresJsOptions` or
+ * `bunSqlOptions`). The consumer owns the URL and anything else it spreads
+ * over the options (postgres.js's `onnotice`, `ssl`).
+ */
+export type ProbePoolDriver =
+  | {
+      readonly driver: "postgres-js";
+      readonly open: (
+        options: DriverOptions,
+      ) => PostgresJsClientLike & { end(o: { timeout: number }): PromiseLike<unknown> };
+    }
+  | {
+      readonly driver: "bun-sql";
+      readonly open: (
+        options: DriverOptions,
+      ) => BunSqlClientLike & { close(o: { timeout: number }): PromiseLike<unknown> };
+    };
+
+/**
+ * A dedicated small client for a probe that reads another database (an auth
+ * database whose own pool is not a rootstock driver, say), opened at once
+ * from the client slice's `profile` ("probe" by default), wrapped in its
+ * driver's transactor and handed to `reader`. The client stays open between
+ * reads, so a poll does not spend its budget connecting. `close` ends it with
+ * a 1 s timeout (`end` on postgres.js, `close` on Bun.SQL).
+ */
+export function probePool<T>(o: {
+  client: ClientSlice;
+  profile?: string;
+  connect: ProbePoolDriver;
+  reader: (transactor: Transactor) => () => Promise<T>;
+}): { read: () => Promise<T>; close: () => Promise<void> } {
+  const profile = o.profile ?? "probe";
+  if (o.connect.driver === "postgres-js") {
+    const sql = o.connect.open(postgresJsOptions(o.client, profile));
+    return {
+      read: o.reader(postgresJsTransactor(sql)),
+      close: async () => {
+        await sql.end({ timeout: 1 });
+      },
+    };
+  }
+  const sql = o.connect.open(bunSqlOptions(o.client, profile));
+  return {
+    read: o.reader(bunSqlTransactor(sql)),
+    close: async () => {
+      await sql.close({ timeout: 1 });
+    },
   };
 }
