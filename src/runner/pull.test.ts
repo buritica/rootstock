@@ -1,7 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import { currentLoadContext, meterCurrent } from "./context.ts";
 import { drainQueue } from "./drain.ts";
 import { runnerErrorCode } from "./errors.ts";
-import { defaultMismatchReason, defaultReason, messageOf, planPull, runPull } from "./pull.ts";
+import {
+  defaultMismatchReason,
+  defaultReason,
+  messageOf,
+  PULL_BOUNDS,
+  planPull,
+  runPull,
+} from "./pull.ts";
 import type { PullFailure } from "./types.ts";
 
 // The runner's pure parts (contract §2.5, §14): texts, and every refusal
@@ -133,6 +141,26 @@ describe("runPull refusals, before any I/O", () => {
     ["reasonOf", pullArgs({ reasonOf: "x" })],
     ["beforeSettle", pullArgs({ beforeSettle: "x" })],
     ["quota", pullArgs({ quota: { make: () => 1 } })],
+    ["quota without make or breaker", pullArgs({ quota: { isQuota: () => true } })],
+    [
+      "quota with make and breaker",
+      pullArgs({
+        runs: { breakers: { "alpha-quota": { limit: 2 } } },
+        quota: { make: () => 1, breaker: "alpha-quota", isQuota: () => true },
+      }),
+    ],
+    [
+      "quota.breaker the slice does not declare",
+      pullArgs({
+        runs: { breakers: { "alpha-quota": { limit: 2 } } },
+        quota: { breaker: "beta-quota", isQuota: () => true },
+      }),
+    ],
+    [
+      "quota.breaker inherited, not declared",
+      pullArgs({ runs: { breakers: {} }, quota: { breaker: "toString", isQuota: () => true } }),
+    ],
+    ["source.load", pullArgs({ source: { ...source, load: undefined } })],
   ])("%s", async (_name, a) => {
     expect(await code(runPull(a as never, deps))).toBe("ERR_ROOTSTOCK_RUNNER_INPUT");
   });
@@ -163,8 +191,36 @@ describe("planPull refusals, before any I/O", () => {
     ["maxRefs 0", planArgs({ maxRefs: 0 })],
     ["maxRefs 1.5", planArgs({ maxRefs: 1.5 })],
     ["lock", planArgs({ lock: {} })],
+    ["source.load not a function", planArgs({ source: { ...source, load: 1 } })],
   ])("%s", async (_name, a) => {
     expect(await code(planPull(a))).toBe("ERR_ROOTSTOCK_RUNNER_INPUT");
+  });
+
+  test("a source without load passes the checks (plan-only)", async () => {
+    const { load: _, ...planOnly } = source;
+    // On a backfill the first call is list, so passing the checks reaches it.
+    const a = planArgs({ source: { ...planOnly, boundedBackfill: true }, since: new Date(0) });
+    const err = (await planPull(a).catch((e: unknown) => e)) as Error;
+    expect(err.message).toBe("touched list before refusing");
+  });
+});
+
+describe("PULL_BOUNDS", () => {
+  test("the bounds both functions enforce, frozen", () => {
+    expect(PULL_BOUNDS).toEqual({
+      batchSize: { lo: 1, hi: 10_000 },
+      fetchConcurrency: { lo: 1, hi: 64 },
+    });
+    expect(Object.isFrozen(PULL_BOUNDS)).toBe(true);
+    expect(Object.isFrozen(PULL_BOUNDS.batchSize)).toBe(true);
+    expect(Object.isFrozen(PULL_BOUNDS.fetchConcurrency)).toBe(true);
+  });
+});
+
+describe("currentLoadContext / meterCurrent outside a load", () => {
+  test("undefined, and a no-op", () => {
+    expect(currentLoadContext()).toBeUndefined();
+    expect(() => meterCurrent("m", 1, 1)).not.toThrow();
   });
 });
 

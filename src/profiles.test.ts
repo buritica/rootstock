@@ -113,6 +113,8 @@ const PURE_IMPORTS: Readonly<Record<string, readonly string[]>> = {
     "../queue/index.ts",
     "../runs/index.ts",
     "../concurrency/index.ts",
+    // currentLoadContext: the load in progress, carried across its awaits.
+    "node:async_hooks",
   ],
 };
 // A name read as a value. A property access (`deps.setInterval(...)`) and a

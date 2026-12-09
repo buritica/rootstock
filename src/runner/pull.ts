@@ -5,12 +5,16 @@ import type { RunLock } from "../lock/index.ts";
 import { getCursor, setCursor } from "../queue/index.ts";
 import {
   type Breaker,
+  consecutiveBreaker,
   pendingQuarantine,
   quarantineSafe,
   type Run,
+  type RunsDeps,
+  type RunsSlice,
   resolveQuarantine,
   startRun,
 } from "../runs/index.ts";
+import { withLoadContext } from "./context.ts";
 import { checkTransactor, input, isFn, RootstockRunnerError } from "./errors.ts";
 import type {
   BeforeSettleContext,
@@ -33,8 +37,12 @@ import type {
   RunnerEvent,
 } from "./types.ts";
 
-const BATCH = { lo: 1, hi: 10_000 } as const;
-const WIDTH = { lo: 1, hi: 64 } as const;
+/** The inclusive bounds `runPull` and `planPull` accept for `batchSize` and `fetchConcurrency`. */
+export const PULL_BOUNDS = Object.freeze({
+  batchSize: Object.freeze({ lo: 1, hi: 10_000 }),
+  fetchConcurrency: Object.freeze({ lo: 1, hi: 64 }),
+} as const);
+const { batchSize: BATCH, fetchConcurrency: WIDTH } = PULL_BOUNDS;
 const REFS = { lo: 1, hi: 1_000_000 } as const;
 
 /** An error's message when it has a non-empty one, else its string form. Never throws. */
@@ -89,7 +97,7 @@ export function defaultReason(
   const d = guardedText(describe, messageOf);
   switch (f.kind) {
     case "options": {
-      const b = f.field === "batchSize" ? BATCH : WIDTH;
+      const b = PULL_BOUNDS[f.field];
       return `rootstock runner: ${f.field} must be an integer in ${b.lo}–${b.hi}, got ${q(f.value)}`;
     }
     case "list":
@@ -128,17 +136,24 @@ const unchangedAfterFetch = (
   hasHash(doc.contentHash) &&
   known.get(doc.externalId) === doc.contentHash;
 
-/** Shape checks shared by runPull and planPull; every refusal is before any I/O. */
-function checkSource(fn: string, source: unknown, since: unknown): void {
+/**
+ * Shape checks shared by runPull and planPull; every refusal is before any
+ * I/O. `load` is required by a run, optional in a plan.
+ */
+function checkSource(fn: string, source: unknown, since: unknown, needsLoad: boolean): void {
   const s = source as Partial<PullSource<PullRef, PullDoc, unknown>> | null;
   if (typeof s !== "object" || s === null) throw input(fn, "source", "must be an object", source);
   if (typeof s.job !== "string" || s.job === "") {
     throw input(fn, "source.job", "must be a non-empty string", s.job);
   }
-  for (const k of ["cursorOf", "list", "fetch", "existing", "load"] as const) {
+  for (const k of ["cursorOf", "list", "fetch", "existing"] as const) {
     if (!isFn(s[k])) throw input(fn, `source.${k}`, "must be a function", s[k]);
   }
-  for (const k of ["tryRepoint", "planLoad"] as const) {
+  if (needsLoad && !isFn(s.load)) throw input(fn, "source.load", "must be a function", s.load);
+  const optional = needsLoad
+    ? (["tryRepoint", "planLoad"] as const)
+    : (["load", "tryRepoint", "planLoad"] as const);
+  for (const k of optional) {
     if (s[k] !== undefined && !isFn(s[k])) {
       throw input(fn, `source.${k}`, "must be a function when given", s[k]);
     }
@@ -154,6 +169,45 @@ function checkSource(fn: string, source: unknown, since: unknown): void {
       );
     }
   }
+}
+
+type Quota = NonNullable<PullArgs<PullRef, PullDoc, unknown>["quota"]>;
+
+/** `quota` is `{ make, isQuota }` or `{ breaker, isQuota }` naming a breaker the runs slice declares. */
+function checkQuota(fn: string, quota: unknown, runs: unknown): void {
+  if (quota === undefined) return;
+  const qt = quota as { make?: unknown; breaker?: unknown; isQuota?: unknown } | null;
+  const shape = "must be { make, isQuota } or { breaker, isQuota } when given";
+  if (typeof qt !== "object" || qt === null || !isFn(qt.isQuota)) {
+    throw input(fn, "quota", shape, quota);
+  }
+  if (qt.breaker === undefined) {
+    if (!isFn(qt.make)) throw input(fn, "quota", shape, quota);
+    return;
+  }
+  if (qt.make !== undefined) throw input(fn, "quota", shape, quota);
+  const declared = (runs as { breakers?: Record<string, unknown> } | null)?.breakers;
+  if (
+    typeof qt.breaker !== "string" ||
+    typeof declared !== "object" ||
+    declared === null ||
+    !Object.hasOwn(declared, qt.breaker)
+  ) {
+    throw input(fn, "quota.breaker", "must name a breaker the runs slice declares", qt.breaker);
+  }
+}
+
+/** P2: the run's one breaker, made fresh for this run. */
+function makeBreaker(
+  quota: Quota | undefined,
+  runs: RunsSlice,
+  deps: Pick<RunsDeps, "onEvent">,
+): Breaker | undefined {
+  if (quota === undefined) return undefined;
+  const name = (quota as { breaker?: string }).breaker;
+  return name === undefined
+    ? (quota as Extract<Quota, { make: unknown }>).make(deps)
+    : consecutiveBreaker(name, runs, deps);
 }
 
 function checkCommon(
@@ -238,7 +292,7 @@ type Klass = "dup-done" | "skip" | "fetch";
  * a gate throw rejects (after in-flight fetches settle).
  */
 async function fetchAll<R extends PullRef, D extends PullDoc>(
-  source: PullSource<R, D, unknown>,
+  source: Pick<PullSource<R, D, unknown>, "fetch">,
   batch: readonly R[],
   klass: readonly Klass[],
   width: number,
@@ -294,7 +348,7 @@ export async function runPull<R extends PullRef, D extends PullDoc, N>(
   if (typeof args !== "object" || args === null) throw input(fn, "args", "must be an object", args);
   checkCommon(fn, args);
   checkLock(fn, args.lock, "lock");
-  checkSource(fn, args.source, args.since);
+  checkSource(fn, args.source, args.since, true);
   if (typeof args.mode !== "string") throw input(fn, "mode", "must be a string", args.mode);
   if (args.reasonOf !== undefined && !isFn(args.reasonOf)) {
     throw input(fn, "reasonOf", "must be a function when given", args.reasonOf);
@@ -305,10 +359,7 @@ export async function runPull<R extends PullRef, D extends PullDoc, N>(
   if (args.beforeSettle !== undefined && !isFn(args.beforeSettle)) {
     throw input(fn, "beforeSettle", "must be a function when given", args.beforeSettle);
   }
-  const quota = args.quota as Partial<NonNullable<PullArgs<R, D, N>["quota"]>> | undefined;
-  if (quota !== undefined && (!isFn(quota?.make) || !isFn(quota?.isQuota))) {
-    throw input(fn, "quota", "must be { make, isQuota } when given", args.quota);
-  }
+  checkQuota(fn, args.quota, args.runs);
   if (typeof deps !== "object" || deps === null || typeof deps.runs !== "object") {
     throw input(fn, "deps.runs", "must be RunsDeps", deps);
   }
@@ -357,6 +408,8 @@ export async function runPull<R extends PullRef, D extends PullDoc, N>(
     }
   };
 
+  /** `beforeSettle`'s `ctx.reason`: the row's reason when the run settles ok. */
+  let okReason: string | undefined;
   const settle = async (failure?: PullFailure, phase?: string): Promise<PullReport> => {
     // P9 (F19): account first, then each count, each guarded.
     guarded("account", () =>
@@ -374,7 +427,7 @@ export async function runPull<R extends PullRef, D extends PullDoc, N>(
     const balanced = balancedCounts(counts);
     const f: PullFailure | undefined = failure ?? (balanced ? undefined : { kind: "identity" });
     const status = f === undefined ? "ok" : "failed";
-    const reason = f === undefined || f.kind === "identity" ? undefined : reasonOf(f);
+    const reason = f === undefined ? okReason : f.kind === "identity" ? undefined : reasonOf(f);
     const finish = await run.finish(status, { reason, phase });
     emit({
       type: "runner.pull_finished",
@@ -401,7 +454,9 @@ export async function runPull<R extends PullRef, D extends PullDoc, N>(
     return settle(failure, phase);
   };
   try {
-    return await pullLocked(args, deps, run, counts, settleOnce, emit, guarded, describe);
+    return await pullLocked(args, deps, run, counts, settleOnce, emit, guarded, describe, (r) => {
+      okReason = r;
+    });
   } catch (error) {
     // The guard (F20): settle `threw` with the totals committed so far, rethrow the original.
     if (!settled) {
@@ -424,12 +479,13 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
   emit: (e: RunnerEvent) => void,
   guarded: (call: "account" | "count" | "meter", f: () => void) => void,
   describe: (err: unknown) => string,
+  setReason: (text: string) => void,
 ): Promise<PullReport> {
   const { tx, source, lock, since } = args;
   const backfill = since !== undefined;
   const mismatch = guardedText(args.mismatchReason, defaultMismatchReason);
   // P2
-  const breaker: Breaker | undefined = args.quota?.make(deps.runs);
+  const breaker = makeBreaker(args.quota, args.runs, deps.runs);
   // P3
   if (!intIn(args.batchSize, BATCH.lo, BATCH.hi)) {
     return settle({ kind: "options", field: "batchSize", value: args.batchSize });
@@ -513,13 +569,7 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
     // P7.4
     let fetched: Map<number, Fetched<D>>;
     try {
-      fetched = await fetchAll(
-        source as PullSource<R, D, unknown>,
-        batch,
-        klass,
-        args.fetchConcurrency,
-        gate,
-      );
+      fetched = await fetchAll(source, batch, klass, args.fetchConcurrency, gate);
       // P7.4, last gate: the fetches may have taken minutes.
       await gate();
     } catch (error) {
@@ -591,7 +641,9 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
           if (tryRepoint !== undefined && !known.has(doc.externalId)) {
             let claimed = false;
             try {
-              claimed = await t.savepoint((_sp, n) => tryRepoint.call(source, n, doc, ctx));
+              claimed = await t.savepoint((_sp, n) =>
+                withLoadContext(ctx, () => tryRepoint.call(source, n, doc, ctx)),
+              );
             } catch (error) {
               emit({
                 type: "runner.repoint_failed",
@@ -616,7 +668,7 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
           }
           // h
           try {
-            await t.savepoint((_sp, n) => source.load(n, doc, ctx));
+            await t.savepoint((_sp, n) => withLoadContext(ctx, () => source.load(n, doc, ctx)));
           } catch (err) {
             await put(id, doc, describe(err));
             return isQuota(err) ? "hit" : hitOr("none");
@@ -749,6 +801,7 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
       counts,
       emit,
       now: deps.runs.now,
+      setReason,
     });
     if (outcome !== undefined) return settle(outcome, BEFORE_SETTLE_PHASE);
   }
@@ -774,6 +827,7 @@ async function runBeforeSettle(
     counts: PullCounts;
     emit: (e: RunnerEvent) => void;
     now: () => number;
+    setReason: (text: string) => void;
   },
 ): Promise<PullFailure | undefined> {
   const { run, job } = a;
@@ -828,6 +882,16 @@ async function runBeforeSettle(
     meter(model: string, inTok: number, outTok: number, opts?: { estimated?: boolean }) {
       live("meter");
       run.meter(model, inTok, outTok, opts);
+    },
+    reason(text: string) {
+      live("reason");
+      if (typeof text !== "string" || text === "") {
+        throw new RootstockRunnerError(
+          "ERR_ROOTSTOCK_RUNNER_INPUT",
+          `beforeSettle(): ctx.reason() must be a non-empty string — got ${q(text)}`,
+        );
+      }
+      a.setReason(text);
     },
     ensureExclusive() {
       live("ensureExclusive");
@@ -913,7 +977,7 @@ export async function planPull<R extends PullRef, D extends PullDoc, N>(
   if (typeof args !== "object" || args === null) throw input(fn, "args", "must be an object", args);
   checkCommon(fn, args);
   if (args.lock !== undefined) checkLock(fn, args.lock, "lock");
-  checkSource(fn, args.source, args.since);
+  checkSource(fn, args.source, args.since, false);
   if (!intIn(args.batchSize, BATCH.lo, BATCH.hi)) {
     throw input(fn, "batchSize", `must be an integer in ${BATCH.lo}–${BATCH.hi}`, args.batchSize);
   }
@@ -961,13 +1025,7 @@ export async function planPull<R extends PullRef, D extends PullDoc, N>(
     // A duplicate is decided after the fetch (an earlier failed fetch does not count), so
     // classify skip/fetch first and resolve duplicates in order below.
     const klass: Klass[] = batch.map((r) => (skipBeforeFetch(r, known) ? "skip" : "fetch"));
-    const fetched = await fetchAll(
-      source as PullSource<R, D, unknown>,
-      batch,
-      klass,
-      args.fetchConcurrency,
-      gate,
-    );
+    const fetched = await fetchAll(source, batch, klass, args.fetchConcurrency, gate);
 
     const toPlan: { item: PlanItem; doc: D }[] = [];
     batch.forEach((ref, i) => {
@@ -1018,7 +1076,7 @@ export async function planPull<R extends PullRef, D extends PullDoc, N>(
           for (const p of toPlan) {
             try {
               const detail = await t.savepoint((_sp, n) =>
-                planLoad.call(source, n, p.doc, PLAN_CTX),
+                withLoadContext(PLAN_CTX, () => planLoad.call(source, n, p.doc, PLAN_CTX)),
               );
               if (detail !== undefined) p.item.detail = detail;
             } catch (err) {
