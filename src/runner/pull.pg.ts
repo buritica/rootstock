@@ -8,6 +8,7 @@ import {
 import { locksHeld, type RunLock } from "../lock/index.ts";
 import { schemaFactory } from "../migrate/fixtures.pg-support.ts";
 import { consecutiveBreaker } from "../runs/index.ts";
+import { currentLoadContext, meterCurrent } from "./context.ts";
 import { runnerErrorCode } from "./errors.ts";
 import {
   cursorOf,
@@ -23,7 +24,14 @@ import {
   runRows,
 } from "./fixtures.pg-support.ts";
 import { planPull, runPull } from "./pull.ts";
-import type { BeforeSettleContext, PullArgs, PullFailure, PullReport } from "./types.ts";
+import type {
+  BeforeSettleContext,
+  LoadContext,
+  PlanSource,
+  PullArgs,
+  PullFailure,
+  PullReport,
+} from "./types.ts";
 
 // R-D10 (contract §9): the pull runner against a real server, once per
 // transactor kind, each case in a schema of its own with rootstock's
@@ -1248,5 +1256,178 @@ describe("RP9/RP10 the fetch pass", () => {
     expect(src.fetches).toEqual(["r1", "r2"]);
     expect(await docs(sql, env)).toEqual([]);
     expect((await runRows(sql, env))[0]?.status).toBe("failed");
+  });
+});
+
+describe("R9 beforeSettle ctx.reason", () => {
+  test("an ok run's row carries the hook's reason; the last call wins", async () => {
+    const env = await fresh();
+    let kept: BeforeSettleContext | undefined;
+    const report = await pull(env, memSource(env, main.transactor, recs(2)), {
+      beforeSettle: (ctx: BeforeSettleContext) => {
+        ctx.reason("first");
+        ctx.reason("retraction refused: 9 of 10 over the brake");
+        kept = ctx;
+      },
+    });
+    expect(report.status).toBe("ok");
+    const [row] = await sql.unsafe(`SELECT status, phase, reason FROM ${env.R}`);
+    expect(row).toMatchObject({
+      status: "ok",
+      phase: null,
+      reason: "retraction refused: 9 of 10 over the brake",
+    });
+    expect(() => kept?.reason("late")).toThrow(/ctx\.reason\(\) called after the hook returned/);
+    const finished = env.events.filter((e) => e.type === "runner.pull_finished");
+    expect(finished).toEqual([
+      expect.objectContaining({
+        status: "ok",
+        recorded: true,
+        reason: "retraction refused: 9 of 10 over the brake",
+      }),
+    ]);
+  });
+
+  test("a failure's own reason wins over the hook's", async () => {
+    const env = await fresh();
+    const report = await pull(env, memSource(env, main.transactor, recs(1)), {
+      beforeSettle: (ctx: BeforeSettleContext) => {
+        ctx.reason("not this");
+        throw new Error("hook broke");
+      },
+    });
+    expect(report.failure?.kind).toBe("before-settle");
+    const [row] = await sql.unsafe(`SELECT status, reason FROM ${env.R}`);
+    expect(row).toMatchObject({
+      status: "failed",
+      reason: "rootstock runner: beforeSettle failed: hook broke",
+    });
+    const finished = env.events.find((e) => e.type === "runner.pull_finished");
+    expect(finished && "reason" in finished).toBe(false);
+  });
+
+  test("a non-string or empty text throws (and so fails the run when the hook lets it)", async () => {
+    const env = await fresh();
+    const thrown: string[] = [];
+    const report = await pull(env, memSource(env, main.transactor, recs(1)), {
+      beforeSettle: (ctx: BeforeSettleContext) => {
+        for (const bad of ["", 7, undefined]) {
+          try {
+            ctx.reason(bad as never);
+          } catch (e) {
+            thrown.push(`${runnerErrorCode(e)}`);
+          }
+        }
+        ctx.reason("");
+      },
+    });
+    expect(thrown).toEqual([
+      "ERR_ROOTSTOCK_RUNNER_INPUT",
+      "ERR_ROOTSTOCK_RUNNER_INPUT",
+      "ERR_ROOTSTOCK_RUNNER_INPUT",
+    ]);
+    expect(report.failure?.kind).toBe("before-settle");
+  });
+
+  test("without a call, an ok row's reason stays null", async () => {
+    const env = await fresh();
+    await pull(env, memSource(env, main.transactor, recs(1)), { beforeSettle: () => {} });
+    const [row] = await sql.unsafe(`SELECT status, reason FROM ${env.R}`);
+    expect(row).toMatchObject({ status: "ok", reason: null });
+    const finished = env.events.find((e) => e.type === "runner.pull_finished");
+    expect(finished && "reason" in finished).toBe(false);
+  });
+});
+
+describe("R11 currentLoadContext / meterCurrent", () => {
+  test("code deep in load and tryRepoint reaches the doc's own context and meters onto the run", async () => {
+    const env = await fresh();
+    const src = memSource(env, main.transactor, recs(3), { repoint: (id) => id === "r3" });
+    const seen: boolean[] = [];
+    const deep = async (ctx: LoadContext): Promise<void> => {
+      await Promise.resolve();
+      seen.push(currentLoadContext() === ctx);
+      meterCurrent("model-a", 1, 2);
+    };
+    const load = src.load;
+    src.load = async (n, doc, ctx, sp) => {
+      await deep(ctx);
+      return load.call(src, n, doc, ctx, sp);
+    };
+    const repoint = src.tryRepoint as NonNullable<typeof src.tryRepoint>;
+    src.tryRepoint = async (n, doc, ctx, sp) => {
+      await deep(ctx);
+      return repoint.call(src, n, doc, ctx, sp);
+    };
+    const report = await pull(env, src, { batchSize: 3 });
+    expect(report).toMatchObject({ status: "ok", written: 2, repointed: 1 });
+    // r1, r2: tryRepoint then load; r3: tryRepoint claims it.
+    expect(seen).toEqual([true, true, true, true, true]);
+    const [row] = await sql.unsafe<{ tokens: string }>(
+      `SELECT tokens::text AS tokens FROM ${env.R}`,
+    );
+    expect(JSON.parse(row?.tokens ?? "{}")).toEqual({ "model-a": { input: 5, output: 10 } });
+    expect(currentLoadContext()).toBeUndefined();
+  });
+
+  test("in a plan the context is the plan's, so meterCurrent does nothing", async () => {
+    const env = await fresh();
+    const src = memSource(env, main.transactor, [{ id: "n", hash: "1" }], { planLoad: true });
+    const seen: unknown[] = [];
+    src.planLoad = async (_n, _doc, ctx) => {
+      seen.push(currentLoadContext() === ctx);
+      meterCurrent("model-a", 1, 2);
+      return "planned";
+    };
+    const plan = await planPull(
+      { tx: main.transactor, cursors: env.cursors, source: src, batchSize: 1, fetchConcurrency: 1 },
+      env.deps,
+    );
+    expect(plan.items[0]).toMatchObject({ action: "new", detail: "planned" });
+    expect(seen).toEqual([true]);
+    expect(await runRows(sql, env)).toEqual([]);
+  });
+});
+
+describe("R13 a plan-only source", () => {
+  test("planPull takes a source without load", async () => {
+    const env = await fresh();
+    const { load: _, ...planOnly } = memSource(env, main.transactor, recs(2));
+    const source: PlanSource<never, never, unknown> = planOnly as never;
+    const plan = await planPull(
+      { tx: main.transactor, cursors: env.cursors, source, batchSize: 2, fetchConcurrency: 1 },
+      env.deps,
+    );
+    expect(plan.counts).toMatchObject({ new: 2 });
+  });
+});
+
+describe("R14 quota: { breaker } shorthand", () => {
+  test("trips as make would, on the slice's limit", async () => {
+    const env = await fresh();
+    const rs: Rec[] = [
+      { id: "a", hash: "1" },
+      ...Array.from({ length: 5 }, (_, i) => ({ id: `q${i}`, hash: `${i}`, quota: true })),
+      { id: "z", hash: "z" },
+    ];
+    const report = await pull(env, memSource(env, main.transactor, rs), {
+      batchSize: 10,
+      quota: { breaker: "alpha-quota", isQuota: (e: unknown) => e instanceof QuotaError },
+    });
+    expect(report.failure).toEqual({ kind: "quota", count: 5, externalId: "q4" });
+    expect(env.events).toContainEqual(
+      expect.objectContaining({ type: "runs.breaker_tripped", breaker: "alpha-quota", count: 5 }),
+    );
+  });
+
+  test("one breaker per run: hits never carry over to the next run", async () => {
+    const env = await fresh();
+    const quota = { breaker: "alpha-quota", isQuota: (e: unknown) => e instanceof QuotaError };
+    const three = (tag: string): Rec[] =>
+      Array.from({ length: 3 }, (_, i) => ({ id: `${tag}${i}`, hash: `${i}`, quota: true }));
+    const first = await pull(env, memSource(env, main.transactor, three("a")), { quota });
+    const second = await pull(env, memSource(env, main.transactor, three("b")), { quota });
+    expect([first.failure?.kind, second.failure?.kind]).toEqual([undefined, undefined]);
+    expect(second.quarantined).toBe(3);
   });
 });

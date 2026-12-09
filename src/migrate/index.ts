@@ -20,6 +20,7 @@ export {
   gitMainReader,
   type OrderFinding,
 } from "./order.ts";
+export { type MigrationsReaderOptions, migrationsReader } from "./reader.ts";
 export {
   type AcceptedHash,
   type MigrateSlice,
@@ -39,6 +40,7 @@ export {
   unmarkedAfterBaseline,
 } from "./sources.ts";
 export {
+  isMigrationReady,
   type MigrationStatus,
   migrationStatus,
   type RootstockMigrationStatus,

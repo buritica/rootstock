@@ -76,7 +76,7 @@ export interface ServeHooks {
 }
 
 export interface InstallSeamsOptions {
-  profile: Pick<ServeProfile, "unknownTool" | "toolThrow">;
+  profile: Pick<ServeProfile, "unknownTool" | "toolThrow" | "logRequestId">;
   caller: Caller;
   toolScopes: ToolScopes;
   /** Bucket and group state lives with this object: pass the same one to every server that shares limits. */
@@ -402,6 +402,7 @@ export function installSeamsWith(
   const { caller, toolScopes, usage, ctx, hooks, clock } = o;
   // Read once per server: a later change to the profile cannot fall back to "message".
   const genericThrow = o.profile.toolThrow === "generic";
+  const logRequestId = o.profile.logRequestId === true;
   try {
     server.server.assertCanSetRequestHandler("tools/call");
   } catch {
@@ -479,6 +480,7 @@ export function installSeamsWith(
           if (sinks.length === 0 || usage === null) {
             log("serve.tool_threw", {
               tool: name,
+              ...(logRequestId ? { requestId: ctx.requestId } : {}),
               errorClass: className(err),
               message: errorMessage(err),
             });

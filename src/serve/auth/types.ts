@@ -2,6 +2,7 @@
 // `serve` declares the structural subset it uses on its own side (it may not
 // import this subpath); this `AuthLayer` must stay assignable to that subset.
 
+import type { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import type { Auth } from "better-auth";
 import type { Clock, LogEvent, Timers } from "../types.ts";
 
@@ -65,6 +66,15 @@ export interface AuthOptions {
   authHeaders: Readonly<Record<string, string>>;
   /** Unmetered static files by exact path. */
   assets: Readonly<Record<string, { body: () => Blob; headers: Readonly<Record<string, string>> }>>;
+  /**
+   * The fetch CIMD reads client metadata documents (and their `jwks_uri`)
+   * with. Absent: `@better-auth/cimd/node`'s `fetchClientMetadataResource`,
+   * which resolves DNS once, refuses special-use addresses, pins the
+   * connection and never follows a redirect. A replacement must keep those
+   * guarantees; it exists for tests and for runtimes with their own network
+   * boundary. Added in 0.17.0.
+   */
+  cimdFetch?: typeof fetchClientMetadataResource;
   clock: Clock;
   /** Schedules the magic-link send after the response (`set(0, …)`). */
   timers: Timers;

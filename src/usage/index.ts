@@ -2,6 +2,8 @@
 // config slice. Its shared types live in `../serve/types.ts` (re-exported from
 // `serve`); `usageWiring` builds what serve's call seam takes.
 
+// Severity of serve's and usage's events, for sinks (no MCP SDK import).
+export { ERROR_EVENTS, eventSeverity } from "../serve/severity.ts";
 export {
   type PostgresCallLog,
   type PostgresCallLogOptions,
