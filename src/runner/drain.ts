@@ -77,6 +77,8 @@ interface Shared {
    * outranks a release failure at that source's teardown.
    */
   stop?: "archival-cap" | "queue-jammed" | "release-failed";
+  /** The source whose teardown recorded `release-failed`, for `drain.sources_stopped`'s `after`. */
+  releaseFailed?: string;
 }
 
 /**
@@ -106,6 +108,9 @@ export async function drainQueue<T, L extends DrainLock>(
         type: "drain.sources_stopped",
         source: src.source,
         reason: shared.stop ?? "interrupted",
+        ...(shared.stop === "release-failed" && shared.releaseFailed !== undefined
+          ? { after: shared.releaseFailed }
+          : {}),
       });
       status = 1;
       break;
@@ -220,7 +225,10 @@ async function drainSource<T, L extends DrainLock>(
     clean = false;
     emit({ type: "drain.release_failed", source, error });
   }
-  if (!clean) shared.stop ??= "release-failed";
+  if (!clean && shared.stop === undefined) {
+    shared.stop = "release-failed";
+    shared.releaseFailed = source;
+  }
   return page || !clean;
 }
 

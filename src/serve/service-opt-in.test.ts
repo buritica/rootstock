@@ -15,6 +15,7 @@ import {
   noLimits,
   ORIGIN,
   registerSynthetic,
+  TRANSPORT_EMPTY,
   TRANSPORT_TEXT,
 } from "./service.test-support.ts";
 import type { McpServiceOptions } from "./service.ts";
@@ -114,6 +115,34 @@ describe("profile.logRequestId", () => {
     const wrongHost = mcpRequest(call("echo", { text: "x" }), { headers: { host: "evil.test" } });
     expect((await service.handle(wrongHost, {}))?.status).toBe(404); // req-5
     expect(lineOf(log.lines, "serve.host_refused")).toMatchObject({ requestId: "req-5" });
+  });
+
+  test("on: serve.scope_resolve_failed and serve.delegated_header_ignored carry it", async () => {
+    const { service, log } = withAuth(WITH_ID, {
+      resolveScopes: async () => {
+        throw new SyntaxError("lookup failed");
+      },
+    });
+    expect((await service.handle(echo("good:u"), {}))?.status).toBe(200);
+    expect(lineOf(log.lines, "serve.scope_resolve_failed")).toEqual({
+      caller: "u",
+      requestId: "req-1",
+      errorClass: "SyntaxError",
+    });
+    const delegating = withAuth({ ...TRANSPORT_EMPTY, logRequestId: true });
+    await delegating.service.handle(
+      mcpRequest(call("echo", { text: "x" }), {
+        token: "good:agent",
+        headers: { "x-on-behalf-of": "User ABC" },
+      }),
+      {},
+    );
+    expect(lineOf(delegating.log.lines, "serve.delegated_header_ignored")).toEqual({
+      caller: "agent",
+      requestId: "req-1",
+      header: "x-on-behalf-of",
+      reason: "malformed",
+    });
   });
 
   test("off: those lines carry no requestId", async () => {
@@ -226,9 +255,87 @@ describe("profile.jwksCacheMs", () => {
     expect((await get(service)).headers.get("cache-control")).toBe("public, max-age=0");
   });
 
+  test("a hit served from the kept answer logs cached: true; a miss and the cache off do not", async () => {
+    const on = jwksService(60_000, [ok]);
+    await get(on.service);
+    await get(on.service);
+    expect(
+      on.log.lines.filter(([e]) => e === "serve.auth_request").map(([, f]) => f.cached),
+    ).toEqual([undefined, true]);
+    const off = jwksService(undefined, [ok]);
+    await get(off.service);
+    await get(off.service);
+    expect(off.log.lines.some(([, f]) => "cached" in f)).toBe(false);
+  });
+
+  test("the shared read carries none of the caller's headers", async () => {
+    const auth = fakeAuth();
+    const seen: Request[] = [];
+    auth.handle = async (r: Request) => {
+      seen.push(r);
+      return ok();
+    };
+    const { service } = makeService({
+      profile: { ...TRANSPORT_TEXT, jwksCacheMs: 60_000 },
+      auth,
+      acceptCredentials: () => both,
+    });
+    const caller = new Request(JWKS, {
+      headers: {
+        "if-none-match": '"v1"',
+        cookie: "session=s",
+        origin: "https://other.example.test",
+        "accept-encoding": "br",
+      },
+    });
+    expect((await service.handle(caller, {}))?.status).toBe(200);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.method).toBe("GET");
+    expect(seen[0]?.url).toBe(JWKS);
+    expect([...(seen[0]?.headers.entries() ?? [])]).toEqual([["accept", "application/json"]]);
+  });
+
+  test("a Set-Cookie is never replayed, and an answer varying on origin is not kept", async () => {
+    const { service, reads } = jwksService(60_000, [
+      async () => new Response(KEYS, { status: 200, headers: { "set-cookie": "a=b" } }),
+      async () => new Response(KEYS, { status: 200, headers: { vary: "Accept, Origin" } }),
+      ok,
+    ]);
+    const cookie = await get(service);
+    expect(cookie.headers.get("set-cookie")).toBeNull();
+    expect(cookie.headers.get("cache-control")).toBeNull();
+    const varied = await get(service);
+    expect(varied.headers.get("cache-control")).toBeNull();
+    await get(service);
+    await get(service);
+    expect(reads()).toBe(3);
+  });
+
+  test("a tiny TTL still joins a read in flight for 1 s", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const { service, reads, time } = jwksService(1, [
+      async () => {
+        await gate;
+        return ok();
+      },
+      ok,
+    ]);
+    const first = get(service);
+    await flush();
+    time.advance(999);
+    const second = get(service);
+    await flush();
+    expect(reads()).toBe(1);
+    release();
+    await Promise.all([first, second]);
+  });
+
   test("a read hung past min(TTL, 10 s) is not joined: the next miss reads afresh", async () => {
     const hung = new Promise<Response>(() => {});
-    const { service, reads, time } = jwksService(60_000, [() => hung, ok]);
+    const { service, reads, time, log } = jwksService(60_000, [() => hung, ok]);
     void get(service); // hangs with its read
     await flush();
     time.advance(9_999);
@@ -239,6 +346,10 @@ describe("profile.jwksCacheMs", () => {
     const fresh = await get(service);
     expect(reads()).toBe(2);
     expect(await fresh.text()).toBe(KEYS);
+    expect(lineOf(log.lines, "serve.jwks_read_abandoned")).toEqual({
+      pathname: "/api/auth/jwks",
+      ageMs: 10_000,
+    });
     await get(service); // the fresh read is the kept one
     expect(reads()).toBe(2);
   });

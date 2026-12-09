@@ -285,12 +285,17 @@ export type ProbePoolDriver =
 
 /**
  * A dedicated small client for a probe that reads another database (an auth
- * database whose own pool is not a rootstock driver, say), opened at once
+ * database whose own pool is not a rootstock driver, say), built at once
  * from the client slice's `profile` ("probe" by default), wrapped in its
- * driver's transactor and handed to `reader`. The client stays open between
- * reads, so a poll does not spend its budget connecting. `close` ends it with
- * a 1 s timeout (`end` on postgres.js, `close` on Bun.SQL). A `reader` that
- * throws closes the client the same way (its error ignored) and rethrows.
+ * driver's transactor and handed to `reader`. Both drivers connect lazily:
+ * building the client opens no connection, so the first read pays the
+ * connect (inside its probe's budget) unless the consumer warms it with a
+ * read at boot. After that the connection stays open between reads, so a
+ * poll does not spend its budget connecting. `close` ends it with a 1 s
+ * timeout (`end` on postgres.js, `close` on Bun.SQL); call it only once the
+ * server has stopped accepting `/ready` polls (after `server.stop`), or a
+ * poll in between reads a closed client and fails. A `reader` that throws
+ * closes the client the same way (its error ignored) and rethrows.
  */
 export function probePool<T>(o: {
   client: ClientSlice;

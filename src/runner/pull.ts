@@ -431,6 +431,8 @@ export async function runPull<R extends PullRef, D extends PullDoc, N>(
       status,
       failure: f?.kind ?? null,
       recorded: finish.written,
+      // Only the hook's `ctx.reason`, and only once the row carries it: absent otherwise.
+      ...(f === undefined && reason !== undefined && finish.written ? { reason } : {}),
     });
     return {
       job: source.job,

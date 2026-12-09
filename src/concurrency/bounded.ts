@@ -112,10 +112,10 @@ export async function forEachBounded<T>(
     // Wrapped exactly ONCE, here at insertion. The wrapper never rejects (it
     // records the first failure and marks the pass aborted instead), and its
     // `finally` closes over `task` to evict ITSELF from `inFlight` the moment
-    // it settles. That self-reference is what lets the slot-wait below race
-    // the set directly: nothing has to re-wrap every entry to find out which
-    // one finished, because each entry has already removed itself by the time
-    // anything downstream observes it.
+    // it settles, then wakes the slot wait below. That self-eviction is why
+    // the wait never races the set: it is one promise resolved by whichever
+    // item settles first, and nothing has to find out which one finished,
+    // because each entry has already removed itself before the wait resumes.
     //
     // `Promise.resolve().then(...)` rather than a bare `run(item)`: a `run`
     // that throws SYNCHRONOUSLY (before its first await, or one that is not

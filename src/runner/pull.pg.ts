@@ -1278,6 +1278,14 @@ describe("R9 beforeSettle ctx.reason", () => {
       reason: "retraction refused: 9 of 10 over the brake",
     });
     expect(() => kept?.reason("late")).toThrow(/ctx\.reason\(\) called after the hook returned/);
+    const finished = env.events.filter((e) => e.type === "runner.pull_finished");
+    expect(finished).toEqual([
+      expect.objectContaining({
+        status: "ok",
+        recorded: true,
+        reason: "retraction refused: 9 of 10 over the brake",
+      }),
+    ]);
   });
 
   test("a failure's own reason wins over the hook's", async () => {
@@ -1294,6 +1302,8 @@ describe("R9 beforeSettle ctx.reason", () => {
       status: "failed",
       reason: "rootstock runner: beforeSettle failed: hook broke",
     });
+    const finished = env.events.find((e) => e.type === "runner.pull_finished");
+    expect(finished && "reason" in finished).toBe(false);
   });
 
   test("a non-string or empty text throws (and so fails the run when the hook lets it)", async () => {
@@ -1324,6 +1334,8 @@ describe("R9 beforeSettle ctx.reason", () => {
     await pull(env, memSource(env, main.transactor, recs(1)), { beforeSettle: () => {} });
     const [row] = await sql.unsafe(`SELECT status, reason FROM ${env.R}`);
     expect(row).toMatchObject({ status: "ok", reason: null });
+    const finished = env.events.find((e) => e.type === "runner.pull_finished");
+    expect(finished && "reason" in finished).toBe(false);
   });
 });
 

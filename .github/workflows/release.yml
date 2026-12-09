@@ -63,25 +63,39 @@ jobs:
       # A tag push can trigger this workflow twice; npm refuses to republish a
       # version, so skip when this exact version is already on the registry.
       # The registry lists a new version only minutes after its publish, so a
-      # duplicate run can still see a 404 and then lose the publish race: on a
-      # failed publish, poll the registry with backoff and count the version
-      # showing up as success (#21).
+      # duplicate run can still see a 404 and then lose the publish race (#21).
+      # Only that race is retried: when the publish fails BECAUSE the version
+      # already exists (E403 "cannot publish over the previously published
+      # versions", EPUBLISHCONFLICT, E409), poll the registry with backoff and
+      # count the version showing up as success. Any other failure (auth,
+      # provenance, network) fails at once: a concurrent run's publish must
+      # not mask this run's own breakage.
       - name: Publish unless already published
+        shell: bash
         run: |
           pkg="@buritica/rootstock@$(jq -r .version package.json)"
           if npm view "${pkg}" version >/dev/null 2>&1; then
             echo "${pkg} is already published; nothing to do."
             exit 0
           fi
-          if npm publish --provenance --access public; then
+          log="$(mktemp)"
+          set +e
+          npm publish --provenance --access public 2>&1 | tee "${log}"
+          status="${PIPESTATUS[0]}"
+          set -e
+          if [ "${status}" -eq 0 ]; then
             exit 0
           fi
+          if ! grep -Eqi 'EPUBLISHCONFLICT|E409|409 Conflict|cannot publish over the previously published version' "${log}"; then
+            echo "publish failed (exit ${status}) and not because ${pkg} already exists; not retrying."
+            exit "${status}"
+          fi
           for wait in 15 30 60 120 180; do
-            echo "publish failed; checking the registry for ${pkg} in ${wait}s"
+            echo "publish conflict; checking the registry for ${pkg} in ${wait}s"
             sleep "${wait}"
             if npm view "${pkg}" version >/dev/null 2>&1; then
               echo "${pkg} is on the registry (published by a concurrent run); treating as success."
               exit 0
             fi
           done
-          echo "publish failed and ${pkg} never appeared on the registry"; exit 1
+          echo "publish conflicted but ${pkg} never appeared on the registry"; exit 1

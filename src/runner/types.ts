@@ -473,13 +473,27 @@ export type RunnerEvent =
       failure: PullFailure["kind"] | null;
       /** Whether the settle wrote the run row (`finish.written`). */
       recorded: boolean;
+      /**
+       * The `beforeSettle` hook's `ctx.reason`, present only when the run
+       * settled ok, the hook set one, and the row was written with it.
+       * Absent otherwise (a failure's reason is on the row, not here).
+       */
+      reason?: string;
     }
   | { type: "drain.no_handler"; source: string }
   | {
+      /**
+       * Emitted once, at the first source left undrained. A stop recorded at
+       * the last source's teardown (e.g. its release failed) has no later
+       * source to name, so no `drain.sources_stopped` follows it; the
+       * `drain.release_failed` event and `drain.done`'s status 1 still do.
+       */
       type: "drain.sources_stopped";
       source: string;
       /** `release-failed`: the previous source's lock teardown threw (`drain.release_failed`). */
       reason: "archival-cap" | "queue-jammed" | "release-failed" | "interrupted";
+      /** Only with `release-failed`: the source whose lock teardown threw. Absent otherwise. */
+      after?: string;
     }
   | { type: "drain.skipped_locked"; source: string; lockName: string }
   | { type: "drain.empty"; source: string }

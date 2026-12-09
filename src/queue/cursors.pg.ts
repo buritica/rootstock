@@ -215,6 +215,17 @@ describe("K4: importCursors", () => {
     });
   }
 
+  test("overlapping imports in opposite orders both land (rows lock in name order)", async () => {
+    const names = Array.from({ length: 40 }, (_, i) => `imp-race-${String(i).padStart(2, "0")}`);
+    const entries = names.map((name) => ({ name, value: { at: name } }));
+    const outs = await Promise.all([
+      importCursors(sql, jsonT, entries, { overwrite: true }),
+      importCursors(sql, jsonT, [...entries].reverse(), { overwrite: true }),
+    ]);
+    for (const out of outs) expect(out.kept).toBe(0);
+    expect(await getCursor(sql, jsonT, names[0] as string)).toEqual({ at: names[0] });
+  });
+
   test("an empty list does nothing", async () => {
     expect(await importCursors(sql, jsonT, [])).toEqual({ inserted: 0, kept: 0, overwritten: 0 });
   });

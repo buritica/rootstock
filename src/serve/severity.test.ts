@@ -25,15 +25,38 @@ describe("eventSeverity", () => {
     expect(eventSeverity("app.request")).toBe("info");
   });
 
+  test("a held or lost lock and a lost run record are errors; a stopped drain warns", () => {
+    for (const event of [
+      "drain.release_failed",
+      "drain.settle_failed",
+      "runs.record_failed",
+      "lock.session_lost",
+      "lock.unlock_failed",
+    ]) {
+      expect(eventSeverity(event)).toBe("error");
+    }
+    expect(eventSeverity("drain.sources_stopped")).toBe("warn");
+    expect(eventSeverity("serve.jwks_read_abandoned")).toBe("warn");
+    expect(eventSeverity("lock.recovered")).toBe("info");
+    expect(eventSeverity("drain.done")).toBe("info");
+  });
+
   test("a limit hit is a warning", () => {
     expect(eventSeverity("usage.spend_refused")).toBe("warn");
     expect(eventSeverity("serve.rate_limited")).toBe("warn");
   });
 
-  test("every error and warn name is one serve or usage writes", async () => {
+  test("every error and warn name is one rootstock writes", async () => {
     // A misspelt or renamed event would sit in a set no line ever matches.
     let source = "";
-    for (const dir of ["src/serve", "src/usage"]) {
+    for (const dir of [
+      "src/serve",
+      "src/usage",
+      "src/runner",
+      "src/runs",
+      "src/lock",
+      "src/queue",
+    ]) {
       const root = new URL(`../../${dir}/`, import.meta.url);
       for (const name of await readdir(root, { recursive: true })) {
         if (!name.endsWith(".ts") || /\.(test|test-support|pg)\.ts$/.test(name)) continue;

@@ -124,8 +124,15 @@ export interface ImportCursorsResult {
  * this one) in one statement, so all land or none do. A name that already
  * has a cursor keeps it unless `overwrite`. Every entry is checked as
  * `setCursor` checks it, and a name given twice refuses, all before any I/O.
- * Each inserted or overwritten cursor emits `queue.cursor_written`; a kept
- * one emits nothing.
+ * Each inserted or overwritten cursor emits `queue.cursor_written`, in entry
+ * order; a kept one emits nothing. Rows are written in name order, so
+ * overlapping imports lock the same names in the same order.
+ *
+ * Under READ COMMITTED, a concurrent `setCursor` on an imported name makes
+ * `overwrite`'s reporting best-effort: `previous` (the event's `from`) reads
+ * the statement's snapshot, so it can miss a value committed after the
+ * snapshot (and a name inserted concurrently can count as `inserted` rather
+ * than `overwritten`). The write itself is correct: the imported value wins.
  */
 export async function importCursors(
   sql: Sql,
@@ -163,7 +170,11 @@ export async function importCursors(
   }
   if (rows.length === 0) return { inserted: 0, kept: 0, overwritten: 0 };
   const statement = overwrite === true ? st.importOverwrite : st.importKeep;
-  const payload = JSON.stringify(rows, ["name", "value"]);
+  // Bound in name order (code units), not entry order: the insert takes each
+  // row's lock in array order, so two overlapping imports given the same names
+  // in different orders would otherwise lock them crosswise and deadlock (40P01).
+  const ordered = [...rows].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const payload = JSON.stringify(ordered, ["name", "value"]);
   const written = await guarded(t.table, () => sql.unsafe(statement, [payload]));
   const byName = new Map(written.map((r) => [String(r.name), r]));
   let inserted = 0;

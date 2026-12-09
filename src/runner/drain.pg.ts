@@ -831,7 +831,7 @@ describe("the consumer's hooks misbehave", () => {
     const tail = env.events.filter((e) => e.type.startsWith("drain."));
     expect(tail.slice(-3)).toEqual([
       { type: "drain.release_failed", source: "alpha", error: refused },
-      { type: "drain.sources_stopped", source: "beta", reason: "release-failed" },
+      { type: "drain.sources_stopped", source: "beta", reason: "release-failed", after: "alpha" },
       expect.objectContaining({ type: "drain.done", status: 1 }),
     ]);
     // beta was never claimed.
@@ -855,6 +855,7 @@ describe("the consumer's hooks misbehave", () => {
       type: "drain.sources_stopped",
       source: "beta",
       reason: "release-failed",
+      after: "alpha",
     });
     expect(await env.row("beta:1")).toMatchObject({ claimed: false });
   });

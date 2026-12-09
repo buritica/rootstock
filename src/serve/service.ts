@@ -135,9 +135,13 @@ const UA_MAX = 200;
 const MCP_PROTOCOL_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
- * A JWKS answer read once and replayed; `keep`: a 200 that sets no cookie.
- * Each replay hands `body` and `headers` to `new Response`, which copies
- * both; a kept answer's replay sets its cache-control from the TTL left.
+ * A JWKS answer read once and replayed to every request that shared the read.
+ * The read is built from JWKS_READ_HEADERS, never the caller's headers, so
+ * the answer is nobody's in particular; `set-cookie` is still dropped from
+ * the replay, so one Set-Cookie never reaches every waiter. `keep`: a 200
+ * that set no cookie and does not vary on origin or cookie (or `*`). Each
+ * replay hands `body` and `headers` to `new Response`, which copies both; a
+ * kept answer's replay sets its cache-control from the TTL left.
  */
 interface KeptAnswer {
   status: number;
@@ -147,14 +151,25 @@ interface KeptAnswer {
   keep: boolean;
 }
 
+/** The shared JWKS read's only header: Better Auth's JWKS handler reads none. */
+const JWKS_READ_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+  accept: "application/json",
+});
+
+/** A `vary` that makes the answer depend on who asked. */
+const CALLER_VARY = /(^|,)\s*(origin|cookie|\*)\s*(,|$)/i;
+
 /** Reads `res` once into a replayable answer, marked `keep` when it may be kept. */
 async function readAnswer(res: Response): Promise<KeptAnswer> {
+  const headers = new Headers(res.headers);
+  const cookie = headers.has("set-cookie");
+  headers.delete("set-cookie");
   return {
     status: res.status,
     statusText: res.statusText,
-    headers: new Headers(res.headers),
+    headers,
     body: await res.arrayBuffer(),
-    keep: res.status === 200 && !res.headers.has("set-cookie"),
+    keep: res.status === 200 && !cookie && !CALLER_VARY.test(res.headers.get("vary") ?? ""),
   };
 }
 
@@ -165,8 +180,9 @@ interface JwksEntry {
   expiresAt?: number;
 }
 
-/** The most a JWKS GET joins a read already in flight, whatever the TTL. */
+/** The most and least a JWKS GET joins a read already in flight, whatever the TTL. */
 const JWKS_JOIN_MAX_MS = 10_000;
+const JWKS_JOIN_MIN_MS = 1_000;
 
 type Faces = { bearer: boolean; oauth: boolean };
 const ALL_FACES: Faces = Object.freeze({ bearer: true, oauth: true });
@@ -406,8 +422,9 @@ export function createMcpService(o: McpServiceOptions): McpService {
    */
   const jwksCache = new Map<string, JwksEntry>();
   // A read in flight longer than this is not joined: a hung upstream read
-  // would otherwise hold every later JWKS GET forever.
-  const jwksJoinMs = Math.min(jwksTtl, JWKS_JOIN_MAX_MS);
+  // would otherwise hold every later JWKS GET forever. Floored, so a tiny TTL
+  // still shares a slow read instead of sending every miss upstream.
+  const jwksJoinMs = Math.min(Math.max(jwksTtl, JWKS_JOIN_MIN_MS), JWKS_JOIN_MAX_MS);
   const delegated =
     profile.delegated === false
       ? null
@@ -627,9 +644,11 @@ export function createMcpService(o: McpServiceOptions): McpService {
    * A JWKS GET under profile.jwksCacheMs: the kept 200 while it is fresh,
    * else one upstream read that concurrent misses share. A read in flight
    * for `jwksJoinMs` or longer is abandoned to its own waiters and a fresh
-   * one started. The read runs on a copy of the request without its signal,
-   * so one caller's abort does not reject the others. Each request logs its
-   * own serve.auth_request; a read that throws rejects every waiter.
+   * one started (serve.jwks_read_abandoned). The read is a GET of the same
+   * URL with JWKS_READ_HEADERS and no signal: no caller's headers reach it,
+   * and one caller's abort does not reject the others. Each request logs its
+   * own serve.auth_request, with `cached: true` when it was served from a
+   * kept 200; a read that throws rejects every waiter.
    */
   const cachedJwks = async (
     req: Request,
@@ -639,11 +658,12 @@ export function createMcpService(o: McpServiceOptions): McpService {
   ): Promise<Response> => {
     const now = clock.monotonic();
     let entry = jwksCache.get(pathname);
-    if (
-      entry === undefined ||
-      (entry.expiresAt === undefined ? now - entry.startedAt >= jwksJoinMs : now >= entry.expiresAt)
-    ) {
-      const upstream = new Request(req.url, { method: req.method, headers: req.headers });
+    const cached = entry?.expiresAt !== undefined && now < entry.expiresAt;
+    const inFlight = entry !== undefined && entry.expiresAt === undefined;
+    const ageMs = entry === undefined ? 0 : now - entry.startedAt;
+    if (entry === undefined || (inFlight ? ageMs >= jwksJoinMs : !cached)) {
+      if (inFlight) log("serve.jwks_read_abandoned", { pathname, ageMs: Math.round(ageMs) });
+      const upstream = new Request(req.url, { method: "GET", headers: JWKS_READ_HEADERS });
       const read = auth.handle(upstream).then(readAnswer);
       const e: JwksEntry = { read, startedAt: now };
       entry = e;
@@ -668,7 +688,13 @@ export function createMcpService(o: McpServiceOptions): McpService {
       headers.set("cache-control", `public, max-age=${Math.floor(left / 1000)}`);
     }
     const res = new Response(a.body, { status: a.status, statusText: a.statusText, headers });
-    log("serve.auth_request", { method: req.method, sourceKey, pathname, status: res.status });
+    log("serve.auth_request", {
+      method: req.method,
+      sourceKey,
+      pathname,
+      status: res.status,
+      ...(cached ? { cached: true } : {}),
+    });
     return res;
   };
 
@@ -699,7 +725,11 @@ export function createMcpService(o: McpServiceOptions): McpService {
     return auth.asset(pathname) ?? undefined;
   }
 
-  function delegatedOf(req: Request, caller: Caller): RequestContext["delegated"] {
+  function delegatedOf(
+    req: Request,
+    caller: Caller,
+    idField: { requestId?: string },
+  ): RequestContext["delegated"] {
     const d = delegated;
     if (d === null) return { onBehalfOf: null, turnId: null };
     const read = (spec: { header: string; shape: RegExp }): string | null => {
@@ -714,7 +744,12 @@ export function createMcpService(o: McpServiceOptions): McpService {
             ? "malformed"
             : null;
       if (reason === null) return value;
-      log("serve.delegated_header_ignored", { caller: caller.name, header: spec.header, reason });
+      log("serve.delegated_header_ignored", {
+        caller: caller.name,
+        ...idField,
+        header: spec.header,
+        reason,
+      });
       return null;
     };
     return { onBehalfOf: read(d.onBehalfOf), turnId: read(d.turnId) };
@@ -840,9 +875,19 @@ export function createMcpService(o: McpServiceOptions): McpService {
         try {
           const got: unknown = await o.resolveScopes(claims);
           if (Array.isArray(got) && got.every((v) => typeof v === "string")) extra = got;
-          else log("serve.scope_resolve_failed", { caller: sub, errorClass: "NotAStringArray" });
+          else {
+            log("serve.scope_resolve_failed", {
+              caller: sub,
+              ...idField,
+              errorClass: "NotAStringArray",
+            });
+          }
         } catch (err) {
-          log("serve.scope_resolve_failed", { caller: sub, errorClass: className(err) });
+          log("serve.scope_resolve_failed", {
+            caller: sub,
+            ...idField,
+            errorClass: className(err),
+          });
         }
       }
       return extra.length === 0
@@ -918,7 +963,7 @@ export function createMcpService(o: McpServiceOptions): McpService {
           caller,
           requestId: requestId ?? o.randomId(),
           request: { headers: r.headers, url },
-          delegated: delegatedOf(r, caller),
+          delegated: delegatedOf(r, caller, idField),
           client: clientOf(r.headers),
         });
         const fields = (): Readonly<Record<string, unknown>> => {
