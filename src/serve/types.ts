@@ -122,7 +122,11 @@ export interface StoppableServer {
  */
 export type MethodAnswer = "405-first" | "auth-then-405" | "auth-then-entry";
 
-/** Every field is required: a profile states each consumer's behaviour, never a default. */
+/**
+ * Every field but the optional switches added after 0.16.0 is required: a
+ * profile states each consumer's behaviour, never a default. Each optional
+ * switch, absent, keeps 0.16.0's behaviour.
+ */
 export interface ServeProfile {
   id: string;
   /** "/mcp" */
@@ -196,6 +200,24 @@ export interface ServeProfile {
   };
   /** serve.* event → the consumer's name; identity when absent. */
   logNames: Readonly<Record<string, string>>;
+  /**
+   * true: the lines that end an MCP-path exchange (`serve.request`,
+   * `serve.request_failed`, `serve.bad_request`, `serve.unauthorized`,
+   * `serve.auth_threw`) carry `requestId`, the id the tools see as
+   * `ctx.requestId`, minted as the exchange starts so a refusal's line has
+   * one too. Absent or false: no requestId on any line (0.16.0). Added in 0.17.0.
+   */
+  logRequestId?: boolean;
+  /**
+   * Milliseconds the JWKS route's answer is kept in memory (each
+   * `authPrefixes.api` prefix + `jwks`, GET only). 0 or absent: every hit
+   * reaches the auth layer (0.16.0). Above 0: one upstream read per TTL,
+   * concurrent misses share that read, an answer other than a 200 (or one
+   * that sets a cookie) is never kept, and each 200 served goes out with
+   * `Cache-Control: public, max-age=<floor(ms / 1000)>`. A rotated key is
+   * visible to verifiers after at most this long. An integer >= 0. Added in 0.17.0.
+   */
+  jwksCacheMs?: number;
   shutdown: { drainMs: number; forceMs: number; poolEndTimeoutS: number; flushMs: number };
 }
 

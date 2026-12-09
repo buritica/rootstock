@@ -561,7 +561,9 @@ process.on("SIGTERM", async () => {
   that differs between servers: the SDK entry (JSON transport or the
   stateless handler), which non-POST methods authenticate first, body
   limits per caller kind, the deadline, Host/Origin rules and each refusal's
-  exact bytes. Every field is required; nothing defaults.
+  exact bytes. Every field is required; nothing defaults, except the
+  optional switches added since 0.17.0 (`logRequestId`, `jwksCacheMs`),
+  whose absence keeps 0.16.0's behavior.
 - **A tool's throw can stay on the server.** `toolThrow: "generic"` answers
   a handler's throw with `{"error":"<tool> failed"}` (`isError: true`), so a
   database driver's message (SQL, parameters) never reaches the client;
@@ -592,10 +594,26 @@ process.on("SIGTERM", async () => {
 - **A deadline needs the JSON transport.** `deadlineMs` with
   `entry.kind: "handler"` is refused at `createMcpService`; set it to null
   there.
-- **No `serve.started` line, no request id.** The service logs no start
-  line and `serve.request` carries no request id, because either would move
-  a consumer's existing log goldens. `hooks.requestFields` adds fields of
-  your own.
+- **No `serve.started` line; a request id only when asked.** The service
+  logs no start line, and by default `serve.request` carries no request id,
+  because either would move a consumer's existing log goldens.
+  `profile.logRequestId: true` (0.17.0) puts `requestId` (the tools'
+  `ctx.requestId`, minted as the exchange starts) on the lines that end an
+  MCP-path exchange: `serve.request`, `serve.request_failed`,
+  `serve.bad_request`, `serve.unauthorized` and `serve.auth_threw`.
+  `hooks.requestFields` adds fields of your own.
+- **Severity is a lookup, not a field.** Log payloads carry no level.
+  `eventSeverity(event)` (from `serve` or `usage`, 0.17.0) answers `"error"`
+  for `ERROR_EVENTS` (a lost answer, record or send: `serve.request_failed`,
+  `serve.uncaught`, `serve.auth_threw`, `serve.tool_threw`,
+  `usage.sink_failed`, `usage.call_log_failed`, `usage.call_log_dropped`,
+  `usage.call_log_prune_failed`, `usage.spend_record_failed`,
+  `usage.spend_write_failed`, `auth.magic_link_send_failed`), `"warn"` for a
+  degraded path that lost nothing (a probe failing, a rate limit, a scope
+  resolve falling back) and `"info"` otherwise. Call it with rootstock's
+  name: an event renamed through `logNames` is not recognized.
+- **`resolveScopes` runs after the serving check** (0.17.0): a caller over
+  its serving bucket gets the 429 without a resolve.
 - **`handle` answers `null` for a path it does not own** when the profile
   sets `passUnknown`; otherwise it answers the profile's 404. Mount
   `liveness` and `readiness` on your own routes, before `handle`.
@@ -608,7 +626,15 @@ process.on("SIGTERM", async () => {
 - **Auth routes are served for you.** With `auth`, the profile's
   `authPrefixes` (the well-known metadata and Better Auth's API, `/jwks`
   unmetered), `/login`, `/consent` and the assets go to the auth layer, and
-  `profile.mcpPath` runs `auth.verify`. `credentials` admits static bearer
+  `profile.mcpPath` runs `auth.verify`. `profile.jwksCacheMs` (0.17.0,
+  default 0, off) keeps the JWKS route's 200 in memory: one read of the
+  auth store per TTL, concurrent misses sharing it, a failed read never
+  kept, each answer sent with `Cache-Control: public, max-age=<TTL s>`; a
+  rotated key reaches verifiers after at most the TTL. Better Auth 1.7.17's
+  verifier keeps a fetched JWKS for five minutes, but its `/jwks` endpoint
+  reads the store on every hit. `defineAuth`'s `cimdFetch` (0.17.0) replaces
+  the CIMD plugin's SSRF-safe fetcher (the default), for tests or a runtime
+  with its own network boundary. `credentials` admits static bearer
   tokens ahead of OAuth. A `node:http` server that serves Better Auth itself
   (`toNodeHandler(auth.instance)`) wraps each response with
   `auth.wrapNodeAuthResponse` to get the same headers and 429 log. Better
