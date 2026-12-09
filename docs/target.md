@@ -12,8 +12,9 @@ keeps only its vocabulary beyond the core, its mappings from source records
 to graph writes, its prompts and rules, its policy numbers, its domain tools
 and its eval questions.
 
-The new layers (`src/graph`, `src/source`, `src/tools`) are not package
-exports yet. They become subpaths once this document is signed off.
+The new layers (`src/graph`, `src/source`, `src/tools`) become package
+subpaths as each lands; the first is `@buritica/rootstock/source/notion`
+(§4, Connectors).
 
 ## 1. Graph schema
 
