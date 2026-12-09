@@ -92,8 +92,12 @@ code that writes the term uses it in the apps that predate this target.
 change. One call is one list of operations inside the caller's transaction,
 and one call per transaction:
 
-1. **Check** every op against the vocabulary (kinds, edges, surfaces, role
-   rule) before touching the database. A refusal is `WriteRefusedError`.
+1. **Check** every op against the vocabulary (kinds, edges, surfaces, a
+   role stated blank) before touching the database. A refusal is
+   `WriteRefusedError`, and it and `WriteContentionError` carry `opIndex`
+   when one op raised them. Refusals that depend on stored rows (an endpoint
+   that is not active, a missing role on a new edge, an edge rule) come
+   later, from the op itself.
 2. **Lock the whole key set** the call touches, deduplicated and sorted, as
    transaction advisory locks in one statement, with `lock_timeout` bounded
    by `lockTimeoutMs`. Entities lock on `[kind, slug]`, refs on
@@ -125,18 +129,24 @@ Operations:
 | `updateEntity` | The same update for an entity that must already be active; refused when it is not |
 | `addRef` | Create or update a ref by `(surface, native_id)`; repoints it when the entity changed and answers `repointedFrom`; clears `missing_since` |
 | `relate` | Create or update one edge; `role` and `attrs` compared (a role the op does not state keeps the stored one; the role rule is asked on create). `sourceRef` is stamped on create and must name an active ref, which an `addRef` earlier in the same call provides |
-| `reconcileEdges` | Make one entity's active edges of the named types equal a desired set: the rest go first, by policy (`archive`, or `delete` with the whole row in the undo payload), then the missing ones are related |
+| `reconcileEdges` | Make one entity's active edges of the named types equal a desired set: the rest go first, by policy (`archive`, or `delete` with the whole row in the undo payload), then the missing ones are related. `edges` in the result lists the retired ones first, then one per desired edge in order |
 | `archiveEntity` | Archive, with an optional reason in the audit summary. `unlessActiveRefs` leaves an entity a ref still points at; `id` leaves a different row that has since taken the slug |
 | `unarchiveEntity` | Clear the archive stamp on one row named by id; refused when the slug has been taken since |
 | `archiveEdge`, `archiveRef` | Archive one edge between two active entities, or un-pair one ref; no active edge or ref answers `unchanged`, an endpoint that is not active is refused |
 | `propose` | Open a proposal, or answer the open one with the same type and candidates |
+
+A call is not atomic on its own. An op that is refused or fails leaves the
+ops before it written, so any throw from `apply` obliges the caller to roll
+back the transaction or the savepoint the call ran in. The handle must be
+inside a transaction: on a plain pooled handle the locks would release as
+soon as they were taken, and the call is refused.
 
 Options an app sets once:
 
 | Option | Does |
 |---|---|
 | `audit`, `lockTimeoutMs` | The audit sink on or off; the bound on every lock wait |
-| `edgeRules` | A rule per edge type, run with both endpoints locked before the edge lands. A rule that reads beyond the endpoints names a `lockKey` every `relate` and `reconcileEdges` of that type then takes. `acyclicRule` is the shipped one; no rule is on by default |
+| `edgeRules` | A rule per edge type, run with both endpoints locked before a new edge lands (an edge already there is not asked again). A rule that reads beyond the endpoints names a `lockKey` every `relate` and `reconcileEdges` of that type then takes. `acyclicRule` is the shipped one; no rule is on by default |
 | `extensions` | The app's own ops (a ledger, a curation step) in the same key set, transaction and audit sink. An extension declares its keys; a core op it runs, or an entity it reads through the unit, outside them is refused |
 | `bodyPatch` | Store a reverse patch in the audit row instead of the whole prior body |
 | `labels` | The app's own method names in refusals about a row |
@@ -373,9 +383,14 @@ numbered by its line:
   other's records; the hash's byte form needs a published test vector for
   holders in other languages.
 - Still open on the write unit: refusing model-written structural edges
-  (an edge rule does not see the actor), and the statement count per record
-  (each op reads its own rows; a door that makes one call per record pays
-  for that).
+  (an edge rule does not see the actor); the statement count per record
+  (each op reads its own rows: about 12 + 7 per related entity on a first
+  load, 8 + 3 on an unchanged one); both doors make one call per record in
+  one transaction, so a batch holds every key it touched until it commits
+  and two batches that meet in opposite order end in a bounded retry;
+  archiving an entity leaves its edges active and `archiveEdge` cannot
+  reach an edge with an archived endpoint; an entity a repoint left with no
+  ref (`repointedFrom`) is not yet retired by the doors.
 
 ## 11. Decisions (signed off 2026-12-09)
 

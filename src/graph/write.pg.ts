@@ -566,6 +566,8 @@ describe("edges", () => {
     const mark = await auditCount();
     const moved = await one(parent(p2, "delete"), oneParent, "mover");
     expect(moved.edges?.map((e) => e.change)).toEqual(["deleted", "created"]);
+    // Again, unchanged: the rule is not asked about the edge already there.
+    expect((await one(parent(p2, "delete"), oneParent)).change).toBe("unchanged");
     const audits = await auditsSince(mark);
     expect(audits.map((a) => a.action)).toEqual(["relationship.delete", "relationship.create"]);
     expect(undoOf(audits[0])).toMatchObject({
@@ -957,6 +959,43 @@ describe("locks and transactions", () => {
       }),
     ).rejects.toBeInstanceOf(WriteRefusedError);
     expect(await rows(`SELECT 1 FROM ${T("entities")} WHERE slug = $1`, [s])).toEqual([]);
+  });
+
+  test("a handle that is not inside a transaction is refused: its locks would not hold", async () => {
+    const s = slug("no-tx");
+    await expect(w.apply(tx.sql as unknown as TxSql, ACTOR, [person(s)])).rejects.toThrow(
+      /not inside a transaction/,
+    );
+    expect(await rows(`SELECT 1 FROM ${T("entities")} WHERE slug = $1`, [s])).toEqual([]);
+  });
+
+  test("an error names the op it came from, and the ops before it stay written until the caller rolls back", async () => {
+    const s = slug("half");
+    let seen = 0;
+    const refused = tx.begin(async (t: TxSql) => {
+      try {
+        await w.apply(t, ACTOR, [
+          person(s),
+          { op: "updateEntity", kind: "person", slug: "nobody-at-all", body: "x" },
+        ]);
+      } catch (err) {
+        seen = Number(
+          (
+            await t.unsafe<{ n: number }>(
+              `SELECT count(*)::int AS n FROM ${T("entities")} WHERE slug = $1`,
+              [s],
+            )
+          )[0]?.n,
+        );
+        throw err;
+      }
+    });
+    await expect(refused).rejects.toMatchObject({ name: "WriteRefusedError", opIndex: 1 });
+    expect(seen).toBe(1);
+    expect(await rows(`SELECT 1 FROM ${T("entities")} WHERE slug = $1`, [s])).toEqual([]);
+    await expect(
+      run([person(s), { op: "upsertEntity", kind: "spaceship", slug: "x", name: "X" }]),
+    ).rejects.toMatchObject({ opIndex: 1 });
   });
 
   test("with the audit sink off, the same writes leave no audit rows", async () => {

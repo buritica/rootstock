@@ -18,6 +18,11 @@
  *      `clock_timestamp()`: `now()` is frozen for a transaction, so the rows
  *      one call writes would tie and lose their order.
  *
+ * A call is not atomic on its own: an op that is refused or fails leaves the
+ * ops before it written in the caller's transaction. Any throw from `apply`
+ * obliges the caller to roll back the transaction, or the savepoint the call
+ * ran in; an error caught and swallowed commits half a call.
+ *
  * One call per transaction is the safe shape. A caller that makes several
  * calls in one transaction loses the ordering across them: it either takes the
  * whole key set first (`acquireLocks` with every call's `keysOf`) or treats
@@ -330,6 +335,8 @@ export interface WriteUnit {
 export class WriteContentionError extends Error {
   override name = "WriteContentionError";
   readonly sqlState: string | undefined;
+  /** The position in the call's ops of the op that raised it, when one did. */
+  opIndex?: number;
   constructor(message: string, sqlState: string | undefined, options?: { cause?: unknown }) {
     super(message, options);
     this.sqlState = sqlState;
@@ -339,6 +346,16 @@ export class WriteContentionError extends Error {
 /** An op that cannot apply: an endpoint that is not there, a term outside the vocabulary. */
 export class WriteRefusedError extends Error {
   override name = "WriteRefusedError";
+  /** The position in the call's ops of the op that was refused, when one was. */
+  opIndex?: number;
+}
+
+/** Stamps one of the unit's own errors with the op it came from. */
+function at(err: unknown, opIndex: number): unknown {
+  if (err instanceof WriteRefusedError || err instanceof WriteContentionError) {
+    err.opIndex ??= opIndex;
+  }
+  return err;
 }
 
 const CONTENTION = new Set([
@@ -382,9 +399,12 @@ export function sortLockKeys(keys: readonly LockKey[]): LockKey[] {
     }
     unique.set(JSON.stringify(key), { text: keyText(key), key });
   }
-  return [...unique.values()]
-    .sort((a, b) => (a.text < b.text ? -1 : a.text > b.text ? 1 : 0))
-    .map((entry) => entry.key);
+  // By text, then by the exact form: two keys that read the same must still
+  // come out in one order from every caller.
+  const order = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  return [...unique.entries()]
+    .sort(([ja, a], [jb, b]) => order(a.text, b.text) || order(ja, jb))
+    .map(([, entry]) => entry.key);
 }
 
 function checkTimeout(label: string, timeoutMs: number): void {
@@ -403,7 +423,7 @@ function checkTimeout(label: string, timeoutMs: number): void {
  */
 async function takeLocks(tx: Sql, keys: readonly LockKey[], timeoutMs: number): Promise<void> {
   const ordered = sortLockKeys(keys);
-  const [settings] = await tx.unsafe<{ isolation: string }>(
+  const [settings] = await tx.unsafe<{ timeout: string; isolation: string }>(
     "SELECT set_config('lock_timeout', $1, true) AS timeout, current_setting('transaction_isolation') AS isolation",
     [`${timeoutMs}ms`],
   );
@@ -415,11 +435,13 @@ async function takeLocks(tx: Sql, keys: readonly LockKey[], timeoutMs: number): 
   const first = ordered[0];
   const last = ordered[ordered.length - 1];
   if (first === undefined || last === undefined) return;
+  let held: { timeout: string } | undefined;
   try {
     // The sorted subquery fixes the order: the outer scan takes each row's
     // lock as it reads it.
-    await tx.unsafe(
-      `SELECT count(pg_advisory_xact_lock(hashtext(k)::int, hashtext(s)::int))
+    [held] = await tx.unsafe<{ timeout: string }>(
+      `SELECT count(pg_advisory_xact_lock(hashtext(k)::int, hashtext(s)::int)) AS taken,
+              current_setting('lock_timeout') AS timeout
          FROM (SELECT t.key->>0 AS k, t.key->>1 AS s
                  FROM jsonb_array_elements($1::text::jsonb) WITH ORDINALITY AS t(key, o)
                 ORDER BY t.o) AS ordered_keys`,
@@ -437,6 +459,14 @@ async function takeLocks(tx: Sql, keys: readonly LockKey[], timeoutMs: number): 
       `write: gave up waiting ${timeoutMs}ms for the lock on ${what} — another writer holds it. ${CONTRACT_NOTE}`,
       code,
       { cause: err },
+    );
+  }
+  // The timeout was set for the transaction. If the next statement no longer
+  // sees it, there is no transaction: each statement committed on its own,
+  // and the locks just taken are already released.
+  if (held?.timeout !== settings.timeout) {
+    throw new WriteRefusedError(
+      "write: this handle is not inside a transaction — the locks were released as soon as they were taken. Open a transaction and pass its handle.",
     );
   }
 }
@@ -1006,12 +1036,14 @@ export function writeUnit(input: GraphSpec, options: WriteUnitOptions): WriteUni
     ].filter((field): field is string => field !== null);
     if (changed.length === 0 && !op.touch) return { op: op.op, id: prior.id, change: "unchanged" };
 
-    await c.tx.unsafe(`UPDATE ${E} SET ${sets.join(", ")} WHERE id = ${id}::uuid`, b.params);
-
+    // Before the write: a patch function that throws must not leave a changed
+    // row without its audit row.
     const patch =
       bodyChanged && options.bodyPatch
         ? options.bodyPatch(`${op.kind}/${op.slug}`, prior.body ?? "", op.body ?? "")
         : undefined;
+    await c.tx.unsafe(`UPDATE ${E} SET ${sets.join(", ")} WHERE id = ${id}::uuid`, b.params);
+
     // Without a patch function the prior body rides along when it changed. A
     // null prior body always does: a patch cannot say "there was none".
     const carryBody = prior.body === null || (bodyChanged && patch === undefined);
@@ -1168,9 +1200,6 @@ export function writeUnit(input: GraphSpec, options: WriteUnitOptions): WriteUni
   ): Promise<{ id: string; change: Change }> {
     const mode = edge.attrsMode ?? "merge";
     const unset = edge.attrsUnset ?? [];
-    const rule = own(rules, edge.relType);
-    if (rule) await rule.check(c.tx, { source, target, relType: edge.relType });
-
     const existing = await findActiveEdge(c.tx, source.id, target.id, edge.relType);
     const arrow = `${source.slug} -[${edge.relType}]-> ${target.slug}`;
     if (existing) {
@@ -1209,6 +1238,9 @@ export function writeUnit(input: GraphSpec, options: WriteUnitOptions): WriteUni
     if (roleMissing(edge.relType, edge.role, source, target)) {
       throw needsRole(edge.relType, source, target);
     }
+    // Only an edge that is about to land: a rule that counts the source's
+    // edges would otherwise refuse the one already there on every re-run.
+    await own(rules, edge.relType)?.check(c.tx, { source, target, relType: edge.relType });
     const b = binder();
     const columns = ["source_id", "target_id", "rel_type", "role", "attrs", "actor"];
     const values = [
@@ -1634,25 +1666,34 @@ export function writeUnit(input: GraphSpec, options: WriteUnitOptions): WriteUni
     keysOf,
     async apply(tx, actor, ops) {
       if (actor.trim() === "") throw new WriteRefusedError("actor is required");
-      for (const op of ops) check(op);
+      for (const [i, op] of ops.entries()) {
+        try {
+          check(op);
+        } catch (err) {
+          throw at(err, i);
+        }
+      }
       await takeLocks(tx, ops.flatMap(keysOf), options.lockTimeoutMs);
       const c: Call = { tx, actor };
       const results: OpResult[] = [];
-      for (const op of ops) {
+      for (const [i, op] of ops.entries()) {
         try {
           results.push(await applyOp(c, op));
         } catch (err) {
           // Already ours: re-wrapping would bury the specific message.
-          if (err instanceof WriteContentionError) throw err;
+          if (err instanceof WriteContentionError) throw at(err, i);
           const code = contentionCode(err);
-          if (code === undefined) throw err;
+          if (code === undefined) throw at(err, i);
           // Row-level contention inside the op: the same story as a lock
           // wait, and the caller needs the same advice, never the raw driver
           // text.
-          throw new WriteContentionError(
-            `write: the database gave up on this transaction under contention (SQLSTATE ${code}). ${CONTRACT_NOTE}`,
-            code,
-            { cause: err },
+          throw at(
+            new WriteContentionError(
+              `write: the database gave up on this transaction under contention (SQLSTATE ${code}). ${CONTRACT_NOTE}`,
+              code,
+              { cause: err },
+            ),
+            i,
           );
         }
       }
