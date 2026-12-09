@@ -24,7 +24,9 @@ import {
   isJsonContentType,
   isLegacyRequest,
   McpServer,
+  PROTOCOL_VERSION_META_KEY,
   readRequestBody,
+  SUPPORTED_PROTOCOL_VERSIONS,
   WebStandardStreamableHTTPServerTransport,
 } from "@modelcontextprotocol/server";
 import * as bodies from "./bodies.ts";
@@ -223,6 +225,34 @@ function parseBody(text: string | undefined): unknown {
 function acceptOk(r: Request): boolean {
   const accept = r.headers.get("accept");
   return accept?.includes("application/json") === true && accept.includes("text/event-stream");
+}
+
+/**
+ * Whether the transport entry hands this request to the SDK's modern leg:
+ * the SDK would not serve it as 2025-era, and the client says it speaks a
+ * later revision (the per-request envelope claim, or the header). A body the
+ * SDK's validation ladder rejects without either (an empty batch, a
+ * malformed message) stays with the transport, whose answers are pinned.
+ */
+async function isModernRequest(r: Request, parsed: unknown): Promise<boolean> {
+  if (parsed === UNPARSABLE || (await isLegacyRequest(r, parsed))) return false;
+  if (headerClaimsModern(r)) return true;
+  const claims = (m: unknown) => {
+    const meta = (m as { params?: { _meta?: unknown } } | null)?.params?._meta;
+    return typeof meta === "object" && meta !== null && PROTOCOL_VERSION_META_KEY in meta;
+  };
+  return Array.isArray(parsed) ? parsed.some(claims) : claims(parsed);
+}
+
+/**
+ * Whether the MCP-Protocol-Version header names a revision past the 2025
+ * era (2026-07-28 on). Only such a request may skip the transport entry's
+ * pre-body Accept check: a 2025-era client never sends one, so its answers
+ * keep their order and bytes.
+ */
+function headerClaimsModern(r: Request): boolean {
+  const v = r.headers.get("mcp-protocol-version");
+  return v !== null && MCP_PROTOCOL_SHAPE.test(v) && !SUPPORTED_PROTOCOL_VERSIONS.includes(v);
 }
 
 function validate(o: McpServiceOptions): void {
@@ -464,40 +494,52 @@ export function createMcpService(o: McpServiceOptions): McpService {
       authInfo,
     });
 
-    if (kind === "handler") {
-      const limits = Object.values(profile.bodyLimit).filter((v): v is number => v !== null);
-      // A factory throw, or any other fault the entry reports, is kept on the
-      // exchange (the latest wins: an early report can be a benign
-      // rejection): the entry's own 500 then becomes serve's (bodies.internal
-      // and serve.request_failed), on the legacy leg as on the modern one.
-      const report = (err: unknown) => {
-        const x = exchange.getStore();
-        if (x !== undefined) x.failure = { err };
-      };
+    const limits = Object.values(profile.bodyLimit).filter((v): v is number => v !== null);
+    // A factory throw, or any other fault the SDK handler reports, is kept on
+    // the exchange (the latest wins: an early report can be a benign
+    // rejection): the handler's own 500 then becomes serve's (bodies.internal
+    // and serve.request_failed), on the legacy leg as on the modern one.
+    const report = (err: unknown) => {
+      const x = exchange.getStore();
+      if (x !== undefined) x.failure = { err };
+    };
+    const sdkHandler = (legacy: "stateless" | "reject") => {
       const handler = createMcpHandler(
         async () => {
           const x = exchange.getStore();
           if (x === undefined)
             throw new Error("rootstock serve: the MCP handler ran outside a request");
           try {
-            return await buildServer(x);
+            const server = await buildServer(x);
+            // Past the transport entry's deadline the answer is already sent: no tool may start.
+            if (x.timedOut()) throw new Error("rootstock serve: the deadline passed");
+            return server;
           } catch (err) {
             report(err);
             throw err;
           }
         },
         {
-          legacy: "stateless",
+          legacy,
           onerror: report,
+          // The transport entry answers JSON only, and its deadline bounds
+          // the whole answer, never just the time to headers.
+          ...(legacy === "reject" ? { responseMode: "json" as const } : {}),
           ...(limits.length > 0 ? { maxRequestBodySize: Math.max(...limits) } : {}),
         },
       );
+      const run: Entry["run"] = async (req, x, parsedBody, authInfo) => {
+        const res = await exchange.run(x, () => handler.fetch(req, optsOf(parsedBody, authInfo)));
+        if (res.status === 500 && x.failure !== undefined) throw x.failure.err;
+        return res;
+      };
+      return { run, close: () => handler.close() };
+    };
+
+    if (kind === "handler") {
+      const handler = sdkHandler("stateless");
       return {
-        async run(req, x, parsedBody, authInfo) {
-          const res = await exchange.run(x, () => handler.fetch(req, optsOf(parsedBody, authInfo)));
-          if (res.status === 500 && x.failure !== undefined) throw x.failure.err;
-          return res;
-        },
+        run: handler.run,
         preBody: contentType,
         // An unparsable or 2025-era body goes to the legacy leg, whose
         // transport checks Accept before anything else.
@@ -506,11 +548,18 @@ export function createMcpService(o: McpServiceOptions): McpService {
             ? notAcceptable()
             : undefined,
         tooLarge,
-        close: () => handler.close(),
+        close: handler.close,
       };
     }
+    // The transport entry serves 2025-era requests itself, as it always has,
+    // and hands a 2026-07-28 request (one carrying the per-request envelope)
+    // to the SDK's modern-only handler, which the transport alone answers 400.
+    const modernLeg = sdkHandler("reject");
     return {
       async run(req, x, parsedBody, authInfo) {
+        if (parsedBody !== undefined && (await isModernRequest(req, parsedBody))) {
+          return modernLeg.run(req, x, parsedBody, authInfo);
+        }
         let server: McpServer | undefined;
         // Past the deadline the answer is already sent: no tool may start.
         const expired = () => bodies.internal(profile.bodies.internal);
@@ -532,9 +581,16 @@ export function createMcpService(o: McpServiceOptions): McpService {
           }
         }
       },
-      preBody: (r) => (acceptOk(r) ? contentType(r) : notAcceptable()),
-      afterParse: async () => undefined,
+      preBody: (r) => (acceptOk(r) || headerClaimsModern(r) ? contentType(r) : notAcceptable()),
+      // Only a request whose header claimed a modern revision reaches here
+      // without the Accept; a 2025-era body among those still answers 406.
+      afterParse: async (r, parsed) =>
+        !acceptOk(r) && (parsed === UNPARSABLE || (await isLegacyRequest(r, parsed)))
+          ? notAcceptable()
+          : undefined,
       tooLarge,
+      // null keeps serve.stopped's entryClosed "none" for this entry: the
+      // modern leg answers JSON, and server.stop(true) ends any listen stream.
       close: null,
     };
   }
