@@ -1,6 +1,15 @@
 # Publishes @buritica/rootstock to npm when a v* tag is pushed. Tags are
 # immutable (repo ruleset), so a published version can never drift from its tag.
 #
+# Nobody needs to push the tag: when a merge to main raises the package.json
+# version, the `tag` job finds the commit that raised it (never the pushed
+# head; scripts/release-target.ts), runs lint, typecheck and test there,
+# creates the annotated tag on that commit and dispatches this workflow on the
+# tag. A tag created with GITHUB_TOKEN starts no push run, so the dispatch is
+# what publishes; the `publish` job then runs exactly as for a hand-pushed tag.
+# A hand-pushed tag still works. Re-running a failed `tag` run is safe: a tag
+# already on the bump commit is reused and npm skips a published version.
+#
 # Auth is npm trusted publishing: GitHub's OIDC token proves this workflow in
 # this repo is the publisher. No npm token exists anywhere, and the package is
 # set to disallow token publishes. Provenance is attached automatically.
@@ -9,26 +18,117 @@ name: Release
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    # Branch pushes only; GitHub does not apply path filters to tag pushes.
+    paths: [package.json]
+  # On a tag: publish it (what the `tag` job uses). On main: look at the head
+  # commit for a bump, to retry by hand.
+  workflow_dispatch:
 
 concurrency:
-  group: release-${{ github.ref }}
+  # One run per tag; one per main commit, so a burst of merges never cancels
+  # a pending bump run.
+  group: release-${{ github.ref_type == 'tag' && github.ref || github.sha }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
-  publish:
+  tag:
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: read
+      contents: write # create the tag
+      actions: write # dispatch this workflow on it
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          # No token left in .git/config for the install and test steps.
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.4"
+
+      - name: Find the version bump in this push
+        id: target
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          cp scripts/release-target.ts "${RUNNER_TEMP}/release-target.ts"
+          bun "${RUNNER_TEMP}/release-target.ts" --sha "${GITHUB_SHA}" --before "${BEFORE}" \
+            --message-file "${RUNNER_TEMP}/tag-message.md"
+
+      - name: Check out the bump commit
+        if: ${{ steps.target.outputs.release == 'true' }}
+        env:
+          SHA: ${{ steps.target.outputs.sha }}
+        run: git checkout --detach "${SHA}"
+      - if: ${{ steps.target.outputs.create == 'true' }}
+        run: bun install --frozen-lockfile
+      # The tag is immutable: never cut it from a tree CI would reject.
+      - if: ${{ steps.target.outputs.create == 'true' }}
+        run: bun run lint
+      - if: ${{ steps.target.outputs.create == 'true' }}
+        run: bun run typecheck
+      - if: ${{ steps.target.outputs.create == 'true' }}
+        run: bun test
+
+      # The version's CHANGELOG section is the tag message, when the bump
+      # commit can print one; the default from release-target.ts otherwise.
+      - name: Tag message from the changelog
+        if: ${{ steps.target.outputs.create == 'true' && hashFiles('scripts/release-notes.ts') != '' }}
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+        run: bun scripts/release-notes.ts "${TAG#v}" > "${RUNNER_TEMP}/tag-message.md"
+
+      - name: Create the annotated tag on the bump commit
+        if: ${{ steps.target.outputs.create == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.target.outputs.tag }}
+          SHA: ${{ steps.target.outputs.sha }}
+        run: |
+          object="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags" \
+            -f tag="${TAG}" -F message=@"${RUNNER_TEMP}/tag-message.md" \
+            -f object="${SHA}" -f type=commit \
+            -f 'tagger[name]=github-actions[bot]' \
+            -f 'tagger[email]=41898282+github-actions[bot]@users.noreply.github.com' \
+            -q .sha)"
+          if gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${TAG}" -f sha="${object}" >/dev/null; then
+            echo "created ${TAG} at ${SHA}"; exit 0
+          fi
+          # The ref exists after all (another run won): fine only if it is the
+          # bump commit.
+          git fetch --quiet origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          at="$(git rev-parse "refs/tags/${TAG}^{commit}")"
+          if [ "${at}" != "${SHA}" ]; then
+            echo "${TAG} exists at ${at}, not at the bump commit ${SHA}"; exit 1
+          fi
+          echo "${TAG} already at ${SHA}"
+
+      - name: Publish the tag
+        if: ${{ steps.target.outputs.release == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.target.outputs.tag }}
+        run: gh workflow run release.yml --repo "${GITHUB_REPOSITORY}" --ref "${TAG}"
+
+  publish:
+    if: ${{ github.ref_type == 'tag' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # the GitHub release
       id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           # Full history, so the tagged commit can be checked against main.
           fetch-depth: 0
+          persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: "1.4.4"
@@ -99,3 +199,18 @@ jobs:
             fi
           done
           echo "publish conflicted but ${pkg} never appeared on the registry"; exit 1
+
+      # The GitHub release carries the tag message (the version's CHANGELOG
+      # section). Only after npm has the version; skipped when it exists.
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "release ${GITHUB_REF_NAME} exists; nothing to do."; exit 0
+          fi
+          # Re-fetch the tag itself: a checkout can leave a lightweight copy.
+          git fetch --quiet --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          git for-each-ref --format='%(contents)' "refs/tags/${GITHUB_REF_NAME}" > "${RUNNER_TEMP}/notes.md"
+          gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" \
+            --verify-tag --notes-file "${RUNNER_TEMP}/notes.md" --title "${GITHUB_REF_NAME}"
