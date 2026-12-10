@@ -6,10 +6,12 @@
 import type { Sql } from "../db/index.ts";
 import {
   allThenAny,
-  cutLeg,
+  type Fragment,
+  type LegStrategy,
   type LexicalForm,
   lexicalRanked,
   reciprocalRankFusion,
+  runLegs,
   sql,
   trusted,
   tsquery,
@@ -135,84 +137,122 @@ function toHit(r: HitRow): Hit {
   };
 }
 
-export async function search(
-  db: Sql,
-  input: GraphSpec,
-  query: string,
-  opts: SearchOptions,
-): Promise<SearchResult> {
-  const spec = graphSpec(input);
+/** What every built-in graph leg reads: the graph, the query and the kind filter. */
+export interface GraphLegInput {
+  readonly db: Sql;
+  readonly spec: GraphSpec;
+  readonly query: string;
+  readonly kinds?: readonly string[];
+}
+
+function kindFilterOf(kinds: readonly string[] | undefined) {
+  const k = JSON.stringify(kinds ?? []);
+  return sql`(jsonb_array_length(${k}::text::jsonb) = 0 OR e.kind IN (SELECT jsonb_array_elements_text(${k}::text::jsonb)))`;
+}
+
+/** A lexical leg's side: the form that ran (`any` is the weaker signal). */
+export interface LexicalSide {
+  readonly mode: LexicalForm;
+}
+
+function lexicalLeg(
+  input: GraphLegInput,
+  lexical: SearchOptions["lexical"],
+  statement: (form: LexicalForm, take: number) => Fragment,
+): LegStrategy<object, Hit, LexicalSide> {
+  return {
+    run: async (_ctx, take) => {
+      const run = await allThenAny(
+        (form) => {
+          const f = statement(form, take);
+          return input.db.unsafe<HitRow>(f.text, f.params);
+        },
+        { prefer: lexical },
+      );
+      return { rows: run.items.map(toHit), side: { mode: run.mode } };
+    },
+  };
+}
+
+/** Built-in leg: entities whose name and description match the query (target tables). */
+export function entityLexicalLeg(
+  input: GraphLegInput,
+  lexical?: SearchOptions["lexical"],
+): LegStrategy<object, Hit, LexicalSide> {
+  const spec = graphSpec(input.spec);
+  const E = table(spec, "entities");
+  return lexicalLeg(input, lexical, (form, take) =>
+    lexicalRanked({
+      select: sql`e.id AS entity_id, e.kind, e.slug, e.name`,
+      from: sql`${trusted(E)} e`,
+      documents: documents(spec, "e", form, input.query),
+      where: sql`e.archived_at IS NULL AND ${kindFilterOf(input.kinds)}`,
+      rankAs: "score",
+      tiebreak: sql`e.id`,
+      limit: take,
+    }),
+  );
+}
+
+/** Built-in leg: chunks whose text matches the query, each hit with its passage (target tables). */
+export function passageLexicalLeg(
+  input: GraphLegInput,
+  lexical?: SearchOptions["lexical"],
+): LegStrategy<object, Hit, LexicalSide> {
+  const spec = graphSpec(input.spec);
+  const E = table(spec, "entities");
+  const C = table(spec, "chunks");
+  return lexicalLeg(input, lexical, (form, take) =>
+    lexicalRanked({
+      select: sql`e.id AS entity_id, e.kind, e.slug, e.name, c.idx, c.text, c.char_start, c.char_end`,
+      from: sql`${trusted(C)} c JOIN ${trusted(E)} e ON e.id = c.entity_id`,
+      documents: documents(spec, "c", form, input.query),
+      where: sql`e.archived_at IS NULL AND ${kindFilterOf(input.kinds)}`,
+      rankAs: "score",
+      tiebreak: sql`e.id, c.idx`,
+      limit: take,
+    }),
+  );
+}
+
+/** A vector leg's side: false when the query could not be embedded (the list is then empty). */
+export interface VectorSide {
+  readonly queryEmbedded: boolean;
+}
+
+/**
+ * Built-in leg: chunks nearest the query's vector (target tables). Does not
+ * run (null) without an embedder; an embedder with the wrong width throws.
+ * A failed embed is reported to `onEmbedError` and answers an empty list
+ * with `queryEmbedded: false`, so the lexical legs still answer.
+ */
+export function vectorLeg(
+  input: GraphLegInput,
+  embedder: Embedder | null,
+  onEmbedError?: (error: unknown) => void,
+): LegStrategy<object, Hit, VectorSide> {
+  const spec = graphSpec(input.spec);
   const E = table(spec, "entities");
   const C = table(spec, "chunks");
   const V = table(spec, "chunk_embeddings");
-  const kinds = JSON.stringify(opts.kinds ?? []);
-  const kindFilter = sql`(jsonb_array_length(${kinds}::text::jsonb) = 0 OR e.kind IN (SELECT jsonb_array_elements_text(${kinds}::text::jsonb)))`;
-  const take = opts.limit + 1;
-  const statements = {
-    entities: (form: LexicalForm) =>
-      lexicalRanked({
-        select: sql`e.id AS entity_id, e.kind, e.slug, e.name`,
-        from: sql`${trusted(E)} e`,
-        documents: documents(spec, "e", form, query),
-        where: sql`e.archived_at IS NULL AND ${kindFilter}`,
-        rankAs: "score",
-        tiebreak: sql`e.id`,
-        limit: take,
-      }),
-    passages: (form: LexicalForm) =>
-      lexicalRanked({
-        select: sql`e.id AS entity_id, e.kind, e.slug, e.name, c.idx, c.text, c.char_start, c.char_end`,
-        from: sql`${trusted(C)} c JOIN ${trusted(E)} e ON e.id = c.entity_id`,
-        documents: documents(spec, "c", form, query),
-        where: sql`e.archived_at IS NULL AND ${kindFilter}`,
-        rankAs: "score",
-        tiebreak: sql`e.id, c.idx`,
-        limit: take,
-      }),
-  };
-  const legs: Record<string, readonly Hit[]> = {};
-  const truncated: Record<string, boolean> = {};
-  const lexicalMode: Record<string, LexicalForm> = {};
-  for (const [leg, statement] of Object.entries(statements)) {
-    const run = await allThenAny(
-      (form) => {
-        const f = statement(form);
-        return db.unsafe<HitRow>(f.text, f.params);
-      },
-      { prefer: opts.lexical },
-    );
-    const cut = cutLeg(run.items, opts.limit);
-    legs[leg] = cut.items.map(toHit);
-    truncated[leg] = cut.truncated;
-    lexicalMode[leg] = run.mode;
-  }
-  let queryEmbedded: boolean | null = null;
-  const [counts] = await db.unsafe<{ chunks: number; embedded: number }>(
-    `SELECT (SELECT count(*) FROM ${C} c JOIN ${E} e ON e.id = c.entity_id AND e.archived_at IS NULL)::int AS chunks,
-            (SELECT count(*) FROM ${V} v JOIN ${C} c ON c.entity_id = v.entity_id AND c.idx = v.idx
-                AND c.chunk_hash = v.embedded_hash
-               JOIN ${E} e ON e.id = v.entity_id AND e.archived_at IS NULL
-              WHERE v.model = $1)::int AS embedded`,
-    [opts.embedder?.model ?? ""],
-  );
-  if (opts.embedder) {
-    if (opts.embedder.dims !== spec.dims) {
-      throw new Error(
-        `search: embedder ${opts.embedder.model} has ${opts.embedder.dims} dims, the graph ${spec.dims}`,
-      );
-    }
-    let vec: readonly number[] | undefined;
-    try {
-      [vec] = await opts.embedder.embed([query]);
-      if (vec?.length !== spec.dims || !vec.every(Number.isFinite)) {
-        throw new Error(`search: the query vector is not ${spec.dims} finite numbers`);
+  return {
+    run: async (_ctx, take) => {
+      if (!embedder) return null;
+      if (embedder.dims !== spec.dims) {
+        throw new Error(
+          `search: embedder ${embedder.model} has ${embedder.dims} dims, the graph ${spec.dims}`,
+        );
       }
-    } catch (error) {
-      vec = undefined;
-      opts.onEmbedError?.(error);
-    }
-    queryEmbedded = vec !== undefined;
-    if (vec) {
+      let vec: readonly number[] | undefined;
+      try {
+        [vec] = await embedder.embed([input.query]);
+        if (vec?.length !== spec.dims || !vec.every(Number.isFinite)) {
+          throw new Error(`search: the query vector is not ${spec.dims} finite numbers`);
+        }
+      } catch (error) {
+        onEmbedError?.(error);
+        return { rows: [], side: { queryEmbedded: false } };
+      }
       const f = vectorRanked({
         select: sql`e.id AS entity_id, e.kind, e.slug, e.name, c.idx, c.text, c.char_start, c.char_end`,
         from: sql`${trusted(V)} v JOIN ${trusted(C)} c ON c.entity_id = v.entity_id AND c.idx = v.idx
@@ -221,23 +261,84 @@ export async function search(
         column: sql`v.embedding`,
         vector: vec,
         cast: "halfvec",
-        where: sql`v.model = ${opts.embedder.model} AND e.archived_at IS NULL AND ${kindFilter}`,
+        where: sql`v.model = ${embedder.model} AND e.archived_at IS NULL AND ${kindFilterOf(input.kinds)}`,
         score: "similarity",
         scoreAs: "score",
         tiebreak: sql`e.id, c.idx`,
         limit: take,
       });
-      const cut = cutLeg(await db.unsafe<HitRow>(f.text, f.params), opts.limit);
-      legs.vector = cut.items.map(toHit);
-      truncated.vector = cut.truncated;
-    }
+      const rows = await input.db.unsafe<HitRow>(f.text, f.params);
+      return { rows: rows.map(toHit), side: { queryEmbedded: true } };
+    },
+  };
+}
+
+/** Chunks and embedded chunks of live entities: the corpus-wide coverage a search reports. */
+async function corpusCoverage(db: Sql, spec: GraphSpec, model: string) {
+  const E = table(spec, "entities");
+  const C = table(spec, "chunks");
+  const V = table(spec, "chunk_embeddings");
+  const [counts] = await db.unsafe<{ chunks: number; embedded: number }>(
+    `SELECT (SELECT count(*) FROM ${C} c JOIN ${E} e ON e.id = c.entity_id AND e.archived_at IS NULL)::int AS chunks,
+            (SELECT count(*) FROM ${V} v JOIN ${C} c ON c.entity_id = v.entity_id AND c.idx = v.idx
+                AND c.chunk_hash = v.embedded_hash
+               JOIN ${E} e ON e.id = v.entity_id AND e.archived_at IS NULL
+              WHERE v.model = $1)::int AS embedded`,
+    [model],
+  );
+  return { chunks: counts?.chunks ?? 0, embedded: counts?.embedded ?? 0 };
+}
+
+/**
+ * The default search over the target tables: the built-in legs run in
+ * order (entities, passages, the coverage count, vector) and their lists
+ * come back side by side, plus a fused list.
+ */
+export async function search(
+  db: Sql,
+  input: GraphSpec,
+  query: string,
+  opts: SearchOptions,
+): Promise<SearchResult> {
+  const spec = graphSpec(input);
+  const leg: GraphLegInput = { db, spec, query, ...(opts.kinds ? { kinds: opts.kinds } : {}) };
+  let counts = { chunks: 0, embedded: 0 };
+  const legs = await runLegs(
+    {},
+    {
+      entities: entityLexicalLeg(leg, opts.lexical),
+      passages: passageLexicalLeg(leg, opts.lexical),
+      coverage: {
+        step: async () => {
+          counts = await corpusCoverage(db, spec, opts.embedder?.model ?? "");
+        },
+      },
+      vector: vectorLeg(leg, opts.embedder, opts.onEmbedError),
+    },
+    { limit: opts.limit },
+  );
+  const lists: Record<string, readonly Hit[]> = {};
+  const truncated: Record<string, boolean> = {};
+  const lexicalMode: Record<string, LexicalForm> = {};
+  for (const name of ["entities", "passages"] as const) {
+    const a = legs[name];
+    if (!a) continue;
+    lists[name] = a.items;
+    truncated[name] = a.truncated;
+    lexicalMode[name] = a.side.mode;
+  }
+  // A failed embed leaves the vector list out, as an absent embedder does.
+  const vector = legs.vector;
+  if (vector?.side.queryEmbedded) {
+    lists.vector = vector.items;
+    truncated.vector = vector.truncated;
   }
   return {
-    legs,
-    fused: fuse(legs, opts.limit),
+    legs: lists,
+    fused: fuse(lists, opts.limit),
     truncated,
     lexicalMode,
-    coverage: { chunks: counts?.chunks ?? 0, embedded: counts?.embedded ?? 0, queryEmbedded },
+    coverage: { ...counts, queryEmbedded: vector ? vector.side.queryEmbedded : null },
   };
 }
 

@@ -27,17 +27,23 @@ export {
   type Citation,
   citationsFor,
   type EntityView,
+  entityLexicalLeg,
   fuse,
+  type GraphLegInput,
   type HistoryEntry,
   type Hit,
   history,
+  type LexicalSide,
   type Passage,
+  passageLexicalLeg,
   type ResolveResult,
   readEntity,
   resolve,
   type SearchOptions,
   type SearchResult,
   search,
+  type VectorSide,
+  vectorLeg,
 } from "./read.ts";
 export { type GraphSpec, graphSchemaSql, graphSpec, type Language } from "./schema.ts";
 export { stableJson } from "./sql.ts";

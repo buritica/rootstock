@@ -306,6 +306,22 @@ result also carries `fused` (reciprocal rank fusion by entity; each hit
 carries the best-ranked passage any leg found for it), `truncated` per leg
 and `coverage` (active chunks, embedded, whether the query was embedded).
 
+**Search is a pipeline of strategies.** The three legs above are built-in
+strategies (`entityLexicalLeg`, `passageLexicalLeg`, `vectorLeg` in `graph`),
+and `search` runs them with `runLegs` (`retrieval`). An app with its own
+tables keeps its own legs and runs them the same way: `runLegs(ctx, stages,
+{ limit, order })` asks each leg for `limit + 1` rows and cuts it back with
+`cutLeg`, so `truncated` is a fact; a leg that answers `null` did not run and
+is absent; a leg's `side` carries what it reports beside its rows (the
+lexical form, whether the query was embedded); a step (`{ step }`) is a named
+stage between legs that ranks nothing (an embed, a count). `order` is
+`serial` (default, declared order, one statement at a time) or `concurrent`
+(legs only). `searchPipeline({ prepare, legs, order, finish })` wraps it:
+`prepare` makes the context and the limit, `finish` owns enrichment,
+coverage and the answer's field names and order. Fusion is the default
+pack's choice, not the pipeline's: apps that answer lists side by side keep
+them unfused.
+
 **Builders for an app's own tables** (`@buritica/rootstock/retrieval`). An
 app that has not moved onto the target schema still builds its legs from
 the same pieces, so the forms above mean one thing everywhere. Each builder

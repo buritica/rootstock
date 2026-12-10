@@ -7,6 +7,33 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+## 0.27.0 (2026-12-10)
+
+Search as a pipeline of strategies: rootstock runs the legs, apps supply them.
+
+**Who should upgrade:** apps that run their own search legs and want the
+limit + 1 cut, serial or concurrent order and typed per-leg sides from one
+place (mycel and sendas-graph adopt it next), and apps building on the target
+tables that want the default legs one by one. Apps that call `search` or the
+tool pack see no change.
+
+**Breaking:** no. `search` answers exactly as before (same statements in the
+same order: entities, passages, the coverage count, vector). No migration.
+
+### Added
+
+- `retrieval`: `runLegs(ctx, stages, { limit, order })` and
+  `searchPipeline({ prepare, legs, order, finish })`, with the types
+  `LegStrategy`, `StepStrategy`, `Stage`, `LegAnswer`, `LegAnswers`,
+  `LegSide`, `LegOrder`, `Prepared`, `RunLegsOptions`, `SearchPipeline`.
+  Each leg is asked for `limit + 1` rows and cut with `cutLeg`; a leg that
+  answers `null` is absent; steps run between legs in serial order only;
+  stage names that look like integers are refused (key order is run order).
+- `graph`: the default search legs as built-in strategies,
+  `entityLexicalLeg`, `passageLexicalLeg` (side `LexicalSide`) and
+  `vectorLeg` (side `VectorSide`; null without an embedder), over
+  `GraphLegInput`. `search` now runs them through `runLegs`.
+
 ## 0.26.0 (2026-12-10)
 
 One result envelope for MCP tools, settled for the tools an app owns as well

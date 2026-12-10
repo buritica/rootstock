@@ -45,6 +45,20 @@ export {
   reciprocalRankFusion,
 } from "./rrf.ts";
 export {
+  type LegAnswer,
+  type LegAnswers,
+  type LegOrder,
+  type LegSide,
+  type LegStrategy,
+  type Prepared,
+  type RunLegsOptions,
+  runLegs,
+  type SearchPipeline,
+  type Stage,
+  type StepStrategy,
+  searchPipeline,
+} from "./run-legs.ts";
+export {
   type Grouped,
   groupByBest,
   type VectorRankedInput,
