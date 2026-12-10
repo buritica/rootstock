@@ -1,0 +1,195 @@
+/**
+ * The built-in search legs over the target tables (target §6): entities and
+ * passages by lexical match, passages by vector. `search` runs them in its
+ * default order; an app may run them in its own pipeline beside legs of its own.
+ */
+import type { Sql } from "../db/index.ts";
+import {
+  allThenAny,
+  type Fragment,
+  type LegStrategy,
+  type LexicalForm,
+  lexicalRanked,
+  sql,
+  trusted,
+  tsquery,
+  vectorRanked,
+} from "../retrieval/index.ts";
+import type { Embedder } from "./chunks.ts";
+import type { Hit, SearchOptions } from "./read.ts";
+import { type GraphSpec, graphSpec, table } from "./schema.ts";
+
+function documents(spec: GraphSpec, alias: string, form: LexicalForm, query: string) {
+  return spec.languages.map((l) => ({
+    match: sql`${trusted(`${alias}.tsv_${l.code}`)}`,
+    query: tsquery(query, form, { config: l.config }),
+  }));
+}
+
+type HitRow = {
+  entity_id: string;
+  kind: string;
+  slug: string;
+  name: string;
+  score: number;
+  idx?: number | null;
+  text?: string | null;
+  char_start?: number | null;
+  char_end?: number | null;
+};
+
+function toHit(r: HitRow): Hit {
+  return {
+    entityId: r.entity_id,
+    kind: r.kind,
+    slug: r.slug,
+    name: r.name,
+    score: Number(r.score),
+    ...(r.idx == null
+      ? {}
+      : {
+          passage: {
+            idx: r.idx,
+            text: r.text ?? "",
+            charStart: r.char_start ?? 0,
+            charEnd: r.char_end ?? 0,
+          },
+        }),
+  };
+}
+
+/** What every built-in graph leg reads: the graph, the query and the kind filter. */
+export interface GraphLegInput {
+  readonly db: Sql;
+  readonly spec: GraphSpec;
+  readonly query: string;
+  readonly kinds?: readonly string[];
+}
+
+function kindFilterOf(kinds: readonly string[] | undefined) {
+  const k = JSON.stringify(kinds ?? []);
+  return sql`(jsonb_array_length(${k}::text::jsonb) = 0 OR e.kind IN (SELECT jsonb_array_elements_text(${k}::text::jsonb)))`;
+}
+
+/** A lexical leg's side: the form that ran (`any` is the weaker signal). */
+export interface LexicalSide {
+  readonly mode: LexicalForm;
+}
+
+function lexicalLeg(
+  input: GraphLegInput,
+  lexical: SearchOptions["lexical"],
+  statement: (form: LexicalForm, take: number) => Fragment,
+): LegStrategy<object, Hit, LexicalSide> {
+  return {
+    run: async (_ctx, take) => {
+      const run = await allThenAny(
+        (form) => {
+          const f = statement(form, take);
+          return input.db.unsafe<HitRow>(f.text, f.params);
+        },
+        { prefer: lexical },
+      );
+      return { rows: run.items.map(toHit), side: { mode: run.mode } };
+    },
+  };
+}
+
+/** Built-in leg: entities whose name and description match the query (target tables). */
+export function entityLexicalLeg(
+  input: GraphLegInput,
+  lexical?: SearchOptions["lexical"],
+): LegStrategy<object, Hit, LexicalSide> {
+  const spec = graphSpec(input.spec);
+  const E = table(spec, "entities");
+  return lexicalLeg(input, lexical, (form, take) =>
+    lexicalRanked({
+      select: sql`e.id AS entity_id, e.kind, e.slug, e.name`,
+      from: sql`${trusted(E)} e`,
+      documents: documents(spec, "e", form, input.query),
+      where: sql`e.archived_at IS NULL AND ${kindFilterOf(input.kinds)}`,
+      rankAs: "score",
+      tiebreak: sql`e.id`,
+      limit: take,
+    }),
+  );
+}
+
+/** Built-in leg: chunks whose text matches the query, each hit with its passage (target tables). */
+export function passageLexicalLeg(
+  input: GraphLegInput,
+  lexical?: SearchOptions["lexical"],
+): LegStrategy<object, Hit, LexicalSide> {
+  const spec = graphSpec(input.spec);
+  const E = table(spec, "entities");
+  const C = table(spec, "chunks");
+  return lexicalLeg(input, lexical, (form, take) =>
+    lexicalRanked({
+      select: sql`e.id AS entity_id, e.kind, e.slug, e.name, c.idx, c.text, c.char_start, c.char_end`,
+      from: sql`${trusted(C)} c JOIN ${trusted(E)} e ON e.id = c.entity_id`,
+      documents: documents(spec, "c", form, input.query),
+      where: sql`e.archived_at IS NULL AND ${kindFilterOf(input.kinds)}`,
+      rankAs: "score",
+      tiebreak: sql`e.id, c.idx`,
+      limit: take,
+    }),
+  );
+}
+
+/** A vector leg's side: false when the query could not be embedded (the list is then empty). */
+export interface VectorSide {
+  readonly queryEmbedded: boolean;
+}
+
+/**
+ * Built-in leg: chunks nearest the query's vector (target tables). Does not
+ * run (null) without an embedder; an embedder with the wrong width throws.
+ * A failed embed is reported to `onEmbedError` and answers an empty list
+ * with `queryEmbedded: false`, so the lexical legs still answer.
+ */
+export function vectorLeg(
+  input: GraphLegInput,
+  embedder: Embedder | null,
+  onEmbedError?: (error: unknown) => void,
+): LegStrategy<object, Hit, VectorSide> {
+  const spec = graphSpec(input.spec);
+  const E = table(spec, "entities");
+  const C = table(spec, "chunks");
+  const V = table(spec, "chunk_embeddings");
+  return {
+    run: async (_ctx, take) => {
+      if (!embedder) return null;
+      if (embedder.dims !== spec.dims) {
+        throw new Error(
+          `search: embedder ${embedder.model} has ${embedder.dims} dims, the graph ${spec.dims}`,
+        );
+      }
+      let vec: readonly number[] | undefined;
+      try {
+        [vec] = await embedder.embed([input.query]);
+        if (vec?.length !== spec.dims || !vec.every(Number.isFinite)) {
+          throw new Error(`search: the query vector is not ${spec.dims} finite numbers`);
+        }
+      } catch (error) {
+        onEmbedError?.(error);
+        return { rows: [], side: { queryEmbedded: false } };
+      }
+      const f = vectorRanked({
+        select: sql`e.id AS entity_id, e.kind, e.slug, e.name, c.idx, c.text, c.char_start, c.char_end`,
+        from: sql`${trusted(V)} v JOIN ${trusted(C)} c ON c.entity_id = v.entity_id AND c.idx = v.idx
+            AND c.chunk_hash = v.embedded_hash
+           JOIN ${trusted(E)} e ON e.id = v.entity_id`,
+        column: sql`v.embedding`,
+        vector: vec,
+        cast: "halfvec",
+        where: sql`v.model = ${embedder.model} AND e.archived_at IS NULL AND ${kindFilterOf(input.kinds)}`,
+        score: "similarity",
+        scoreAs: "score",
+        tiebreak: sql`e.id, c.idx`,
+        limit: take,
+      });
+      const rows = await input.db.unsafe<HitRow>(f.text, f.params);
+      return { rows: rows.map(toHit), side: { queryEmbedded: true } };
+    },
+  };
+}
