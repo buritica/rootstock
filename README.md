@@ -541,7 +541,8 @@ be read late and a missing one can throw), so rootstock never imports the SDK.
 - **Hooks.** `timeoutMs` aborts one `evaluate` call unless the call passes its
   own `abortSignal`; `providerOptions` is sent when set; `around(request,
   call)` wraps the call (record and replay key on the serialized state);
-  `onUsage` fires once per successful call.
+  `onUsage` fires once per successful call, a replayed one included (with
+  the recorded usage), so a replaying `around` should mark its own replays.
 
 ## Serving an MCP server
 

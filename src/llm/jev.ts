@@ -218,7 +218,9 @@ export interface JevClientOptions {
   /**
    * Called once per successful call, after the answers are normalized. Not
    * caught. Token counts read 0 for a call recovered from an SDK validation
-   * error (see `JevUsage`).
+   * error (see `JevUsage`). It also fires when `around` answered from a
+   * recording without calling the SDK, with the recorded usage: an `around`
+   * that replays must tell its accounting, or replays count as spend.
    */
   readonly onUsage?:
     | ((usage: JevUsage & { purpose: string | undefined; model: string }) => void)
