@@ -58,6 +58,8 @@ describe("checkExtension", () => {
     expect(checkExtension(answer, { ...answer, hits: [] })).toEqual([
       "hits differs from the core answer",
     ]);
+    expect(checkExtension({ n: 1n }, { n: 1n })).toEqual(["the core answer is not a JSON object"]);
+    expect(checkExtension(answer, [])).toEqual(["the extended answer is not a JSON object"]);
   });
 });
 

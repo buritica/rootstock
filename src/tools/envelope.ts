@@ -187,13 +187,6 @@ export function valuesAt(root: Json, path: string): Json[] {
   return cur;
 }
 
-/** Text a reader can read: scalars, and lists and records of them, at most 8 deep. */
-const textLike = (v: Json, depth = 0): boolean => {
-  if (v === null || typeof v !== "object") return true;
-  if (depth > 8) return false;
-  return Object.values(v).every((x) => textLike(x, depth + 1));
-};
-
 export interface CheckOptions {
   /** Default `full`. */
   readonly tier?: EnvelopeTier;
@@ -215,11 +208,8 @@ function checkUntrusted(answer: Answer): string[] {
   const fields = u.fields;
   if (!Array.isArray(fields) || !fields.every((f): f is string => typeof f === "string"))
     return [...problems, "untrusted.fields is not a list of paths"];
-  for (const f of fields) {
-    if (!PATH.test(f)) problems.push(`untrusted path "${f}" is malformed`);
-    else if (!valuesAt(answer, f).every((v) => textLike(v)))
-      problems.push(`untrusted path "${f}" reaches a value that is not text`);
-  }
+  // Any JSON under a path is text to read (an ingested attrs tree, say), however deep.
+  for (const f of fields) if (!PATH.test(f)) problems.push(`untrusted path "${f}" is malformed`);
   return problems;
 }
 

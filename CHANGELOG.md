@@ -15,8 +15,11 @@ section becomes a release is in AGENTS.md, "Docs discipline".
   untrusted notice is the app's (`PackDeps.notice`). `checkEnvelope` checks
   structure, not the notice's text, takes a tier (`untrusted` or `full`) and
   named exemptions, and requires `coverage` to be present.
-- `tools`: a registered pack tool answers a not-found as `isError` with a
-  message (it answered a null subject). `resolve` lists at most 5 candidates
+- `tools`: a registered pack tool answers a not-found as `isError`,
+  `{"error": "<kind>/<slug> not found"}` (it answered a null subject).
+  Breaking for a client that read `entity: null`; the call log and metrics now
+  count a not-found as not ok. `resolve` and `history` are checked at the
+  `untrusted` tier, the rest at `full`. `resolve` lists at most 5 candidates
   and says so in `truncated.candidates`. `registerGraphTools` takes
   `onEnvelopeViolation` to report a broken answer and still serve it; without
   it the call fails, as before. Output schemas type the envelope and leave the

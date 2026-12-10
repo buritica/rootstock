@@ -364,8 +364,9 @@ These five names are reserved at the top level of an answer. Fields beside
 them are free (an app's legacy fields, `serve`'s `turnBudget`). Two tiers:
 any answer holding ingested text carries `untrusted`; retrieval answers
 (search, read, neighborhood, context pack) carry all of it. A not-found is
-an `isError` answer with a message and no envelope; `serve`'s spent-budget
-answer, which is not an error, takes `emptyEnvelope()`. `content[0]` is
+an `isError` answer, `{"error": "<kind>/<slug> not found"}` (serve's labeled
+error shape), with no envelope, and the call log records it as not ok.
+`serve`'s spent-budget answer, which is not an error, takes `emptyEnvelope()`. `content[0]` is
 always the whole answer as JSON text, and `structuredContent` the same
 object. Text values are never rewritten.
 

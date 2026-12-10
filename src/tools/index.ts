@@ -34,6 +34,7 @@ import {
   type CitationLimits,
   checkEnvelope,
   type Envelope,
+  type EnvelopeTier,
   shapeCitations,
   UNTRUSTED_NOTICE,
   untrusted,
@@ -337,6 +338,12 @@ export const ENVELOPE_SCHEMA = {
   app: z.record(z.string(), z.unknown()).optional(),
 };
 
+/** The tier each tool's answer is checked at: resolve and history read keys, not content (target §7). */
+const TIER: Partial<Record<ToolName, EnvelopeTier>> = {
+  resolve: "untrusted",
+  history: "untrusted",
+};
+
 /** The field a not-found answer leaves null, per tool. */
 const SUBJECT: Partial<Record<ToolName, string>> = {
   read: "entity",
@@ -470,15 +477,21 @@ export function registerGraphTools(
         const subject = SUBJECT[tool];
         if (subject !== undefined && result[subject] === null)
           return {
+            // serve's labeled-error shape: content[0] is JSON on every answer.
             content: [
-              { type: "text", text: `${String(args.kind)}/${String(args.slug)} not found` },
+              {
+                type: "text",
+                text: JSON.stringify({
+                  error: `${String(args.kind)}/${String(args.slug)} not found`,
+                }),
+              },
             ],
             isError: true,
           };
         const answer = ext.appFields
           ? { ...result, app: await ext.appFields(result, app) }
           : result;
-        const problems = checkEnvelope(answer);
+        const problems = checkEnvelope(answer, { tier: TIER[tool] ?? "full" });
         if (problems.length > 0) {
           if (!o.onEnvelopeViolation)
             throw new Error(`${name}: envelope broken (${problems.join("; ")})`);

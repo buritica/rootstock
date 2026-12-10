@@ -63,8 +63,9 @@ export function checkCitations(value: object, o: CitationCheckOptions): string[]
  * the same input. Pass the two answers of one call made both ways.
  */
 export function checkExtension(coreAnswer: object, extendedAnswer: object): string[] {
-  const core = wireObject(coreAnswer) ?? {};
-  const extended = wireObject(extendedAnswer) ?? {};
+  const core = wireObject(coreAnswer);
+  const extended = wireObject(extendedAnswer);
+  if (!core || !extended) return [`the ${core ? "extended" : "core"} answer is not a JSON object`];
   const problems: string[] = [];
   const keys = new Set([...Object.keys(core), ...Object.keys(extended)]);
   for (const k of keys) {

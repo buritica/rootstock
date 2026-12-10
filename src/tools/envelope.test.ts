@@ -117,7 +117,8 @@ describe("checkEnvelope", () => {
   test("each envelope field reports its own malformation", () => {
     type Nest = string | { d: Nest };
     let deep: Nest = "leaf";
-    for (let i = 0; i < 10; i++) deep = { d: deep };
+    // Ingested attrs can nest deep: still text to read.
+    for (let i = 0; i < 20; i++) deep = { d: deep };
     expect(
       checkEnvelope({
         deep,
@@ -129,7 +130,6 @@ describe("checkEnvelope", () => {
       }),
     ).toEqual([
       "untrusted.notice is empty",
-      'untrusted path "deep" reaches a value that is not text',
       "app is not an object",
       "citations[0] is not an object",
       "coverage is not an object or null",

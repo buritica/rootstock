@@ -130,7 +130,7 @@ describe("registered tools", () => {
     });
     const r = await cb({ kind: "person", slug: "nobody" });
     expect(r.isError).toBe(true);
-    expect(r.content?.[0]?.text).toBe("person/nobody not found");
+    expect(JSON.parse(r.content?.[0]?.text ?? "")).toEqual({ error: "person/nobody not found" });
     expect(r.structuredContent).toBeUndefined();
   });
 
@@ -151,6 +151,20 @@ describe("registered tools", () => {
     expect(JSON.parse(r.content?.[0]?.text ?? "")).toEqual({ entity: {} });
     expect(heard[0]?.[0]).toBe("lib_read");
     expect(heard[0]?.[1]).toContain("untrusted is missing");
+  });
+
+  test("resolve and history are checked at the untrusted tier, retrieval tools at full", async () => {
+    const keysOnly = { entries: [], untrusted: { fields: ["entries[].summary"], notice: "n" } };
+    const history = handlerOf({
+      tools: ["history"],
+      extend: { history: { replace: async () => keysOnly } },
+    });
+    expect((await history({ kind: "p", slug: "s" })).isError).toBeUndefined();
+    const read = handlerOf({
+      tools: ["read"],
+      extend: { read: { replace: async () => ({ entity: {}, untrusted: keysOnly.untrusted }) } },
+    });
+    await expect(read({ kind: "p", slug: "s" })).rejects.toThrow(/citations is not an array/);
   });
 
   test("content[0] is the whole answer and structuredContent the same object", async () => {
