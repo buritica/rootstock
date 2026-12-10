@@ -37,6 +37,14 @@ version-bump PR renames that heading to the new version and date; CI fails a
   part packing and the HTTP mount stay with the app; there is no channel-day
   connector yet.
 
+- **`llm`**: `jevClient` (#88), one client for the AI SDK's decision-model
+  `experimental_evaluate`, which is injected, so rootstock gains no
+  dependency. Question helpers `choice`, `score` and `noul`,
+  `validateJevRequest`, `normalizeAnswer` with recovery of a partial
+  response (one bad answer costs one question), `readMarketCost`, and
+  retries through the client's own `RetryPolicy` or the SDK's.
+  `httpStatusOf` also reads `statusCode`; the Gemini clients are unaffected.
+
 Additive: no existing subpath changes behaviour.
 
 ## 0.21.0 (2026-12-10)
