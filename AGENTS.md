@@ -62,6 +62,7 @@ are made from that output.
   `Breaking` and migration notes, each said explicitly even when the answer
   is none. `scripts/release-notes.test.ts` fails CI when `package.json`'s
   version has no section.
+<!-- ponytail: "No workflow does either step yet" is true until the tag-on-merge workflow (rootstock#91) merges; reword this bullet in whichever of #90/#91 merges second -->
 - The tag's message is that section: `bun scripts/release-notes.ts X.Y.Z >
   notes.txt && git tag -a vX.Y.Z --cleanup=verbatim -F notes.txt <bump sha>`
   (git's default cleanup deletes the `###` headings). Once the tag is
