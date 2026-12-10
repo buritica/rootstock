@@ -15,7 +15,8 @@ bun add --exact @buritica/rootstock
 ```
 
 The office-document extractor needs its optional peers (`jszip`, `mammoth`,
-`unpdf`); nothing else pulls them in. `serve` needs the MCP SDK server
+`unpdf`); nothing else pulls them in. `chunkedPdfReader` also needs `pdf-lib`,
+loaded on its first read, so an app that never calls it need not install it. `serve` needs the MCP SDK server
 (`@modelcontextprotocol/server >=2.4.0 <3`) and `zod ^4.5.4`; `serve/auth`
 also needs `better-auth`, `@better-auth/mcp` and `@better-auth/cimd`, each
 `>=1.7.17 <1.8`. All are optional peers, so the app's own copies are the ones

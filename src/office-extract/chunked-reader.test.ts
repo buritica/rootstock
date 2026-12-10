@@ -152,3 +152,16 @@ describe("chunkedPdfReader", () => {
     expect(calls).toBeLessThanOrEqual(3);
   });
 });
+
+describe("loading", () => {
+  test("pdf-lib is never a value import, so office-extract loads without it", async () => {
+    for await (const path of new Bun.Glob("*.ts").scan({ cwd: import.meta.dir })) {
+      if (path.endsWith(".test.ts")) continue;
+      const source = await Bun.file(`${import.meta.dir}/${path}`).text();
+      expect({ path, eager: /^import (?!type )[^;]*from "pdf-lib"/m.test(source) }).toEqual({
+        path,
+        eager: false,
+      });
+    }
+  });
+});

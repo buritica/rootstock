@@ -4,7 +4,9 @@
  * read whole overflows. `chunkedPdfReader` cuts a PDF into page ranges,
  * reads each on its own and joins the texts in page order.
  */
-import { PDFDocument } from "pdf-lib";
+// Type-only: pdf-lib is an optional peer, loaded on the first read so that
+// importing `office-extract` never needs it.
+import type { PDFDocument } from "pdf-lib";
 
 /** Reads a PDF (or, passed through whole, an image) into text. */
 export type PageReader = (bytes: Uint8Array, mimeType?: string) => Promise<string>;
@@ -32,9 +34,10 @@ export function chunkedPdfReader(
 ): PageReader {
   return async (pdf, mimeType) => {
     if (mimeType !== undefined && mimeType !== "application/pdf") return read(pdf, mimeType);
+    const { PDFDocument: Pdf } = await import("pdf-lib");
     let source: PDFDocument;
     try {
-      source = await PDFDocument.load(pdf, { updateMetadata: false });
+      source = await Pdf.load(pdf, { updateMetadata: false });
     } catch {
       return read(pdf, mimeType);
     }
@@ -42,7 +45,7 @@ export function chunkedPdfReader(
     // Set when any range fails: the document is lost, so halvings stop paying for reads.
     let failed = false;
     const extract = async (indices: number[]): Promise<Uint8Array> => {
-      const part = await PDFDocument.create();
+      const part = await Pdf.create();
       for (const page of await part.copyPages(source, indices)) part.addPage(page);
       return part.save();
     };
@@ -76,6 +79,7 @@ export function chunkedPdfReader(
         }
       }
     };
+    // ponytail: no pacing or backoff on model calls, so a Vertex 429 fails the whole scan and its paid ranges; add a shared limiter and 429 retry if drive_scans_read_failed shows 429s on chunked scans
     await Promise.all(Array.from({ length: Math.min(concurrency, ranges.length) }, worker));
     return joinTexts(texts);
   };

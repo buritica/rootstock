@@ -14,7 +14,8 @@
  * or two parents is listed once.
  *
  * THE FETCH is the file's text, or "" when the client has none for it (an
- * unsupported type, a scan with no reader, a file over a cap); `meta.content`
+ * unsupported type, a scan with no reader, an upload over a cap; a
+ * Google-native export over the cap throws instead); `meta.content`
  * says which, so a mapping can keep a bodyless reference row. A Google Doc
  * also carries its headings and a PDF or PPTX its page or slide starts, for
  * section links and page citations (`anchoredPartUrls`, `partPageRanges`).

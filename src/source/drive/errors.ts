@@ -40,8 +40,8 @@ const DEFAULT_RETRY_MS = 5_000;
 const MAX_RETRY_MS = 60_000;
 
 /** The wait a throttle asks for, in ms. Drive sends `Retry-After` on some throttles and nothing on others. */
-// ponytail: an HTTP-date Retry-After reads as NaN and waits the 5s default (production's behaviour); parse dates if drive.rate_limited shows waitMs 5000 with a date header
 export function driveRetryAfterMs(header: string | null | undefined): number {
+  // ponytail: an HTTP-date Retry-After reads as NaN and waits the 5s default (production's behaviour); parse dates if drive.rate_limited shows waitMs 5000 with a date header
   const seconds = Number(header);
   if (!Number.isFinite(seconds) || seconds <= 0) return DEFAULT_RETRY_MS;
   return Math.min(seconds * 1000, MAX_RETRY_MS);
@@ -87,6 +87,7 @@ export function isRateLimitReason(err: unknown): boolean {
  * insufficient scope or permission when a wrapping error hid the status.
  */
 export function isInsufficientScopeError(err: unknown): boolean {
+  // ponytail: Drive's exportSizeLimitExceeded is a 403 and reads as a refusal here (fatal, quarantined each run); name it apart if quarantine shows it
   if (typeof err !== "object" || err === null) return false;
   if (errorStatus(err) === 403) return !isRateLimitReason(err);
   const message = (err as { message?: unknown }).message;

@@ -220,6 +220,7 @@ export function vertexReader(
         if (!isModelNotFound(err)) throw err;
         // Concurrent reads (a chunked scan) can all hear not-found from the
         // same model: only the first moves on, so the next model is tried.
+        // ponytail: a skipped model is silent unless the caller passes onModel; add an onSkip hook if a fallback model is ever found serving reads unnoticed
         if (models[index] === model) index += 1;
       }
     }

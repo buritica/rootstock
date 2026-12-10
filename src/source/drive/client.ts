@@ -566,6 +566,7 @@ export function createDriveClient(o: DriveClientOptions): DriveHttpClient {
         return getImageContent(file, o.read);
       const exportMime = EXPORT_MIME[file.mimeType];
       if (exportMime === undefined && !isPlainTextMime(file.mimeType)) {
+        // ponytail: one line per unsupported file per run; summarise per run like files_skipped_by_type if this event passes ~1k lines a run
         o.log?.log("drive.content_unsupported_type", { fileId: file.id, mimeType: file.mimeType });
         return null;
       }
