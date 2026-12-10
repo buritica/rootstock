@@ -87,13 +87,19 @@ function documents(spec: GraphSpec, alias: string, form: LexicalForm, query: str
   }));
 }
 
-/** `body` cut to `max` characters, and whether it was cut. */
+/**
+ * `body` cut to `max` characters (code points, as Postgres `left()` counts
+ * them, so an astral character is never split), and whether it was cut.
+ */
 export function truncateBody(
   body: string | null,
   max: number,
 ): { body: string | null; cut: boolean } {
-  return body !== null && body.length > max
-    ? { body: body.slice(0, max), cut: true }
+  // Fewer UTF-16 units than `max` means fewer code points too: skip the split.
+  if (body === null || body.length <= max) return { body, cut: false };
+  const points = Array.from(body);
+  return points.length > max
+    ? { body: points.slice(0, max).join(""), cut: true }
     : { body, cut: false };
 }
 
@@ -333,126 +339,6 @@ export async function citationsFor(
     snapshotAsOf: r.snapshot_as_of,
     ingestedAt: r.ingested_at,
   }));
-}
-
-export interface NeighborhoodNode {
-  readonly id: string;
-  readonly kind: string;
-  readonly slug: string;
-  readonly name: string;
-  readonly distance: number;
-}
-
-export interface NeighborhoodEdge {
-  readonly id: string;
-  readonly sourceId: string;
-  readonly targetId: string;
-  readonly relType: string;
-  readonly role: string | null;
-}
-
-export interface Neighborhood {
-  readonly rootId: string;
-  readonly nodes: readonly NeighborhoodNode[];
-  readonly edges: readonly NeighborhoodEdge[];
-  readonly truncated: boolean;
-}
-
-/** Active edges in either direction, breadth first to `depth` (1 or 2), at most `maxNodes` nodes. */
-export async function neighborhood(
-  sql: Sql,
-  input: GraphSpec,
-  rootId: string,
-  opts: { readonly depth: 1 | 2; readonly maxNodes: number },
-): Promise<Neighborhood> {
-  const spec = graphSpec(input);
-  const E = table(spec, "entities");
-  const R = table(spec, "relationships");
-  const seen = new Map<string, number>([[rootId, 0]]);
-  const edges = new Map<string, NeighborhoodEdge>();
-  let frontier = [rootId];
-  let truncated = false;
-  // Rows read per hop: enough to fill maxNodes several times over, never a hub's every edge.
-  const edgeCap = opts.maxNodes * 4;
-  for (let d = 1; d <= opts.depth && frontier.length > 0; d++) {
-    const read = await sql.unsafe<{
-      id: string;
-      source_id: string;
-      target_id: string;
-      rel_type: string;
-      role: string | null;
-    }>(
-      `SELECT r.id, r.source_id, r.target_id, r.rel_type, r.role FROM ${R} r
-         JOIN ${E} s ON s.id = r.source_id AND s.archived_at IS NULL
-         JOIN ${E} t ON t.id = r.target_id AND t.archived_at IS NULL
-        WHERE r.archived_at IS NULL
-          AND (r.source_id IN (SELECT (jsonb_array_elements_text($1::text::jsonb))::uuid)
-            OR r.target_id IN (SELECT (jsonb_array_elements_text($1::text::jsonb))::uuid))
-        ORDER BY r.created_at, r.id LIMIT $2`,
-      [JSON.stringify(frontier), edgeCap + 1],
-    );
-    if (read.length > edgeCap) truncated = true;
-    const rows = read.slice(0, edgeCap);
-    const next: string[] = [];
-    for (const r of rows) {
-      for (const id of [r.source_id, r.target_id]) {
-        if (seen.has(id)) continue;
-        if (seen.size >= opts.maxNodes) {
-          truncated = true;
-          continue;
-        }
-        seen.set(id, d);
-        next.push(id);
-      }
-      if (seen.has(r.source_id) && seen.has(r.target_id)) {
-        edges.set(r.id, {
-          id: r.id,
-          sourceId: r.source_id,
-          targetId: r.target_id,
-          relType: r.rel_type,
-          role: r.role,
-        });
-      }
-    }
-    frontier = next;
-  }
-  const nodes = await sql.unsafe<{ id: string; kind: string; slug: string; name: string }>(
-    `SELECT id, kind, slug, name FROM ${E}
-      WHERE archived_at IS NULL AND id IN (SELECT (jsonb_array_elements_text($1::text::jsonb))::uuid) ORDER BY id`,
-    [JSON.stringify([...seen.keys()])],
-  );
-  return {
-    rootId,
-    nodes: nodes
-      .map((n) => ({ ...n, distance: seen.get(n.id) ?? 0 }))
-      .sort((a, b) => a.distance - b.distance || a.id.localeCompare(b.id)),
-    edges: [...edges.values()],
-    truncated,
-  };
-}
-
-export interface ContextPack {
-  readonly entity: EntityView;
-  readonly bodyTruncated: boolean;
-  readonly neighborhood: Neighborhood;
-  readonly citations: readonly Citation[];
-}
-
-/** One entity, its body up to `maxBodyChars`, its depth-1 neighborhood and its sources. */
-export async function contextPack(
-  sql: Sql,
-  input: GraphSpec,
-  key: EntityKey | { id: string },
-  opts: { readonly maxBodyChars: number; readonly maxNodes: number },
-): Promise<ContextPack | null> {
-  const entity = await readEntity(sql, input, key);
-  if (!entity) return null;
-  const { body, cut } = truncateBody(entity.body, opts.maxBodyChars);
-  const [hood, citations] = await Promise.all([
-    neighborhood(sql, input, entity.id, { depth: 1, maxNodes: opts.maxNodes }),
-    citationsFor(sql, input, [entity.id]),
-  ]);
-  return { entity: { ...entity, body }, bodyTruncated: cut, neighborhood: hood, citations };
 }
 
 export interface ResolveResult {

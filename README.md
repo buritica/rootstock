@@ -40,7 +40,8 @@ import { runGoldenCli, type GoldenSuite } from "@buritica/rootstock/golden";
 | `golden` | v0.0.1 | Golden snapshots that prove a refactor or extraction changed nothing: canonical JSON, capture/check, a recording `fetch`, seeded vectors and throwaway Postgres |
 | `golden/bun-test` | v0.0.1 | Registers golden suites as `bun test` cases |
 | `embed` | v0.19.0 | Embedding bookkeeping: an `embed` config slice per vector table, `stalePredicate` (the one SQL text for which vectors are stale and why), a read-only `census` by reason, guarded writes (`guardedReplaceSet`, `guardedUpsertRow`) that stamp exactly what was embedded and refuse a write whose source moved, run-start guards on the vector column and hash function, and a rewrite ceiling. `embed/conformance` is a DB-backed case kit an app runs against its own tables |
-| `graph` | v0.18.0 | The target graph layer (`docs/target.md`): the vocabulary, the schema template, chunks and reads, and the write unit (`writeUnit`): every graph write checked against the vocabulary, taken under one sorted set of transaction advisory locks with a bounded wait, compared before it is written, and audited with its undo payload when the audit sink is on. Edge rules, app extensions and a reverse body patch are options |
+| `llm` | v0.20.0 | One Gemini client for generate and embed: `geminiClient` over a transport (`apiKeyTransport`, the key in a header and scrubbed from every error; `vertexTransport` or `clientTransport` over a request client you authenticate), a `RetryPolicy` as data (attempts, backoff, which failures retry, an optional `Retry-After` cap), a whole-call deadline, and an `onUsage` hook called once per successful call with the token counts. `tryGenerate`/`tryEmbed` return the attempt count instead of throwing |
+| `graph` | v0.21.0 | The target graph layer (`docs/target.md`): the vocabulary, the schema template, chunks and reads (search, the `neighborhood` walk, `incidentEdges` cut per edge type with an app rank hook, `contextPack` with an `around` hook), and the write unit (`writeUnit`): every graph write checked against the vocabulary, taken under one sorted set of transaction advisory locks with a bounded wait, compared before it is written, and audited with its undo payload when the audit sink is on. Edge rules, app extensions and a reverse body patch are options |
 | `retrieval` | v0.9.0 | Hybrid search pieces: `bm25Query` builds a top-K BM25 statement for a `lakebase_bm25` index (the `lakebase_text` Postgres extension), with an optional candidate `budget` (a `set local` run first, since the index caps candidates before SQL `limit`), and `reciprocalRankFusion` merges ranked lists whose scores are not comparable. The database needs the extension and a `lakebase_bm25` index built after the table is populated |
 | `runner` | v0.17.0 | The pull runner (`runPull`: fetch outside the transaction, a batch transaction per batch with its cursor, quarantine, a quota breaker, a run record, a `beforeSettle` hook for work that needs the whole listing), plan mode (`planPull`) and the queue drain (`drainQueue`) |
 | `source` | v0.18.0 | Sources on the target (`docs/target.md` §4): a connector and mapping on `runPull`, a push door, and listing reconciliation that archives behind a brake |
@@ -481,6 +482,40 @@ calls, candidate SELECT and ordering.
   priorStamp compare-and-swap and race, incomplete sets replaced, the census
   matching the candidates, the column guard. `examples/minimal` runs it on
   the target's `chunk_embeddings` (`defaultEmbedTable` in `graph`).
+
+## Model calls
+
+`@buritica/rootstock/llm` sends Gemini `generateContent` and `embedContent`
+requests. It picks no policy: the model, the request fields, the timeouts,
+the retry policy and what to do with usage are all the caller's, because the
+apps that share it retry differently on purpose.
+
+- **Pick a transport.** `apiKeyTransport({ apiKey })` sends the key in the
+  `x-goog-api-key` header, never the URL, and scrubs it (and its trimmed
+  form) from every error it builds. Its errors are `LlmHttpError` (status,
+  scrubbed body, `Retry-After`), `LlmTransportError` (no answer; `timeout`,
+  `code`, no `cause`) and `LlmResponseError` (a body it could not read).
+  `vertexTransport({ project, client })` and `clientTransport({ url, client })`
+  post through a request client you authenticate (a `google-auth-library`
+  client fits), and its errors pass through untouched.
+- **Describe the retries.** A `RetryPolicy` is `maxRetries`, `backoffMs(n)`
+  and `retryable(failure)`, where `classifyFailure` reads a failure as a
+  status, a transport failure (timeout or not), a response without the
+  expected part, or a deadline. Set `retryAfterCapMs` to honor `Retry-After`
+  up to a cap. A per-call `deadlineMs` bounds the whole call, backoffs
+  included. Concurrent calls back off independently, so jitter belongs in
+  your `backoffMs`.
+- **Read usage once.** `onUsage` gets one `LlmUsage` per successful call:
+  input (prompt) and output (candidates plus thinking) tokens, the raw
+  counts, whether the response reported usage at all, the attempts and the
+  latency. A hook that throws fails the call it was metering. An attempt
+  that fails `requireText`/`requireValues` was billed but is not metered;
+  its `LlmResponseError.body` holds the first 500 characters of the
+  scrubbed response, usually including the usage block.
+- **Keep what is yours.** Parsing JSON out of a text answer, fences,
+  truncation rules and error wording stay in the app. `requireText` and
+  `requireValues` (default true) say whether a 2xx without the expected part
+  fails the attempt, so a policy can retry it.
 
 ## Serving an MCP server
 

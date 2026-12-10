@@ -309,8 +309,15 @@ and its goldens prove it. A different default (an app switching `all` to
 `all-then-any`, a different `any` spelling, BM25 on) is a measured change of
 its own (§8, D148).
 
-Graph reads: `readEntity`, `neighborhood` (both directions, depth 1 or 2,
-capped in nodes and in edges read per hop), `contextPack` (entity, body cut to a limit, neighbors, citations),
+Graph reads: `readEntity`; `neighborhood` (both directions, depth 1 or 2:
+the first `maxNodes` nodes by distance, slug, id, so a cut keeps the root
+and the nearest hops, plus every active edge among the kept nodes; each hop
+reads at most `maxNodes + 1` nodes, and `nodeAttrs` copies chosen attrs
+keys onto the nodes); `incidentEdges` (the entity's own edges, one hop,
+newest first and cut in SQL per edge type and direction, with a `rank` hook
+for an app's own group key, order and cap); `contextPack` (entity, body cut
+in the database to a limit with its whole length, what surrounds it, which
+is the depth-1 neighborhood unless the app passes `around`, and citations);
 `resolve` (exact tiers only: slug, case-folded name, `attrs.aliases`; an
 ambiguous tier answers candidates and no match; anything fuzzier is a
 proposal) and `history` (audit rows, newest first). Archived rows are never
