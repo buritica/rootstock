@@ -1,5 +1,6 @@
 import { concurrencySlice } from "../concurrency/index.ts";
 import { clientSlice } from "../db/index.ts";
+import { embedSlice } from "../embed/index.ts";
 import { lockSlice } from "../lock/index.ts";
 import { migrateSlice } from "../migrate/index.ts";
 import { queueSlice } from "../queue/index.ts";
@@ -23,9 +24,10 @@ const PARSERS: SliceParsers = {
   runsSlice,
   usageSlice,
   serveSlice,
+  embedSlice,
 };
 
-/** Composes the client, migrate, concurrency, lock, queue, runs, usage and serve slices and checks the invariants. */
+/** Composes the client, migrate, concurrency, lock, queue, runs, usage, serve and embed slices and checks the invariants. */
 export function defineRootstockConfig(input: RootstockConfigInput): RootstockConfig {
   return composeRootstockConfig(PARSERS, input);
 }

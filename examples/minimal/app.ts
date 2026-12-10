@@ -6,7 +6,9 @@
  */
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { Transactor, TxSql } from "../../src/db/index.ts";
+import { type EmbedSlice, embedSlice } from "../../src/embed/index.ts";
 import {
+  defaultEmbedTable,
   defineVocabulary,
   type Embedder,
   type GraphSpec,
@@ -65,6 +67,7 @@ export interface AppConfig {
   readonly quarantine: QuarantineTable;
   readonly cursors: CursorTable;
   readonly lock: ReturnType<typeof lockSlice>;
+  readonly embed: EmbedSlice;
 }
 
 export function config(schema: string): AppConfig {
@@ -111,6 +114,21 @@ export function config(schema: string): AppConfig {
     ),
     quarantine: quarantineTable({ table: t, maxPayloadBytes: 65_536, maxReasonChars: 500 }),
     cursors: cursorTable({ table: t, value: "jsonb", maxNameChars: 200, maxValueChars: 10_000 }),
+    // The target's chunk vectors, stamped with the embedder's model; a run
+    // rewrites at most 10 000 stored vectors unless --allow-mass-reembed.
+    embed: embedSlice(
+      {
+        model: embedder.model,
+        chunking: null,
+        tables: {
+          chunks: defaultEmbedTable(spec(schema), {
+            cap: 10_000,
+            overrideFlag: "--allow-mass-reembed",
+          }),
+        },
+      },
+      t,
+    ),
   };
 }
 

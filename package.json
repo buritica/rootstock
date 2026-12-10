@@ -47,7 +47,9 @@
     "./graph": "./src/graph/index.ts",
     "./source": "./src/source/index.ts",
     "./tools": "./src/tools/index.ts",
-    "./source/notion": "./src/source/notion/index.ts"
+    "./source/notion": "./src/source/notion/index.ts",
+    "./embed": "./src/embed/index.ts",
+    "./embed/conformance": "./src/embed/conformance.ts"
   },
   "scripts": {
     "prepare": "git config core.hooksPath .githooks",

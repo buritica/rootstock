@@ -12,6 +12,8 @@ import type {
   ClientSlice,
   ConcurrencyInput,
   ConcurrencySlice,
+  EmbedInput,
+  EmbedSlice,
   LockInput,
   LockSlice,
   MigrateInput,
@@ -43,6 +45,7 @@ export interface RootstockConfigInput {
   runs?: RunsInput;
   usage?: UsageInput;
   serve?: ServeInput;
+  embed?: EmbedInput;
   invariants?: readonly Invariant[];
 }
 
@@ -57,6 +60,7 @@ export interface RootstockConfig {
   readonly runs: RunsSlice | null;
   readonly usage: UsageSlice | null;
   readonly serve: ServeSlice | null;
+  readonly embed: EmbedSlice | null;
   /**
    * Every invariant id, in input order, after the built-in ones that apply
    * (`lock-profile-single` when there is a lock; `runs-lock-table`,
@@ -80,6 +84,7 @@ const INPUT_KEYS: readonly string[] = [
   "runs",
   "usage",
   "serve",
+  "embed",
   "invariants",
 ];
 const INVARIANT_ID = /^[a-z0-9][a-z0-9.-]*$/;
@@ -123,6 +128,9 @@ export function composeRootstockConfig(
   const runs = runsInput === undefined ? null : parsers.runsSlice(runsInput, defaults);
   const usage = input.usage === undefined ? null : parsers.usageSlice(input.usage, defaults);
   const serve = input.serve === undefined ? null : parsers.serveSlice(input.serve);
+  // Vector tables are the app's own, so an omitted table schema is "public",
+  // not the schema rootstock's migrations run in.
+  const embed = input.embed === undefined ? null : parsers.embedSlice(input.embed);
 
   // A misspelled key would otherwise drop its slice or its invariants and
   // still build green. The value is never echoed, as in every slice parser.
@@ -171,6 +179,7 @@ export function composeRootstockConfig(
     runs,
     usage,
     serve,
+    embed,
     invariants: ids,
   } satisfies Omit<RootstockConfig, typeof rootstockConfigBrand>);
   built.add(config);

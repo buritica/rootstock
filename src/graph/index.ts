@@ -7,6 +7,7 @@ export {
   paragraphChunker,
   writeChunks,
 } from "./chunks.ts";
+export { defaultEmbedTable } from "./embed-table.ts";
 export {
   type Citation,
   type ContextPack,

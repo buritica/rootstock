@@ -3,8 +3,10 @@
 // 12 are in app.test.ts); they run in order, and later lines read what
 // earlier ones wrote.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import type { TxSql } from "../../src/db/index.ts";
+import type { Sql, TxSql } from "../../src/db/index.ts";
 import { openSecond, openTestTransactor } from "../../src/db/transactor.pg-support.ts";
+import { type ConformanceFixture, embedConformanceCases } from "../../src/embed/conformance.ts";
+import { assertVectorColumn, census, type Scalar } from "../../src/embed/index.ts";
 import {
   embedChunks,
   WriteContentionError,
@@ -307,14 +309,23 @@ describe("day one", () => {
   });
 
   test("8. chunks are stamped and embedded outside any transaction, once", async () => {
-    const first = await embedChunks(tx.sql, c.spec, embedder, { limit: 1_000 });
     const active = `entity_id IN (SELECT id FROM ${T("entities")} WHERE archived_at IS NULL)`;
+    // The run-start guard and the census before: every active chunk is missing its vector.
+    await assertVectorColumn(tx.sql, c.embed, "chunks");
+    const before = await census(tx, c.embed, "chunks");
+    expect(before.qualifying).toBe(await count("chunks", active));
+    expect(before.reasons).toMatchObject({ missing: before.qualifying, hashDrift: 0 });
+    expect(before.candidates).toBe(before.qualifying);
+    const first = await embedChunks(tx.sql, c.spec, embedder, { limit: 1_000 });
     expect(first.written).toBe(first.candidates);
     expect(first.candidates).toBe(await count("chunks", active));
     expect((await embedChunks(tx.sql, c.spec, embedder, { limit: 1_000 })).candidates).toBe(0);
     expect(
       await count("chunk_embeddings", `model = '${embedder.model}' AND dims = 16 AND ${active}`),
     ).toBe(await count("chunks", active));
+    const after = await census(tx, c.embed, "chunks");
+    expect(after.reasons).toMatchObject({ missing: 0, hashDrift: 0 });
+    expect(after.candidates).toBe(0);
   });
 
   test("9. search returns one list per leg, a fused list, its lexical mode and coverage", async () => {
@@ -406,5 +417,64 @@ describe("day one", () => {
         q,
       ).toContain(want);
     }
+  });
+
+  // Last, so its synthetic documents cannot move the search answers above.
+  test("12. the embed bookkeeping conformance kit holds on the default table", async () => {
+    const fixture: ConformanceFixture = {
+      async seed(sql: Sql) {
+        const slug = `kit-${crypto.randomUUID()}`;
+        const hash = `chunk-${crypto.randomUUID()}`;
+        const [e] = await sql.unsafe<{ id: string }>(
+          `INSERT INTO ${T("entities")} (slug, kind, name, actor) VALUES ($1::text, 'artifact', $1::text, 'kit') RETURNING id::text AS id`,
+          [slug],
+        );
+        const id = e?.id as string;
+        await sql.unsafe(
+          `INSERT INTO ${T("chunks")} (entity_id, idx, chunking, text, char_start, char_end, chunk_hash, doc_hash)
+           VALUES ($1::uuid, 0, 'kit', 'kit text', 0, 8, $2::text, $2::text)`,
+          [id, hash],
+        );
+        return { key: [id, 0], hash };
+      },
+      async mutate(sql: Sql, key: readonly Scalar[]) {
+        await sql.unsafe(
+          `UPDATE ${T("chunks")} SET chunk_hash = chunk_hash || '-edited' WHERE entity_id = $1::uuid`,
+          [key[0] as string],
+        );
+      },
+      async retire(sql: Sql, key: readonly Scalar[]) {
+        await sql.unsafe(`UPDATE ${T("entities")} SET archived_at = now() WHERE id = $1::uuid`, [
+          key[0] as string,
+        ]);
+      },
+      rowColumns: () => ({ dims: 16 }),
+      async seedRaw(sql: Sql, key: readonly Scalar[], rows) {
+        for (const r of rows) {
+          await sql.unsafe(
+            `INSERT INTO ${T("chunk_embeddings")} (entity_id, idx, model, dims, embedding, embedded_hash)
+             VALUES ($1::uuid, $2::int, $3::text, 16, $4::halfvec, $5::text)`,
+            [
+              key[0] as string,
+              key[1] as number,
+              r.model ?? embedder.model,
+              `[${new Array(16).fill(0.25).join(",")}]`,
+              r.hash ?? "x",
+            ],
+          );
+        }
+      },
+      // embedded_hash is NOT NULL, so a row is never unstamped.
+      reasons: ["missing", "hashDrift"],
+    };
+    const cases = embedConformanceCases(c.embed, "chunks", fixture);
+    expect(cases.map((k) => k.name)).toEqual([
+      "writes-stamp",
+      "refuses-moved-source",
+      "refuses-retired-source",
+      "census-matches-candidates",
+      "column-guard",
+    ]);
+    for (const k of cases) await k.run(tx);
   });
 });

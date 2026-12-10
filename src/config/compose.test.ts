@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as concurrency from "../concurrency/index.ts";
 import * as db from "../db/index.ts";
+import * as embed from "../embed/index.ts";
 import * as lock from "../lock/index.ts";
 import * as migrate from "../migrate/index.ts";
 import * as queue from "../queue/index.ts";
@@ -39,6 +40,7 @@ const parsers: SliceParsers = {
   runsSlice: runs.runsSlice,
   usageSlice: usage.usageSlice,
   serveSlice: serve.serveSlice,
+  embedSlice: embed.embedSlice,
 };
 
 describe("defineRootstockConfig", () => {
