@@ -115,19 +115,19 @@ export async function search(
   opts: SearchOptions,
 ): Promise<SearchResult> {
   const spec = graphSpec(input);
-  const leg: GraphLegInput = { db, spec, query, ...(opts.kinds ? { kinds: opts.kinds } : {}) };
+  const ctx: GraphLegInput = { db, query, ...(opts.kinds ? { kinds: opts.kinds } : {}) };
   let counts = { chunks: 0, embedded: 0 };
   const legs = await runLegs(
-    {},
+    ctx,
     {
-      entities: entityLexicalLeg(leg, opts.lexical),
-      passages: passageLexicalLeg(leg, opts.lexical),
+      entities: entityLexicalLeg(spec, opts.lexical),
+      passages: passageLexicalLeg(spec, opts.lexical),
       coverage: {
         step: async () => {
           counts = await corpusCoverage(db, spec, opts.embedder?.model ?? "");
         },
       },
-      vector: vectorLeg(leg, opts.embedder, opts.onEmbedError),
+      vector: vectorLeg(spec, opts.embedder, opts.onEmbedError),
     },
     { limit: opts.limit },
   );

@@ -307,8 +307,12 @@ carries the best-ranked passage any leg found for it), `truncated` per leg
 and `coverage` (active chunks, embedded, whether the query was embedded).
 
 **Search is a pipeline of strategies.** The three legs above are built-in
-strategies (`entityLexicalLeg`, `passageLexicalLeg`, `vectorLeg` in `graph`),
-and `search` runs them with `runLegs` (`retrieval`). An app with its own
+strategies in `graph`: `entityLexicalLeg(spec, lexical?)`,
+`passageLexicalLeg(spec, lexical?)` and `vectorLeg(spec, embedder,
+onEmbedError?)` are built from what stays fixed for a pipeline and read the
+per-query `db`, `query` and `kinds` from the run's ctx (`GraphLegInput`), so
+a pipeline built once with them runs every query. `search` runs them with
+`runLegs` (`retrieval`). An app with its own
 tables keeps its own legs and runs them the same way: `runLegs(ctx, stages,
 { limit, order })` asks each leg for `limit + 1` rows and cuts it back with
 `cutLeg`, so `truncated` is a fact; a leg that answers `null` did not run and

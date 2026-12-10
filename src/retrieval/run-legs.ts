@@ -20,10 +20,14 @@ export interface StepStrategy<Ctx> {
   readonly step: (ctx: Ctx) => Promise<void>;
 }
 
-/** What a leg may report beside its rows (a lexical leg's form, a vector leg's embed outcome). */
-export type LegSide = object | undefined;
+/**
+ * What a leg may report beside its rows (a lexical leg's form, a vector leg's
+ * embed outcome): any type. Each leg's own side type reaches `LegAnswers`.
+ */
+export type LegSide = unknown;
 
-export type Stage<Ctx> = LegStrategy<Ctx, object, LegSide> | StepStrategy<Ctx>;
+/** A leg with rows and a side of any type, or a step. */
+export type Stage<Ctx> = LegStrategy<Ctx, unknown, LegSide> | StepStrategy<Ctx>;
 
 /** One leg's answer: its rows cut to the limit, whether the cut dropped any, and its side. */
 export interface LegAnswer<Row, Side> {
@@ -85,13 +89,13 @@ export async function runLegs<Ctx, L extends Readonly<Record<string, Stage<Ctx>>
     const cut = cutLeg(r.rows, opts.limit);
     return { items: cut.items, truncated: cut.truncated, side: r.side };
   };
-  const results: (LegAnswer<object, LegSide> | null)[] = [];
+  const results: (LegAnswer<unknown, LegSide> | null)[] = [];
   if (order === "concurrent") {
     results.push(...(await Promise.all(entries.map(([, s]) => runOne(s)))));
   } else {
     for (const [, s] of entries) results.push(await runOne(s));
   }
-  const answers: Record<string, LegAnswer<object, LegSide>> = {};
+  const answers: Record<string, LegAnswer<unknown, LegSide>> = {};
   entries.forEach(([name], i) => {
     const a = results[i];
     if (a) answers[name] = a;

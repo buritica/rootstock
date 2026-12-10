@@ -18,7 +18,10 @@ tables that want the default legs one by one. Apps that call `search` or the
 tool pack see no change.
 
 **Breaking:** no. `search` answers exactly as before (same statements in the
-same order: entities, passages, the coverage count, vector). No migration.
+same order: entities, passages, the coverage count, vector). The one
+observable difference is the error for a non-integer or negative `limit`: it
+is now `cutLeg`'s "rootstock cutLeg: limit must be a non-negative integer, got …",
+thrown before any statement. No migration.
 
 ### Added
 
@@ -30,9 +33,13 @@ same order: entities, passages, the coverage count, vector). No migration.
   answers `null` is absent; steps run between legs in serial order only;
   stage names that look like integers are refused (key order is run order).
 - `graph`: the default search legs as built-in strategies,
-  `entityLexicalLeg`, `passageLexicalLeg` (side `LexicalSide`) and
-  `vectorLeg` (side `VectorSide`; null without an embedder), over
-  `GraphLegInput`. `search` now runs them through `runLegs`.
+  `entityLexicalLeg(spec, lexical?)`, `passageLexicalLeg(spec, lexical?)`
+  (side `LexicalSide`) and `vectorLeg(spec, embedder, onEmbedError?)` (side
+  `VectorSide`; null without an embedder; a wrong-width embedder throws when
+  the leg runs). Each is built from what stays fixed for a pipeline and reads
+  the per-query `db`, `query` and `kinds` from the run's ctx
+  (`GraphLegInput`), so a `searchPipeline` built once with them runs any
+  query. `search` now runs them through `runLegs`.
 
 ## 0.26.0 (2026-12-10)
 

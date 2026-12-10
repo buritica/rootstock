@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type LegStrategy, runLegs, searchPipeline } from "./run-legs.ts";
+import { type LegAnswer, type LegStrategy, runLegs, searchPipeline } from "./run-legs.ts";
 
 type Row = { id: string };
 const rows = (n: number): Row[] => Array.from({ length: n }, (_, i) => ({ id: `r${i}` }));
@@ -67,6 +67,80 @@ describe("runLegs", () => {
       { limit: 2, order: "concurrent" },
     );
     expect(log.slice(0, 2)).toEqual(["a:start:3", "b:start:3"]);
+  });
+
+  test("concurrent maps each answer back to its own leg when they finish out of order", async () => {
+    let releaseFirst = () => {};
+    const firstGate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    const done: string[] = [];
+    const a = await runLegs(
+      {},
+      {
+        first: {
+          run: async () => {
+            await firstGate;
+            done.push("first");
+            return { rows: [{ id: "first-row" }], side: { tag: "first" } };
+          },
+        },
+        second: {
+          run: async () => {
+            done.push("second");
+            releaseFirst();
+            return {
+              rows: [{ id: "second-row" }, { id: "second-row-2" }],
+              side: { tag: "second" },
+            };
+          },
+        },
+      },
+      { limit: 5, order: "concurrent" },
+    );
+    expect(done).toEqual(["second", "first"]);
+    expect(a.first).toEqual({
+      items: [{ id: "first-row" }],
+      truncated: false,
+      side: { tag: "first" },
+    });
+    expect(a.second).toEqual({
+      items: [{ id: "second-row" }, { id: "second-row-2" }],
+      truncated: false,
+      side: { tag: "second" },
+    });
+  });
+
+  test("a leg rejecting in concurrent order rejects the run with its error", async () => {
+    const log: string[] = [];
+    await expect(
+      runLegs(
+        {},
+        { ok: leg("ok", 1, log), bad: { run: async () => Promise.reject(new Error("bang")) } },
+        { limit: 1, order: "concurrent" },
+      ),
+    ).rejects.toThrow("bang");
+  });
+
+  test("accepts legs with non-object rows and sides, and types each answer precisely", async () => {
+    const ids: LegStrategy<object, string, boolean> = {
+      run: async () => ({ rows: ["x", "y", "z"], side: true }),
+    };
+    const plain: LegStrategy<object, number, undefined> = {
+      run: async () => ({ rows: [1], side: undefined }),
+    };
+    const answers = await runLegs({}, { ids, plain }, { limit: 2 });
+    // Type-level: these assignments fail to typecheck if Row/Side are widened or rejected.
+    const items: string[] = answers.ids?.items ?? [];
+    const side: boolean = answers.ids?.side ?? false;
+    const typed: LegAnswer<string, boolean> | undefined = answers.ids;
+    const nums: number[] = answers.plain?.items ?? [];
+    const none: undefined = answers.plain?.side;
+    expect(items).toEqual(["x", "y"]);
+    expect(side).toBe(true);
+    expect(typed?.truncated).toBe(true);
+    expect(nums).toEqual([1]);
+    expect(none).toBeUndefined();
   });
 
   test("a leg that answers null is absent; the answer keeps declared order", async () => {
