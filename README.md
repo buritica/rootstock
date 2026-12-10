@@ -455,9 +455,13 @@ calls, candidate SELECT and ordering.
   a transaction advisory lock on the key, whatever its guard, so concurrent
   atomic writers of one key serialize and a priorStamp loser is refused. `exists` checks liveness only: use
   it where a key's text can never change. A refusal returns `landed: false`
-  and a unique violation `conflict: true`; neither throws. With
-  `atomic: false` the delete and the insert are two autocommits, so a
-  refused insert leaves the delete committed.
+  and a unique violation `conflict: true`; neither throws. A foreign-key
+  violation (the source row deleted after the statement's snapshot, as a
+  concurrent rechunk does) is a refusal too. With `atomic: false` the
+  delete and the insert are two autocommits, so a refused insert leaves the
+  delete committed, and two concurrent writers of one key can both insert:
+  give such a table a unique index on its key, model and set index (the
+  second writer then gets `conflict: true`), or make it `atomic: true`.
 - **Refuse a mismatched schema at run start.** `assertVectorColumn` reads the
   column's type and dims from the catalog; `assertHashFunction` checks that
   the hash function carries the model and dims as literals
