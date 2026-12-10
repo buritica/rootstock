@@ -106,9 +106,9 @@ export function readSlackFile(
   const shares = f.shares as
     | Record<string, Record<string, { ts?: string }[]> | undefined>
     | undefined;
-  const ts = (shares?.public?.[channelId] ?? shares?.private?.[channelId])?.[0]?.ts;
+  const ts: unknown = (shares?.public?.[channelId] ?? shares?.private?.[channelId])?.[0]?.ts;
   const permalink =
-    ts !== undefined
+    typeof ts === "string"
       ? `${options.archiveBaseUrl}/${channelId}/p${ts.replace(".", "")}`
       : f.permalink;
   if (typeof permalink !== "string") return null;

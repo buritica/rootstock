@@ -75,6 +75,7 @@ export function slackRetryAfterMs(header: string | null): number {
 export async function isSlackRateLimited(res: Response): Promise<boolean> {
   if (res.status === 429) return true;
   if (!res.ok) return false;
+  // ponytail: parses every 200 body twice; read the body once and pass it on if a users.list page passes 1 MB
   return res
     .clone()
     .json()
@@ -153,7 +154,12 @@ export interface SlackWebClient {
     key: string,
     options?: CallOptions,
   ): Promise<T[]>;
-  /** A Bearer GET of a `url_private` (a canvas body, a file's bytes), read by `read`. */
+  /**
+   * A Bearer GET of a `url_private` (a canvas body, a file's bytes), read by
+   * `read`. Anything `read` throws is retried as transient (a body that dies
+   * mid-stream must be), so keep parsing and rendering outside it: a
+   * deterministic parse error inside `read` costs every retry first.
+   */
   download<T>(url: string, read: (res: Response) => Promise<T>, options?: CallOptions): Promise<T>;
   /**
    * A channel's messages in `span`: roots from `conversations.history` and,
@@ -338,7 +344,13 @@ export function createSlackClient(o: SlackClientOptions): SlackWebClient {
     async fetchMessages(channel, span, options) {
       const roots = await paginate<RawMessage>(
         "conversations.history",
-        { channel: channel.id, ...span, limit: "200" },
+        {
+          channel: channel.id,
+          oldest: span.oldest,
+          // An explicit `latest: undefined` would otherwise be sent as "undefined".
+          ...(span.latest === undefined ? {} : { latest: span.latest }),
+          limit: "200",
+        },
         "messages",
       );
       const messages: SlackMessage[] = [];

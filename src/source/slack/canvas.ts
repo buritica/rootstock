@@ -96,7 +96,7 @@ const KNOWN_TAGS = new Set([...BLOCK_TAGS, ...INLINE_TAGS, "li", "br", "tr", "td
 /**
  * Void elements — never have children, never need (or get) a closing tag,
  * self-closing slash or not. `br`/`img` are inline; `hr` is the one BLOCK-level
- * void element — see the header's VOID ELEMENTS note for why both bare and
+ * void element — see the header's VOCABULARY note (VOID) for why both bare and
  * self-closed forms of each matter.
  */
 const VOID_TAGS = new Set(["br", "img", "hr"]);
@@ -112,12 +112,12 @@ function assertKnownTag(tag: string): void {
 }
 
 /** The named entities this file decodes, beyond `lt`/`gt`/`amp` — see the
- * file header's ENTITY UNESCAPE note. An entity not in this map (and not
+ * file header's ENTITIES note. An entity not in this map (and not
  * `lt`/`gt`/`amp`/a numeric reference) passes through unchanged. */
 const NAMED_ENTITIES: Record<string, string> = {
   quot: '"',
   apos: "'",
-  nbsp: "\u0020", // ASCII space, not U+00A0 — see the file header's ENTITY UNESCAPE note
+  nbsp: "\u0020", // deliberately an ASCII space, not U+00A0
   rsquo: "’",
   lsquo: "‘",
   rdquo: "”",
@@ -149,7 +149,7 @@ function codePointOrThrow(codePoint: number, source: string): string {
 
 /**
  * Entity unescape, text/attribute leaves only — see the file header's
- * ENTITY UNESCAPE and DECODE ORDER notes for the full reasoning. `&amp;` is
+ * ENTITIES note for the full reasoning. `&amp;` is
  * ALWAYS last, no matter how many entities precede it.
  */
 function decodeEntities(s: string): string {
@@ -232,7 +232,7 @@ function parseAttrs(raw: string): Record<string, string> {
 
 interface TagScan {
   kind: "open" | "close" | "self-close";
-  /** Case-folded (see the file header's tokenizer note). */
+  /** Case-folded (see the file header's TOKENIZER note). */
   tag: string;
   attrsRaw: string;
   /** Index just past the tag's closing `>`. */
@@ -241,7 +241,7 @@ interface TagScan {
 
 /**
  * Quote-aware scan of ONE tag starting at `s[i] === "<"` (see
- * the file header's TAG TOKENIZER note). Walks character by character
+ * the file header's TOKENIZER note). Walks character by character
  * tracking quote state, so a `>` inside a quoted attribute value cannot end
  * the tag early. Returns `null` for anything that is not a well-formed tag
  * (no tag-name character after `<`/`</`, or a quote/tag that never closes
@@ -332,7 +332,7 @@ function readText(c: Cursor): TextNode | null {
 
 /** Past one `<!-- … -->`. */
 function skipComment(c: Cursor): void {
-  // Comments are stripped SILENTLY — see the file header's TAG
+  // Comments are stripped SILENTLY — see the file header's
   // VOCABULARY note on why this is not a vocabulary hole.
   const close = c.s.indexOf("-->", c.i + 4);
   if (close === -1) {
@@ -367,7 +367,7 @@ function parseElement(c: Cursor, scan: TagScan): ElementNode {
   assertKnownTag(scan.tag);
   const attrs = parseAttrs(scan.attrsRaw);
   // Void elements (br) never have children and never wait for a closing
-  // tag, self-closed or not — see the file header's VOID ELEMENT note.
+  // tag, self-closed or not — see the file header's VOCABULARY note (VOID).
   if (scan.kind === "self-close" || VOID_TAGS.has(scan.tag)) {
     return { type: "element", tag: scan.tag, attrs, children: [] };
   }
@@ -515,7 +515,7 @@ function renderMention(inner: string, names: (userId: string) => string): string
 
 /**
  * An `<img>` → `:alt:`, or `[image]` without one. Meaning over pixels — see
- * the file header's VOID ELEMENTS/INLINE notes. `alt` is untrusted,
+ * the file header's VOCABULARY note (VOID, INLINE). `alt` is untrusted,
  * text-derived content: escaped the same as any other text leaf (unless a
  * parent `<code>` put us in codeMode), never the `src` (proxied,
  * authenticated, useless outside a live Slack session).
@@ -543,7 +543,7 @@ function renderLink(
 
 /**
  * Inline content → one string. `names`/`sanitizeName` convention: see the
- * file header's TAG VOCABULARY note on `a`. TEXT nodes run through
+ * file header's VOCABULARY note on `a`. TEXT nodes run through
  * `escapeForgedMarkdown` — see the file header's MARKDOWN-FORGERY DEFENSE
  * note; element-derived output (`**…**`, the block prefixes added in
  * `collectBlocks`/`renderList`) is never touched.
@@ -589,7 +589,7 @@ function renderInline(
         // kept, styling deliberately dropped — rather than reaching for
         // `__…__`, which is markdown BOLD in most flavors and would forge a
         // different kind of emphasis the source never asked for. See the
-        // file header's VOCABULARY GAPS CLOSED note.
+        // file header's VOCABULARY note (INLINE).
         out += renderInline(node.children, names, codeMode, cellMode);
         break;
       case "del":
@@ -668,7 +668,7 @@ function renderList(ul: ElementNode, names: (userId: string) => string, depth = 
     // check would render every unchecked item as checked. A name→value
     // ATTRS MAP (not a positional read) means this is unaffected by
     // attribute order or by extra, unrecognized attributes sitting next to
-    // `class` — see the file header's LIST ITEM CHECKBOX note.
+    // `class` — see the file header's VOCABULARY note (LIST ITEMS).
     const classes = new Set((child.attrs.class ?? "").split(/\s+/).filter(Boolean));
     // See the file header: only an EXPLICIT checkbox class renders as a
     // checkbox — an ordinary bullet never grows a box that was never there.
@@ -685,7 +685,8 @@ function renderList(ul: ElementNode, names: (userId: string) => string, depth = 
  * Quip happens to put a `<p>` inside. So a `<td>` here accepts one or more
  * `<p>` "lines" (multiple `<p>`s in one cell join with a literal `<br>`,
  * since a raw newline would break the pipe-table row), optionally wrapped in
- * a transparent `<div>`. An EARLIER version of this function also accepted
+ * a transparent `<div>`, and a `<ul>`, one cell line per item. (The refusal
+ * message below still names only `<p>`: its text is frozen.) An EARLIER version of this function also accepted
  * bare inline content directly under `<td>` (no `<p>` wrapper) — that shape
  * was never observed in a real capture, existed only for hand-written test
  * fixtures, and contradicted the file's own closed-grammar doctrine (a shape
@@ -715,7 +716,7 @@ function renderTableCell(td: ElementNode, names: (userId: string) => string): st
       }
       if (node.tag === "p") {
         // A real Quip "line" — its own entry in the cell. `cellMode: true`
-        // (see the file header's `cellMode` note on `renderInline`) makes a
+        // (see the `cellMode` note on `renderInline`) makes a
         // `<br>` inside this paragraph render as the literal "<br>" string
         // instead of a raw "\n" — a real newline here would break the
         // one-line-per-row GFM invariant `renderTable` depends on.
@@ -723,7 +724,7 @@ function renderTableCell(td: ElementNode, names: (userId: string) => string): st
         continue;
       }
       if (node.tag === "ul") {
-        // A list inside a cell (2026-10-15, #publications canvas): one line
+        // A list inside a cell (seen in a real capture): one line
         // per item, joined with the literal "<br>" like multiple <p> lines.
         lines.push(...renderList(node, names).split("\n"));
         continue;
@@ -882,7 +883,7 @@ function collectBlocks(
         out.push(renderList(node, names));
         break;
       case "blockquote": {
-        // A container of blocks (2026-10-15, #publications canvas: p, ul and
+        // A container of blocks (a real capture had p, ul and
         // div inside), so render the inner blocks and quote every line.
         const inner: string[] = [];
         collectBlocks(node.children, names, inner);
@@ -895,7 +896,7 @@ function collectBlocks(
         break;
       }
       case "img":
-        // An embedded image block (2026-10-15, #publications canvas:
+        // An embedded image block (a real capture:
         // `<div><img src="/collab-slack-blob/…"></div>`), rendered exactly as
         // the inline form is, as its own paragraph.
         out.push(renderInline([node], names).trim());

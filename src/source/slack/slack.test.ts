@@ -352,6 +352,12 @@ describe("createSlackClient", () => {
     ]);
   });
 
+  test("fetchMessages sends no latest bound when the span leaves it undefined", async () => {
+    const { client, calls } = harness(() => json({ ok: true, messages: [] }));
+    await client.fetchMessages({ id: "C1", name: "general" }, { oldest: "1", latest: undefined });
+    expect(calls[0]?.params).toEqual({ channel: "C1", oldest: "1", limit: "200" });
+  });
+
   test("a repeated cursor is refused", async () => {
     const { client } = harness(() =>
       json({ ok: true, members: [], response_metadata: { next_cursor: "same" } }),
@@ -569,6 +575,12 @@ describe("readSlackFile", () => {
       source: { kind: "download", url: pdf.url_private_download, mimeType: "application/pdf" },
     });
     expect(readSlackFile("C2", pdf, options)?.file.permalink).toBe(
+      "https://team.slack.com/files/F1",
+    );
+  });
+  test("a share with no usable ts cites the file's own permalink", () => {
+    const shares = { public: { C1: [{ ts: 1772323260 }] } };
+    expect(readSlackFile("C1", { ...pdf, shares }, options)?.file.permalink).toBe(
       "https://team.slack.com/files/F1",
     );
   });
