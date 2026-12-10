@@ -7,7 +7,7 @@
  * fallback model) spends a token from one bucket, waits out a throttle and
  * retries a 5xx, a timeout or a reset through `retry`'s envelope.
  */
-import { type Pacer, pacedRetry, type RetryBudgets } from "../../retry/index.ts";
+import { type Pacer, pacedRetry, type RetryBudgets, retryAfterMs } from "../../retry/index.ts";
 import { errorStatus, retryAfterHeader } from "./errors.ts";
 import type { ModelClient } from "./read.ts";
 
@@ -23,13 +23,6 @@ export function isModelRateLimit(err: unknown): boolean {
   if (errorStatus(err) === 429) return true;
   const message = err instanceof Error ? err.message : String(err);
   return /RESOURCE_EXHAUSTED|Too Many Requests/i.test(message);
-}
-
-/** The wait a model throttle asks for: `Retry-After` seconds when sent, else the default. */
-function rateLimitWaitMs(err: unknown, fallbackMs: number): number {
-  const seconds = Number(retryAfterHeader(err));
-  if (!Number.isFinite(seconds) || seconds <= 0) return fallbackMs;
-  return Math.min(seconds * 1000, MAX_RATE_LIMIT_WAIT_MS);
 }
 
 export interface PacedModelClientOptions {
@@ -73,7 +66,11 @@ export function pacedModelClient(client: ModelClient, o: PacedModelClientOptions
         perform: async () => ({ kind: "ok", value: await client.request<T>(opts) }),
         classifyError: (err) => {
           if (isModelRateLimit(err)) {
-            return { kind: "rate_limited", waitMs: rateLimitWaitMs(err, fallbackWaitMs) };
+            const waitMs = retryAfterMs(retryAfterHeader(err), {
+              defaultMs: fallbackWaitMs,
+              capMs: MAX_RATE_LIMIT_WAIT_MS,
+            });
+            return { kind: "rate_limited", waitMs };
           }
           const status = errorStatus(err);
           if (status === null || status >= 500) return { kind: "transient", error: err, status };
