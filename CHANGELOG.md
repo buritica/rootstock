@@ -7,6 +7,21 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+## 0.26.0 (2026-12-10)
+
+One result envelope for MCP tools, settled for the tools an app owns as well
+as the pack's, and a conformance kit (`tools/conformance`).
+
+**Who should upgrade:** apps adding the envelope to their own tools, and any app
+that registers the pack's tools (`registerGraphTools`). Apps that use neither get nothing new.
+
+**Breaking:** yes, for pack callers: a registered pack tool answers a
+not-found as `isError`; an extension answer without `coverage` now fails the
+check; citations are deduped, capped and reordered, so goldens over tool
+answers change. Type-only: `checkEnvelope` takes any `object`. No migration.
+
+### Changed and added
+
 - `tools`: the envelope (target §7) settled for app-owned tools as well as the
   pack's. Builders `shapeCitations`, `untrusted`, `emptyEnvelope`, and
   `RESERVED_NAMES`, `ENVELOPE_SCHEMA`. Citations are deduped and capped
