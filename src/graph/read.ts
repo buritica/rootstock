@@ -4,18 +4,9 @@
  * served. Every function takes the autocommit `Sql` and runs read-only.
  */
 import type { Sql } from "../db/index.ts";
-import {
-  allThenAny,
-  cutLeg,
-  type LexicalForm,
-  lexicalRanked,
-  reciprocalRankFusion,
-  sql,
-  trusted,
-  tsquery,
-  vectorRanked,
-} from "../retrieval/index.ts";
+import { type LexicalForm, reciprocalRankFusion, runLegs } from "../retrieval/index.ts";
 import type { Embedder } from "./chunks.ts";
+import { entityLexicalLeg, type GraphLegInput, passageLexicalLeg, vectorLeg } from "./legs.ts";
 import { type GraphSpec, graphSpec, table } from "./schema.ts";
 import { iso, parseJson } from "./sql.ts";
 import type { EntityKey } from "./write.ts";
@@ -80,13 +71,6 @@ export interface SearchResult {
   };
 }
 
-function documents(spec: GraphSpec, alias: string, form: LexicalForm, query: string) {
-  return spec.languages.map((l) => ({
-    match: sql`${trusted(`${alias}.tsv_${l.code}`)}`,
-    query: tsquery(query, form, { config: l.config }),
-  }));
-}
-
 /**
  * `body` cut to `max` characters (code points, as Postgres `left()` counts
  * them, so an astral character is never split), and whether it was cut.
@@ -103,38 +87,32 @@ export function truncateBody(
     : { body, cut: false };
 }
 
-type HitRow = {
-  entity_id: string;
-  kind: string;
-  slug: string;
-  name: string;
-  score: number;
-  idx?: number | null;
-  text?: string | null;
-  char_start?: number | null;
-  char_end?: number | null;
-};
-
-function toHit(r: HitRow): Hit {
-  return {
-    entityId: r.entity_id,
-    kind: r.kind,
-    slug: r.slug,
-    name: r.name,
-    score: Number(r.score),
-    ...(r.idx == null
-      ? {}
-      : {
-          passage: {
-            idx: r.idx,
-            text: r.text ?? "",
-            charStart: r.char_start ?? 0,
-            charEnd: r.char_end ?? 0,
-          },
-        }),
-  };
+/** Chunks and embedded chunks of live entities: the corpus-wide coverage a search reports. */
+async function corpusCoverage(db: Sql, spec: GraphSpec, model: string) {
+  const E = table(spec, "entities");
+  const C = table(spec, "chunks");
+  const V = table(spec, "chunk_embeddings");
+  const [counts] = await db.unsafe<{ chunks: number; embedded: number }>(
+    `SELECT (SELECT count(*) FROM ${C} c JOIN ${E} e ON e.id = c.entity_id AND e.archived_at IS NULL)::int AS chunks,
+            (SELECT count(*) FROM ${V} v JOIN ${C} c ON c.entity_id = v.entity_id AND c.idx = v.idx
+                AND c.chunk_hash = v.embedded_hash
+               JOIN ${E} e ON e.id = v.entity_id AND e.archived_at IS NULL
+              WHERE v.model = $1)::int AS embedded`,
+    [model],
+  );
+  return { chunks: counts?.chunks ?? 0, embedded: counts?.embedded ?? 0 };
 }
 
+/** `search`'s run ctx: the legs' input plus the slot its coverage step fills. */
+interface SearchCtx extends GraphLegInput {
+  coverage: { chunks: number; embedded: number };
+}
+
+/**
+ * The default search over the target tables: the built-in legs run in
+ * order (entities, passages, the coverage count, vector) and their lists
+ * come back side by side, plus a fused list.
+ */
 export async function search(
   db: Sql,
   input: GraphSpec,
@@ -142,102 +120,49 @@ export async function search(
   opts: SearchOptions,
 ): Promise<SearchResult> {
   const spec = graphSpec(input);
-  const E = table(spec, "entities");
-  const C = table(spec, "chunks");
-  const V = table(spec, "chunk_embeddings");
-  const kinds = JSON.stringify(opts.kinds ?? []);
-  const kindFilter = sql`(jsonb_array_length(${kinds}::text::jsonb) = 0 OR e.kind IN (SELECT jsonb_array_elements_text(${kinds}::text::jsonb)))`;
-  const take = opts.limit + 1;
-  const statements = {
-    entities: (form: LexicalForm) =>
-      lexicalRanked({
-        select: sql`e.id AS entity_id, e.kind, e.slug, e.name`,
-        from: sql`${trusted(E)} e`,
-        documents: documents(spec, "e", form, query),
-        where: sql`e.archived_at IS NULL AND ${kindFilter}`,
-        rankAs: "score",
-        tiebreak: sql`e.id`,
-        limit: take,
-      }),
-    passages: (form: LexicalForm) =>
-      lexicalRanked({
-        select: sql`e.id AS entity_id, e.kind, e.slug, e.name, c.idx, c.text, c.char_start, c.char_end`,
-        from: sql`${trusted(C)} c JOIN ${trusted(E)} e ON e.id = c.entity_id`,
-        documents: documents(spec, "c", form, query),
-        where: sql`e.archived_at IS NULL AND ${kindFilter}`,
-        rankAs: "score",
-        tiebreak: sql`e.id, c.idx`,
-        limit: take,
-      }),
+  // The coverage step writes into this run's ctx, never a closure shared across calls.
+  const ctx: SearchCtx = {
+    db,
+    query,
+    ...(opts.kinds ? { kinds: opts.kinds } : {}),
+    coverage: { chunks: 0, embedded: 0 },
   };
-  const legs: Record<string, readonly Hit[]> = {};
+  const legs = await runLegs(
+    ctx,
+    {
+      entities: entityLexicalLeg(spec, opts.lexical),
+      passages: passageLexicalLeg(spec, opts.lexical),
+      coverage: {
+        step: async (c: SearchCtx) => {
+          c.coverage = await corpusCoverage(c.db, spec, opts.embedder?.model ?? "");
+        },
+      },
+      vector: vectorLeg(spec, opts.embedder, opts.onEmbedError),
+    },
+    { limit: opts.limit },
+  );
+  const lists: Record<string, readonly Hit[]> = {};
   const truncated: Record<string, boolean> = {};
   const lexicalMode: Record<string, LexicalForm> = {};
-  for (const [leg, statement] of Object.entries(statements)) {
-    const run = await allThenAny(
-      (form) => {
-        const f = statement(form);
-        return db.unsafe<HitRow>(f.text, f.params);
-      },
-      { prefer: opts.lexical },
-    );
-    const cut = cutLeg(run.items, opts.limit);
-    legs[leg] = cut.items.map(toHit);
-    truncated[leg] = cut.truncated;
-    lexicalMode[leg] = run.mode;
+  for (const name of ["entities", "passages"] as const) {
+    const a = legs[name];
+    if (!a) continue;
+    lists[name] = a.items;
+    truncated[name] = a.truncated;
+    lexicalMode[name] = a.side.mode;
   }
-  let queryEmbedded: boolean | null = null;
-  const [counts] = await db.unsafe<{ chunks: number; embedded: number }>(
-    `SELECT (SELECT count(*) FROM ${C} c JOIN ${E} e ON e.id = c.entity_id AND e.archived_at IS NULL)::int AS chunks,
-            (SELECT count(*) FROM ${V} v JOIN ${C} c ON c.entity_id = v.entity_id AND c.idx = v.idx
-                AND c.chunk_hash = v.embedded_hash
-               JOIN ${E} e ON e.id = v.entity_id AND e.archived_at IS NULL
-              WHERE v.model = $1)::int AS embedded`,
-    [opts.embedder?.model ?? ""],
-  );
-  if (opts.embedder) {
-    if (opts.embedder.dims !== spec.dims) {
-      throw new Error(
-        `search: embedder ${opts.embedder.model} has ${opts.embedder.dims} dims, the graph ${spec.dims}`,
-      );
-    }
-    let vec: readonly number[] | undefined;
-    try {
-      [vec] = await opts.embedder.embed([query]);
-      if (vec?.length !== spec.dims || !vec.every(Number.isFinite)) {
-        throw new Error(`search: the query vector is not ${spec.dims} finite numbers`);
-      }
-    } catch (error) {
-      vec = undefined;
-      opts.onEmbedError?.(error);
-    }
-    queryEmbedded = vec !== undefined;
-    if (vec) {
-      const f = vectorRanked({
-        select: sql`e.id AS entity_id, e.kind, e.slug, e.name, c.idx, c.text, c.char_start, c.char_end`,
-        from: sql`${trusted(V)} v JOIN ${trusted(C)} c ON c.entity_id = v.entity_id AND c.idx = v.idx
-            AND c.chunk_hash = v.embedded_hash
-           JOIN ${trusted(E)} e ON e.id = v.entity_id`,
-        column: sql`v.embedding`,
-        vector: vec,
-        cast: "halfvec",
-        where: sql`v.model = ${opts.embedder.model} AND e.archived_at IS NULL AND ${kindFilter}`,
-        score: "similarity",
-        scoreAs: "score",
-        tiebreak: sql`e.id, c.idx`,
-        limit: take,
-      });
-      const cut = cutLeg(await db.unsafe<HitRow>(f.text, f.params), opts.limit);
-      legs.vector = cut.items.map(toHit);
-      truncated.vector = cut.truncated;
-    }
+  // A failed embed leaves the vector list out, as an absent embedder does.
+  const vector = legs.vector;
+  if (vector?.side.queryEmbedded) {
+    lists.vector = vector.items;
+    truncated.vector = vector.truncated;
   }
   return {
-    legs,
-    fused: fuse(legs, opts.limit),
+    legs: lists,
+    fused: fuse(lists, opts.limit),
     truncated,
     lexicalMode,
-    coverage: { chunks: counts?.chunks ?? 0, embedded: counts?.embedded ?? 0, queryEmbedded },
+    coverage: { ...ctx.coverage, queryEmbedded: vector ? vector.side.queryEmbedded : null },
   };
 }
 

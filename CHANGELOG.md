@@ -7,6 +7,46 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+## 0.27.0 (2026-12-10)
+
+Search as a pipeline of strategies: rootstock runs the legs, apps supply them.
+
+**Who should upgrade:** apps that run their own search legs and want the
+limit + 1 cut, serial or concurrent order and typed per-leg sides from one
+place (mycel and sendas-graph adopt it next), and apps building on the target
+tables that want the default legs one by one. Apps that call `search` or the
+tool pack see no change.
+
+**Breaking:** no. `search` answers exactly as before (same statements in the
+same order: entities, passages, the coverage count, vector). The one
+observable difference is the error for a non-integer or negative `limit`: it
+is now `cutLeg`'s "rootstock cutLeg: limit must be a non-negative integer, got …",
+thrown before any statement. No migration.
+
+### Added
+
+- `retrieval`: `runLegs(ctx, stages, { limit, order })` and
+  `searchPipeline({ prepare, legs, order, finish })`, with the types
+  `LegStrategy`, `StepStrategy`, `Stage`, `LegAnswer`, `LegAnswers`,
+  `LegSide`, `LegOrder`, `Prepared`, `RunLegsOptions`, `SearchPipeline`.
+  Each leg is asked for `limit + 1` rows and cut with `cutLeg`; a leg that
+  answers `null` is absent; steps run between legs in serial order only and
+  hand their result on through the run's ctx (`prepare` returns a fresh one
+  per call), never a variable shared across calls. A stage name that looks
+  like an integer (key order is run order), a step under `concurrent` order
+  and a bad limit are refused before any statement runs. `concurrent` waits
+  for every leg to settle, then throws the first failure in declared order;
+  on a pooled Sql it can hold one connection per leg at once.
+- `graph`: the default search legs as built-in strategies,
+  `entityLexicalLeg(spec, lexical?)`, `passageLexicalLeg(spec, lexical?)`
+  (side `LexicalSide` `{ mode }`) and `vectorLeg(spec, embedder,
+  onEmbedError?)` (side `VectorSide` `{ queryEmbedded, embedError? }`, the
+  error set when the embed failed; null without an embedder; a wrong-width embedder throws when
+  the leg runs). Each is built from what stays fixed for a pipeline and reads
+  the per-query `db`, `query` and `kinds` from the run's ctx
+  (`GraphLegInput`), so a `searchPipeline` built once with them runs any
+  query. `search` now runs them through `runLegs`.
+
 ## 0.26.0 (2026-12-10)
 
 One result envelope for MCP tools, settled for the tools an app owns as well
