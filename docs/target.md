@@ -11,8 +11,8 @@ to graph writes, its prompts and rules, its policy numbers, its domain tools
 and its eval questions.
 
 The layers are the package subpaths `@buritica/rootstock/graph`, `/source`
-and `/tools`; connectors sit under `/source`, the first being
-`/source/notion` (§4, Connectors).
+and `/tools`; connectors sit under `/source`: `/source/notion` and
+`/source/slack` (§4, Connectors).
 
 ## 1. Graph schema
 
@@ -222,6 +222,12 @@ skip. A holder in another language must produce the same bytes.
   properties when the blocks are empty; meta carries the properties, the
   parent, mentioned user ids and heading anchors). The client and renderer
   under it are exported on their own for an app whose listing is its own.
+  `@buritica/rootstock/source/slack` ships Slack's pieces before its
+  connector: the Web API client, the message filter, the channel-day
+  composer, the canvas renderer, the file reader and the Events API reader
+  (a verified body becomes a channel-day or file pointer, never text). A
+  channel-day connector on this contract comes with the second app that
+  pulls Slack.
 - **Pull feeds** (a holder serves an append-only, cursor-paged feed that the
   app pulls: opaque cursor, a lookahead `hasMore`, edits and deletes as their
   own event stream, a bearer token or no endpoint) are a documented pattern

@@ -48,6 +48,7 @@
     "./source": "./src/source/index.ts",
     "./tools": "./src/tools/index.ts",
     "./source/notion": "./src/source/notion/index.ts",
+    "./source/slack": "./src/source/slack/index.ts",
     "./embed": "./src/embed/index.ts",
     "./embed/conformance": "./src/embed/conformance.ts"
   },
