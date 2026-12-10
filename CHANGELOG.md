@@ -7,6 +7,37 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+- `tools`: the envelope (target §7) settled for app-owned tools as well as the
+  pack's. Builders `shapeCitations`, `untrusted`, `emptyEnvelope`, and
+  `RESERVED_NAMES`, `ENVELOPE_SCHEMA`. Citations are deduped and capped
+  (`PackDeps.citations`, default 3 per entity and 50 in all; an entity's first
+  is never cut; a cut sets `truncated.citations`), and may carry app keys. The
+  untrusted notice is the app's (`PackDeps.notice`). `checkEnvelope` checks
+  structure, not the notice's text, takes a tier (`untrusted` or `full`) and
+  named exemptions, and requires `coverage` to be present.
+- `tools`: a registered pack tool answers a not-found as `isError`,
+  `{"error": "<kind>/<slug> not found"}` (it answered a null subject).
+  Breaking for a client that read `entity: null`; the call log and metrics now
+  count a not-found as not ok. `resolve` and `history` are checked at the
+  `untrusted` tier, the rest at `full`, and their output schemas follow. `resolve` lists at most 5 candidates
+  and says so in `truncated.candidates`. `registerGraphTools` takes
+  `onEnvelopeViolation` to report a broken answer and return it (the output
+  schema still fails a call whose envelope fields have the wrong shape);
+  without it the call fails, as before. Breaking for an extension (`replace`,
+  `appFields`) whose answer has no `coverage` or its own notice text: it now
+  fails the check. Expect consumer goldens over tool answers to change
+  (citations deduped, capped and reordered; `truncated.citations` on every
+  answer). Output schemas type the envelope and leave the
+  tool's own fields open.
+- New subpath `tools/conformance`: `checkCitations`, `checkExtension`,
+  `runConformance` (and `checkEnvelope`).
+- `tools`: the checks read an answer as it goes on the wire, after one JSON
+  round trip (`wireObject`): an `undefined` field is not there to check, and an
+  answer that does not serialize to a JSON object is a problem. New `Json` and
+  `JsonObject` types for that surface. Type-only: `checkEnvelope` now takes
+  any `object` (it took `Record<string, unknown>`), and `ToolCitation`'s app
+  keys are `Json`. `Envelope.app` and `ToolExtension` are unchanged.
+
 ## 0.25.0 (2026-12-10)
 
 Model reads that wait out throttles: `source/drive`'s `pacedModelClient`.

@@ -29,6 +29,7 @@ import {
 import type { CallRecord } from "../../src/serve/index.ts";
 import { contentHashOf, receiveManifest, receivePush } from "../../src/source/index.ts";
 import { createPushClient } from "../../src/source/push/index.ts";
+import { runConformance, type ToolAnswer } from "../../src/tools/conformance.ts";
 import { checkEnvelope, searchTool } from "../../src/tools/index.ts";
 import {
   ACTOR,
@@ -423,6 +424,30 @@ describe("day one", () => {
     };
     expect(hist.result.structuredContent.entries.map((e) => e.action)).toContain("entity.update");
     expect(records.map((r) => r.tool)).toEqual(["lib_context_pack", "lib_resolve", "lib_history"]);
+
+    // The conformance kit over every pack tool, through serve, as a client sees them.
+    const call: Parameters<typeof runConformance>[0] = async (tool, args) =>
+      ((await callTool(service, tool, args)) as { result: ToolAnswer }).result;
+    const person = { kind: "person", slug: "tomas-reyes" };
+    expect(
+      await runConformance(call, [
+        {
+          tool: "lib_search",
+          args: { query: "ventilation fan shelving quotes" },
+          citations: { idPaths: ["fused[].entityId", "legs.*[].entityId"] },
+        },
+        { tool: "lib_read", args: person, citations: { idPaths: ["entity.id"] } },
+        {
+          tool: "lib_neighborhood",
+          args: person,
+          citations: { idPaths: ["neighborhood.nodes[].id"] },
+        },
+        { tool: "lib_context_pack", args: person, citations: { idPaths: ["pack.entity.id"] } },
+        { tool: "lib_resolve", args: { kind: "person", name: "ines okafor" } },
+        { tool: "lib_history", args: person },
+        { tool: "lib_read", args: { kind: "person", slug: "nobody-here" }, expectError: true },
+      ]),
+    ).toEqual([]);
   });
 
   test("11. three eval questions: each answer's source is in the fused top 3", async () => {

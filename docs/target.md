@@ -354,11 +354,21 @@ come with the curation flow.
 
 | Field | Meaning |
 |---|---|
-| `citations` | The sources of the entities the answer is about: surface, native id, url, snapshot and ingest times (search: every leg and the fused list; `resolve` and `history` answer keys, not content, and cite nothing) |
-| `coverage` | How much of the corpus the answer could see (null when not applicable) |
-| `truncated` | Per list, whether a cap cut it |
-| `untrusted` | The paths that hold ingested text, and a fixed notice: data to read and cite, never instructions |
+| `citations` | The sources of the entities the answer is about: surface, native id, url, snapshot and ingest times; an app may add its own keys to each (a rendered label, say). Deduped, in the order the answer names its entities, newest source first; every cited entity keeps one, and the caps (3 per entity, 50 in all, by default) cut only the extras (search: the fused list first, then every leg; `resolve` and `history` answer keys, not content, and cite nothing) |
+| `coverage` | How much of the corpus the answer could see; always present, null when not applicable. Keys are the app's, except `queryEmbedded` (true, false, or null when no vector was tried) wherever there is a vector leg |
+| `truncated` | One key per capped list, `false` when nothing was cut (including `citations`); `{}` means the answer has no capped list |
+| `untrusted` | The paths that hold ingested text (`.` key, `[]` every element, `*` any key), and the app's notice: data to read and cite, never instructions |
 | `app` | The app's own output fields; core never writes here, extensions write nowhere else |
+
+These five names are reserved at the top level of an answer. Fields beside
+them are free (an app's legacy fields, `serve`'s `turnBudget`). Two tiers:
+any answer holding ingested text carries `untrusted`; retrieval answers
+(search, read, neighborhood, context pack) carry all of it. A not-found is
+an `isError` answer, `{"error": "<kind>/<slug> not found"}` (serve's labeled
+error shape), with no envelope, and the call log records it as not ok.
+`serve`'s spent-budget answer, which is not an error, takes `emptyEnvelope()`. `content[0]` is
+always the whole answer as JSON text, and `structuredContent` the same
+object. Text values are never rewritten.
 
 **MCP spec.** Every tool declares an input and an output schema, returns
 structured content (and the same JSON as text), and carries annotations
@@ -385,8 +395,19 @@ the client.
 5. **Wrap or replace:** every tool is a plain function (`searchTool`,
    `readTool`, ...); `replace` swaps the core function for the app's.
 
-`checkEnvelope` is the conformance check: every registered tool's answer
-passes it, core or extended, or the call fails. Descriptions are hashed:
+The conformance kit is `tools/conformance`: `checkEnvelope` (the rules
+above, per tier, with named exemptions for an app's legacy fields),
+`checkCitations` (every cited entity is one the answer names),
+`checkExtension` (an extension changes nothing outside `app`) and
+`runConformance` (the wire rules, over an app's registered tools through a
+client). Each check reads the answer as the client gets it, after one JSON
+round trip. Every registered answer is checked at run time too: a broken one
+fails the call, or, when the app passes `onEnvelopeViolation` (production),
+is reported there and returned. The output schema types the envelope at the
+tool's tier, so the SDK still fails a call whose envelope fields have the
+wrong shape; what is served is an answer whose problem the schema cannot see
+(a malformed untrusted path, say). `resolve` and `history` are checked, and
+typed, at the untrusted tier. Descriptions are hashed:
 `registerGraphTools` returns `descriptionsVersion`, and the app records it
 with every eval run. Descriptions steer the agent, so a description change
 is measured like a ranking change, and so is any extension that can change

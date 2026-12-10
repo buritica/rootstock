@@ -48,6 +48,7 @@
     "./graph": "./src/graph/index.ts",
     "./source": "./src/source/index.ts",
     "./tools": "./src/tools/index.ts",
+    "./tools/conformance": "./src/tools/conformance.ts",
     "./source/notion": "./src/source/notion/index.ts",
     "./source/drive": "./src/source/drive/index.ts",
     "./source/slack": "./src/source/slack/index.ts",
