@@ -50,6 +50,7 @@
     "./source/notion": "./src/source/notion/index.ts",
     "./source/drive": "./src/source/drive/index.ts",
     "./source/slack": "./src/source/slack/index.ts",
+    "./source/push": "./src/source/push/index.ts",
     "./embed": "./src/embed/index.ts",
     "./embed/conformance": "./src/embed/conformance.ts",
     "./llm": "./src/llm/index.ts"
