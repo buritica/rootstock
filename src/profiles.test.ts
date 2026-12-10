@@ -3,7 +3,7 @@ import { dirname, join } from "node:path/posix";
 import pkg from "../package.json";
 
 const ROOT = `${import.meta.dir}/..`;
-const OFFICE_PEERS = new Set(["jszip", "mammoth", "unpdf"]);
+const OFFICE_PEERS = new Set(["jszip", "mammoth", "unpdf", "pdf-lib"]);
 // Unit tests, DB suites (`*.pg.ts`) and their support modules (`*.pg-support.ts`,
 // `*.test-support.ts`) import drivers and read the environment by design; every
 // scan skips them.
@@ -120,6 +120,8 @@ const PURE_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   "src/embed/": ["../db/index.ts"],
   // The Notion connector: the retry envelope and the source contract it implements.
   "src/source/notion/": ["../../retry/index.ts", "../index.ts"],
+  // The Drive connector: the retry envelope and the source contract.
+  "src/source/drive/": ["../../retry/index.ts", "../index.ts"],
   // The Slack layer: the retry envelope and the cursor walk it pages with.
   "src/source/slack/": ["../../retry/index.ts", "../../slack/paginate.ts"],
   "src/source/": [

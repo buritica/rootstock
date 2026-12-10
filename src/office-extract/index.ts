@@ -1,3 +1,9 @@
+export {
+  CHUNK_CONCURRENCY,
+  CHUNK_PAGES,
+  chunkedPdfReader,
+  type PageReader,
+} from "./chunked-reader.ts";
 export type { ExtractedText } from "./extract.ts";
 export {
   DOCX_MIME,
