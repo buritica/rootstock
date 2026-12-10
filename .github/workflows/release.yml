@@ -207,6 +207,7 @@ jobs:
       # count the version showing up as success. Any other failure (auth,
       # provenance, network) fails at once: a concurrent run's publish must
       # not mask this run's own breakage.
+      # ponytail: npm moves `latest` to whichever publish finishes last; pass --tag by semver if two bumps ever publish within one run of each other
       - name: Publish unless already published
         shell: bash
         run: |
