@@ -87,13 +87,19 @@ function documents(spec: GraphSpec, alias: string, form: LexicalForm, query: str
   }));
 }
 
-/** `body` cut to `max` characters, and whether it was cut. */
+/**
+ * `body` cut to `max` characters (code points, as Postgres `left()` counts
+ * them, so an astral character is never split), and whether it was cut.
+ */
 export function truncateBody(
   body: string | null,
   max: number,
 ): { body: string | null; cut: boolean } {
-  return body !== null && body.length > max
-    ? { body: body.slice(0, max), cut: true }
+  // Fewer UTF-16 units than `max` means fewer code points too: skip the split.
+  if (body === null || body.length <= max) return { body, cut: false };
+  const points = Array.from(body);
+  return points.length > max
+    ? { body: points.slice(0, max).join(""), cut: true }
     : { body, cut: false };
 }
 

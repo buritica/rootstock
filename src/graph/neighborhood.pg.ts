@@ -266,6 +266,12 @@ describe("incidentEdges", () => {
       await incidentEdges(tx.sql, spec, await entity("inc-x", { archived: true }), { perGroup: 1 }),
     ).toBeNull();
     expect(await incidentEdges(tx.sql, spec, crypto.randomUUID(), { perGroup: 1 })).toBeNull();
+    await expect(incidentEdges(tx.sql, spec, crypto.randomUUID(), { perGroup: 0 })).rejects.toThrow(
+      /perGroup/,
+    );
+    await expect(
+      incidentEdges(tx.sql, spec, crypto.randomUUID(), { perGroup: 1, neighborAttrs: [""] }),
+    ).rejects.toThrow(/attrs keys/);
   });
 });
 
@@ -312,5 +318,12 @@ describe("contextPack", () => {
     await expect(contextPack(tx.sql, spec, { id }, { maxBodyChars: 1 })).rejects.toThrow(
       /maxNodes or around/,
     );
+    // Checked before the read, so a missing entity does not hide it behind null.
+    await expect(
+      contextPack(tx.sql, spec, { id: crypto.randomUUID() }, { maxBodyChars: 1 }),
+    ).rejects.toThrow(/maxNodes or around/);
+    await expect(
+      contextPack(tx.sql, spec, { id }, { maxBodyChars: -1, maxNodes: 1 }),
+    ).rejects.toThrow(/maxBodyChars/);
   });
 });

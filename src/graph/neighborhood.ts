@@ -231,6 +231,7 @@ export async function incidentEdges(
   );
   if (!root) return null;
   const out: IncidentEdge[] = [];
+  // ponytail: a self-loop edge is listed twice (out and in); dedupe here if an app ever writes self-loops
   for (const direction of ["out", "in"] as const) {
     const [self, other] =
       direction === "out" ? ["source_id", "target_id"] : ["target_id", "source_id"];
@@ -307,25 +308,38 @@ export interface ContextPackOptions<H> {
 /**
  * One entity (active only), its body cut in the database to `maxBodyChars`,
  * what surrounds it and its sources. Null when the entity is archived or
- * missing.
+ * missing. Without `around`, `maxNodes` is required and the surroundings are
+ * the depth-1 `neighborhood`.
  */
-export async function contextPack<H = Neighborhood>(
+export async function contextPack(
+  db: Sql,
+  input: GraphSpec,
+  key: EntityKey | { id: string },
+  opts: ContextPackOptions<Neighborhood> & { readonly around?: undefined },
+): Promise<ContextPack<Neighborhood> | null>;
+export async function contextPack<H>(
+  db: Sql,
+  input: GraphSpec,
+  key: EntityKey | { id: string },
+  opts: ContextPackOptions<H> & { readonly around: (entityId: string) => Promise<H> },
+): Promise<ContextPack<H> | null>;
+export async function contextPack<H>(
   db: Sql,
   input: GraphSpec,
   key: EntityKey | { id: string },
   opts: ContextPackOptions<H>,
-): Promise<ContextPack<H> | null> {
+): Promise<ContextPack<H | Neighborhood> | null> {
   const spec = graphSpec(input);
   if (!Number.isInteger(opts.maxBodyChars) || opts.maxBodyChars < 0) {
     throw new Error("contextPack: maxBodyChars is a non-negative integer");
   }
+  const { maxNodes } = opts;
+  if (!opts.around && maxNodes === undefined) {
+    throw new Error("contextPack: maxNodes or around is required");
+  }
   const around =
     opts.around ??
-    ((id: string) => {
-      if (opts.maxNodes === undefined)
-        throw new Error("contextPack: maxNodes or around is required");
-      return neighborhood(db, spec, id, { depth: 1, maxNodes: opts.maxNodes }) as Promise<H>;
-    });
+    ((id: string) => neighborhood(db, spec, id, { depth: 1, maxNodes: maxNodes as number }));
   const byId = "id" in key;
   const [row] = await db.unsafe<{
     id: string;
