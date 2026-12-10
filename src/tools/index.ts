@@ -15,14 +15,13 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import type { Sql } from "../db/index.ts";
 import type { Embedder } from "../graph/chunks.ts";
+import { contextPack, neighborhood } from "../graph/neighborhood.ts";
 import {
   type Citation,
   citationsFor,
-  contextPack,
   fuse,
   type Hit,
   history,
-  neighborhood,
   readEntity,
   resolve,
   search,
@@ -213,7 +212,12 @@ export async function neighborhoodTool(
         n.nodes.map((x) => x.id),
       ),
       { nodes: n.truncated },
-      ["neighborhood.nodes[].name", "neighborhood.nodes[].slug", "neighborhood.edges[].role"],
+      [
+        "neighborhood.nodes[].name",
+        "neighborhood.nodes[].slug",
+        "neighborhood.edges[].role",
+        "neighborhood.edges[].attrs",
+      ],
     ),
   };
 }
@@ -236,6 +240,7 @@ export async function contextPackTool(d: PackDeps, input: { kind: string; slug: 
       "pack.neighborhood.nodes[].slug",
       "pack.neighborhood.nodes[].name",
       "pack.neighborhood.edges[].role",
+      "pack.neighborhood.edges[].attrs",
     ]),
   };
 }
