@@ -122,7 +122,8 @@ jobs:
         # Retried: the tag exists from here on, so a lost dispatch would
         # leave it unpublished until someone re-runs this job. Then watched:
         # the dispatched run is the bot's, so its failure would notify nobody;
-        # failing here turns the merger's own run red instead.
+        # failing here turns the merger's own run red instead. The run is
+        # watched only once the API can read it.
         run: |
           start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           dispatched=""
@@ -159,6 +160,7 @@ jobs:
             gh run view "${run_id}" --repo "${GITHUB_REPOSITORY}" --json status >/dev/null 2>&1 && break
             sleep "${wait}"
           done
+          # ponytail: one API error mid-watch still reds this run while the publish succeeds; retry the watch if a merge run goes red that way again
           gh run watch "${run_id}" --repo "${GITHUB_REPOSITORY}" --exit-status --interval 30
 
   publish:
