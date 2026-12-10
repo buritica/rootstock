@@ -317,6 +317,7 @@ export function createSlackClient(o: SlackClientOptions): SlackWebClient {
           };
         }
         if (!res.ok) return httpFailure(res, `${name}: ${downloadLabel}${DOWNLOAD_FAILED}`);
+        // ponytail: a read that throws leaves the body uncancelled until GC; cancel it if downloads start exhausting connections
         return { kind: "ok", value: await read(res) };
       },
       classifyError,
@@ -364,6 +365,7 @@ export function createSlackClient(o: SlackClientOptions): SlackWebClient {
         keep(raw);
         // History returns only thread ROOTS (plus broadcasts); replies live
         // behind conversations.replies, fetched per root that reports any.
+        // ponytail: every threaded root's replies are refetched each run; skip unchanged threads by latest_reply if a sweep passes 500 replies calls
         if (
           typeof raw.ts === "string" &&
           typeof raw.reply_count === "number" &&

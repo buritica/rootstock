@@ -88,6 +88,7 @@ export function readSlackFile(
   f: Readonly<Record<string, unknown>>,
   options: ReadFileOptions,
 ): { file: SlackFile; source: SlackFileSource } | null {
+  // ponytail: null carries no reason; return one when an app has to say why a shared file was not indexed
   const isEmail = f.filetype === "email" || f.mode === "email";
   const mimeType = typeof f.mimetype === "string" ? f.mimetype : "";
   const url = typeof f.url_private_download === "string" ? f.url_private_download : f.url_private;
