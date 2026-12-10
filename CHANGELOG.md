@@ -12,6 +12,15 @@ version-bump PR renames that heading to the new version and date; CI fails a
 
 ## Unreleased
 
+## 0.22.0 (2026-12-10)
+
+Two more sources on the source contract (`source/drive`, `source/slack`) and
+the shared Jev client in `llm`.
+
+**Who should upgrade:** apps moving their Drive or Slack ingest or their Jev
+calls onto rootstock. Apps that use none of these get nothing new; the
+`office-extract` change is safe without `pdf-lib` installed.
+
 ### Added
 
 - **`source/drive`** (#81): the Google Drive connector on the source contract.
@@ -37,7 +46,15 @@ version-bump PR renames that heading to the new version and date; CI fails a
   part packing and the HTTP mount stay with the app; there is no channel-day
   connector yet.
 
-Additive: no existing subpath changes behaviour.
+- **`llm`**: `jevClient` (#88), one client for the AI SDK's decision-model
+  `experimental_evaluate`, which is injected, so rootstock gains no
+  dependency. Question helpers `choice`, `score` and `noul`,
+  `validateJevRequest`, `normalizeAnswer` with recovery of a partial
+  response (one bad answer costs one question), `readMarketCost`, and
+  retries through the client's own `RetryPolicy` or the SDK's.
+  `httpStatusOf` also reads `statusCode`; the Gemini clients are unaffected.
+
+No breaking changes, no migrations: no existing subpath changes behaviour.
 
 ## 0.21.0 (2026-12-10)
 
