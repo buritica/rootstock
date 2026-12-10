@@ -218,6 +218,18 @@ skip. A holder in another language must produce the same bytes.
   is the whole surface, never a page: one larger than the app's
   `maxEntries`, or with any malformed entry, is refused whole, since it is
   the one input that archives.
+  The holder's half is `@buritica/rootstock/source/push`: `createPushClient`
+  posts records and the manifest and never throws. Each failure has a kind
+  that says what the holder does next: `unknown` (timed out; the push
+  probably landed, so push again, where a landed record answers `unchanged`,
+  and re-sending the same complete manifest is idempotent), `unreachable`
+  (no answer; back off and retry), `refused` (the app's error status: a 400
+  or 413 will not pass on retry, a 401 needs a token, a 503 needs the app
+  fixed), `invalid` (a 2xx of the wrong shape) and `rejected` (refused
+  locally before any request: over the ceilings, `emptied` with entries, an
+  unparseable `baseUrl` or a payload that will not serialize; never retry).
+  The client paces nothing and retries nothing; `batchRecords` splits a list
+  inside the ceilings.
 - **Connectors.** `@buritica/rootstock/source/notion` is the first:
   `notionConnector` lists one Notion data source by last edit from a
   watermark and fetches each row as a record (body from its blocks, or its

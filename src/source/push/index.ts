@@ -16,7 +16,9 @@
  *   - `"unknown"`: the request timed out. The app's push is synchronous and
  *     keeps writing after the holder hangs up, so it probably landed;
  *     re-pushing a landed record answers `unchanged`, and the next manifest's
- *     `stale` list names whatever truly did not. Not a failure to page on.
+ *     `stale` list names whatever truly did not. A manifest that timed out
+ *     may have archived; sending the same complete listing again is
+ *     idempotent. Not a failure to page on.
  *   - `"unreachable"`: no answer at all (a refused connection, DNS, a reset).
  *   - `"refused"`: the app answered with an error status (`httpStatus`):
  *     400 a malformed envelope, 413 over a ceiling, 401 a bad token, 503 a

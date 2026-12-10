@@ -7,6 +7,13 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+- `source/push` (new subpath): the holder's half of the push door.
+  `createPushClient` sends records (`pushRecords`) and the complete listing
+  (`pushManifest`, with `emptied` and extra listing fields) to an app's
+  `receivePush`/`receiveManifest`, never throws, and answers each failure as
+  `unknown`, `unreachable`, `refused`, `invalid` or `rejected`.
+  `batchRecords` splits a list inside the ceilings. Additive; nothing to
+  migrate.
 - `graph`: `AFFILIATED_WITH`'s `role` is optional, so the write unit
   accepts an affiliation a source states without a role (#87).
   `RELATED_TO` between two persons still requires one.
