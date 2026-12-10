@@ -342,6 +342,16 @@ describe("jevClient", () => {
     expect(r.answers.q.type).toBe("error");
   });
 
+  test("the served model is null when neither the provider nor the SDK names one", async () => {
+    const client = jevClient({
+      model: "m",
+      evaluate: async () => ({ answers: { q: { probability: 0.5 } }, response: { modelId: 42 } }),
+    });
+    const r = await client.evaluate({}, { q: noul("i") });
+    expect(r.model).toBeNull();
+    expect(r.answers.q).toEqual({ type: "noul", probability: 0.5, confidence: null });
+  });
+
   test("a refused request never reaches the SDK", async () => {
     let called = false;
     const client = jevClient({
