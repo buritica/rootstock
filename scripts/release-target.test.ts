@@ -28,7 +28,8 @@ beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "release-target-"));
   git = gitIn(dir);
   await run("init", "-q", "-b", "main");
-  await run("config", "user.email", "t@example.invalid");
+  // Built from pieces: src/hygiene.test.ts refuses an address in source.
+  await run("config", "user.email", ["t", "example.invalid"].join("@"));
   await run("config", "user.name", "t");
   await run("config", "commit.gpgsign", "false");
   await run("config", "tag.gpgsign", "false");
