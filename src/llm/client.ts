@@ -65,7 +65,9 @@ export interface GenerateRequest {
    * When true (the default), a response with no text in its first
    * candidate's first part fails the attempt with `LlmResponseError`
    * (`missing`), which the retry policy may retry. When false, it succeeds
-   * with `text` undefined and is metered, and the caller decides.
+   * with `text` undefined and is metered, and the caller decides. A
+   * `MAX_TOKENS` answer with no text is deterministic: a policy that
+   * retries `missing` pays for it again on every attempt.
    */
   readonly requireText?: boolean | undefined;
 }
@@ -116,7 +118,12 @@ export interface GeminiClientOptions {
   readonly retry: RetryPolicy;
   /** Per-attempt time budget; one number for both methods or one per method. */
   readonly timeoutMs: number | { readonly generate: number; readonly embed: number };
-  /** Once per successful call. Not caught: a hook that throws fails the call it was metering. */
+  /**
+   * Once per successful call. Not caught: a hook that throws fails the call it was metering.
+   * An attempt that fails `requireText`/`requireValues` was billed but is not metered here:
+   * its `LlmResponseError.body` holds the first 500 characters of the scrubbed response,
+   * usually including `usageMetadata` when no text came back.
+   */
   readonly onUsage?: ((usage: LlmUsage) => void) | undefined;
   /** Before each retry's wait. Not caught: a hook that throws fails the call. */
   readonly onRetry?:

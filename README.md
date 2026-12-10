@@ -501,11 +501,15 @@ apps that share it retry differently on purpose.
   status, a transport failure (timeout or not), a response without the
   expected part, or a deadline. Set `retryAfterCapMs` to honor `Retry-After`
   up to a cap. A per-call `deadlineMs` bounds the whole call, backoffs
-  included.
+  included. Concurrent calls back off independently, so jitter belongs in
+  your `backoffMs`.
 - **Read usage once.** `onUsage` gets one `LlmUsage` per successful call:
   input (prompt) and output (candidates plus thinking) tokens, the raw
   counts, whether the response reported usage at all, the attempts and the
-  latency. A hook that throws fails the call it was metering.
+  latency. A hook that throws fails the call it was metering. An attempt
+  that fails `requireText`/`requireValues` was billed but is not metered;
+  its `LlmResponseError.body` holds the first 500 characters of the
+  scrubbed response, usually including the usage block.
 - **Keep what is yours.** Parsing JSON out of a text answer, fences,
   truncation rules and error wording stay in the app. `requireText` and
   `requireValues` (default true) say whether a 2xx without the expected part
