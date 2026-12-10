@@ -47,6 +47,9 @@ export {
   type Envelope,
   type EnvelopeTier,
   emptyEnvelope,
+  isObject,
+  type Json,
+  type JsonObject,
   RESERVED_NAMES,
   shapeCitations,
   type ToolCitation,
@@ -54,6 +57,7 @@ export {
   type Untrusted,
   untrusted,
   valuesAt,
+  wireObject,
 } from "./envelope.ts";
 
 export const TOOL_NAMES = [

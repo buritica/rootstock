@@ -399,7 +399,8 @@ above, per tier, with named exemptions for an app's legacy fields),
 `checkCitations` (every cited entity is one the answer names),
 `checkExtension` (an extension changes nothing outside `app`) and
 `runConformance` (the wire rules, over an app's registered tools through a
-client). Every registered answer is checked at run time too: a broken one
+client). Each check reads the answer as the client gets it, after one JSON
+round trip. Every registered answer is checked at run time too: a broken one
 fails the call, or, when the app passes `onEnvelopeViolation` (production),
 is reported there and still served. Descriptions are hashed:
 `registerGraphTools` returns `descriptionsVersion`, and the app records it

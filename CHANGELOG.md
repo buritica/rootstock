@@ -23,6 +23,12 @@ section becomes a release is in AGENTS.md, "Docs discipline".
   tool's own fields open.
 - New subpath `tools/conformance`: `checkCitations`, `checkExtension`,
   `runConformance` (and `checkEnvelope`).
+- `tools`: the checks read an answer as it goes on the wire, after one JSON
+  round trip (`wireObject`): an `undefined` field is not there to check, and an
+  answer that does not serialize to a JSON object is a problem. New `Json` and
+  `JsonObject` types for that surface. Type-only: `checkEnvelope` now takes
+  any `object` (it took `Record<string, unknown>`), and `ToolCitation`'s app
+  keys are `Json`. `Envelope.app` and `ToolExtension` are unchanged.
 
 ## 0.25.0 (2026-12-10)
 

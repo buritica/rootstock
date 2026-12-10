@@ -22,7 +22,7 @@ export const RESERVED_NAMES = ["citations", "coverage", "truncated", "untrusted"
 export type EnvelopeTier = "untrusted" | "full";
 
 /** A citation: the core keys are fixed; an app may add its own keys (e.g. a rendered label). */
-export type ToolCitation = Citation & { readonly [appKey: string]: unknown };
+export type ToolCitation = Citation & { readonly [appKey: string]: Json };
 
 export interface Untrusted {
   readonly fields: readonly string[];
@@ -122,13 +122,39 @@ export function emptyEnvelope(notice: string = UNTRUSTED_NOTICE): Envelope {
 
 // --- the structural check -----------------------------------------------------
 
-/** A plain object: not null, not an array. */
-export const isObject = (v: unknown): v is Record<string, unknown> =>
+/** A JSON value: what an answer is once it is on the wire. */
+export type Json = null | boolean | number | string | Json[] | JsonObject;
+export interface JsonObject {
+  readonly [key: string]: Json;
+}
+
+/** A JSON object: not null, not an array. */
+export const isObject = (v: Json | undefined): v is JsonObject =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
+/**
+ * `value` as a client reads it: one JSON round trip, so a check sees exactly
+ * what goes on the wire (an `undefined` field is dropped, a Date is a string).
+ * Null when it does not serialize to a JSON object.
+ */
+export function wireObject(value: object): JsonObject | null {
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(value);
+  } catch {
+    return null;
+  }
+  if (text === undefined) return null;
+  const parsed: Json = JSON.parse(text);
+  return isObject(parsed) ? parsed : null;
+}
+
 /** The key a citation is deduped on: (entityId, surface, nativeId). */
-export const citationKey = (c: { entityId?: unknown; surface?: unknown; nativeId?: unknown }) =>
-  JSON.stringify([c.entityId, c.surface, c.nativeId]);
+export const citationKey = (c: {
+  readonly entityId?: Json;
+  readonly surface?: Json;
+  readonly nativeId?: Json;
+}) => JSON.stringify([c.entityId, c.surface, c.nativeId]);
 
 const CITATION_CORE: Readonly<Record<keyof Citation, "string" | "string?">> = {
   entityId: "string",
@@ -143,16 +169,16 @@ const CITATION_CORE: Readonly<Record<keyof Citation, "string" | "string?">> = {
 const PATH = /^[A-Za-z_$][\w$]*(\[\])?(\.([A-Za-z_$][\w$]*|\*)(\[\])?)*$/;
 
 /** The values one path segment reaches from one value. */
-function step(v: unknown, key: string, each: boolean): unknown[] {
+function step(v: Json, key: string, each: boolean): Json[] {
   if (!isObject(v)) return [];
-  const vals = key === "*" ? Object.values(v) : Object.hasOwn(v, key) ? [v[key]] : [];
-  if (!each) return vals;
-  return vals.flatMap((x) => (Array.isArray(x) ? x : []));
+  const found = key === "*" ? Object.values(v) : Object.hasOwn(v, key) ? [v[key] ?? null] : [];
+  if (!each) return found;
+  return found.flatMap((x) => (Array.isArray(x) ? x : []));
 }
 
 /** The values a path reaches in `root` (none when it is absent somewhere on the way). */
-export function valuesAt(root: unknown, path: string): unknown[] {
-  let cur: unknown[] = [root];
+export function valuesAt(root: Json, path: string): Json[] {
+  let cur: Json[] = [root];
   for (const seg of path.split(".")) {
     const each = seg.endsWith("[]");
     const key = each ? seg.slice(0, -2) : seg;
@@ -161,12 +187,11 @@ export function valuesAt(root: unknown, path: string): unknown[] {
   return cur;
 }
 
-const textLike = (v: unknown, depth = 0): boolean => {
-  if (v === null || ["string", "number", "boolean"].includes(typeof v)) return true;
+/** Text a reader can read: scalars, and lists and records of them, at most 8 deep. */
+const textLike = (v: Json, depth = 0): boolean => {
+  if (v === null || typeof v !== "object") return true;
   if (depth > 8) return false;
-  if (Array.isArray(v)) return v.every((x) => textLike(x, depth + 1));
-  if (isObject(v)) return Object.values(v).every((x) => textLike(x, depth + 1));
-  return false;
+  return Object.values(v).every((x) => textLike(x, depth + 1));
 };
 
 export interface CheckOptions {
@@ -179,7 +204,7 @@ export interface CheckOptions {
   readonly exemptions?: Readonly<Partial<Record<(typeof RESERVED_NAMES)[number], string>>>;
 }
 
-type Answer = Readonly<Record<string, unknown>>;
+type Answer = JsonObject;
 
 function checkUntrusted(answer: Answer): string[] {
   const u = answer.untrusted;
@@ -198,7 +223,7 @@ function checkUntrusted(answer: Answer): string[] {
   return problems;
 }
 
-function checkCitation(c: unknown, i: number): string[] {
+function checkCitation(c: Json, i: number): string[] {
   if (!isObject(c)) return [`citations[${i}] is not an object`];
   return Object.entries(CITATION_CORE)
     .filter(([k, t]) => !(typeof c[k] === "string" || (t === "string?" && c[k] === null)))
@@ -209,7 +234,7 @@ function checkCitation(c: unknown, i: number): string[] {
 
 function checkCitationList(answer: Answer): string[] {
   if (!Array.isArray(answer.citations)) return ["citations is not an array"];
-  return answer.citations.flatMap((c: unknown, i) => checkCitation(c, i));
+  return answer.citations.flatMap((c, i) => checkCitation(c, i));
 }
 
 function checkCoverage(answer: Answer): string[] {
@@ -238,10 +263,13 @@ const FULL_CHECKS: readonly [(typeof RESERVED_NAMES)[number], (a: Answer) => str
 ];
 
 /**
- * The envelope rules an answer keeps, core or extended. Returns the problems;
- * empty is conformant. An `isError` answer has no envelope: don't check it.
+ * The envelope rules an answer keeps, core or extended, checked on the answer
+ * as it goes on the wire (see `wireObject`). Returns the problems; empty is
+ * conformant. An `isError` answer has no envelope: don't check it.
  */
-export function checkEnvelope(answer: Answer, options: CheckOptions = {}): string[] {
+export function checkEnvelope(value: object, options: CheckOptions = {}): string[] {
+  const answer = wireObject(value);
+  if (!answer) return ["the answer is not a JSON object"];
   const skip = (k: string) => Object.hasOwn(options.exemptions ?? {}, k);
   const problems = skip("untrusted") ? [] : checkUntrusted(answer);
   if (answer.app !== undefined && !isObject(answer.app)) problems.push("app is not an object");

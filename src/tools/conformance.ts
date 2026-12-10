@@ -4,7 +4,16 @@
  * envelope (target §7). Every check returns the problems it found; empty is
  * conformant. Nothing here imports a test runner.
  */
-import { type CheckOptions, checkEnvelope, citationKey, isObject, valuesAt } from "./envelope.ts";
+import {
+  type CheckOptions,
+  checkEnvelope,
+  citationKey,
+  isObject,
+  type Json,
+  type JsonObject,
+  valuesAt,
+  wireObject,
+} from "./envelope.ts";
 
 export { checkEnvelope } from "./envelope.ts";
 
@@ -23,11 +32,10 @@ export interface CitationCheckOptions {
   readonly inlinePaths?: readonly string[];
 }
 
-/** Cited entities appear in the answer; no citation repeats. */
-export function checkCitations(
-  answer: Readonly<Record<string, unknown>>,
-  o: CitationCheckOptions,
-): string[] {
+/** Cited entities appear in the answer; no citation repeats. Checked as the answer goes on the wire. */
+export function checkCitations(value: object, o: CitationCheckOptions): string[] {
+  const answer = wireObject(value);
+  if (!answer) return ["the answer is not a JSON object"];
   const problems: string[] = [];
   const citations = Array.isArray(answer.citations) ? answer.citations : [];
   const named = new Set(
@@ -39,7 +47,7 @@ export function checkCitations(
     const key = citationKey(c);
     if (seen.has(key)) problems.push(`citation ${key} repeats`);
     seen.add(key);
-    if (!named.has(c.entityId as string))
+    if (typeof c.entityId !== "string" || !named.has(c.entityId))
       problems.push(`citation for ${String(c.entityId)} names an entity the answer does not`);
   }
   if (o.inlinePaths && citations.length === 0 && named.size > 0) {
@@ -54,10 +62,9 @@ export function checkCitations(
  * outside `app` is deep-equal between the core and the extended answer, for
  * the same input. Pass the two answers of one call made both ways.
  */
-export function checkExtension(
-  core: Readonly<Record<string, unknown>>,
-  extended: Readonly<Record<string, unknown>>,
-): string[] {
+export function checkExtension(coreAnswer: object, extendedAnswer: object): string[] {
+  const core = wireObject(coreAnswer) ?? {};
+  const extended = wireObject(extendedAnswer) ?? {};
   const problems: string[] = [];
   const keys = new Set([...Object.keys(core), ...Object.keys(extended)]);
   for (const k of keys) {
@@ -71,13 +78,14 @@ export function checkExtension(
 /** What one tool call answered, as an MCP client sees it. */
 export interface ToolAnswer {
   readonly content?: readonly { readonly type: string; readonly text?: string }[];
-  readonly structuredContent?: unknown;
+  /** An object, per MCP; compared with `content[0]` as it goes on the wire. */
+  readonly structuredContent?: object;
   readonly isError?: boolean;
 }
 
 export interface ConformanceCase {
   readonly tool: string;
-  readonly args: Readonly<Record<string, unknown>>;
+  readonly args: JsonObject;
   readonly check?: CheckOptions;
   readonly citations?: CitationCheckOptions;
   /** The case expects an `isError` answer (a not-found, say). */
@@ -85,11 +93,11 @@ export interface ConformanceCase {
 }
 
 /** The answer object in `content[0]`, or the wire problem that keeps it from being read. */
-function answerOf(r: ToolAnswer): { answer: Record<string, unknown> } | { problem: string } {
+function answerOf(r: ToolAnswer): { answer: JsonObject } | { problem: string } {
   const first = r.content?.[0];
   if (first?.type !== "text" || typeof first.text !== "string")
     return { problem: "content[0] is not text" };
-  let answer: unknown;
+  let answer: Json;
   try {
     answer = JSON.parse(first.text);
   } catch {
@@ -108,7 +116,7 @@ function checkCase(c: ConformanceCase, r: ToolAnswer): string[] {
   const problems: string[] = [];
   if (
     r.structuredContent !== undefined &&
-    !Bun.deepEquals(JSON.parse(JSON.stringify(r.structuredContent)), answer, true)
+    !Bun.deepEquals(wireObject(r.structuredContent), answer, true)
   )
     problems.push("structuredContent differs from content[0]");
   problems.push(...checkEnvelope(answer, c.check));
@@ -124,7 +132,7 @@ function checkCase(c: ConformanceCase, r: ToolAnswer): string[] {
  * citation checks. Returns the problems, each prefixed with the tool.
  */
 export async function runConformance(
-  call: (tool: string, args: Readonly<Record<string, unknown>>) => Promise<ToolAnswer>,
+  call: (tool: string, args: JsonObject) => Promise<ToolAnswer>,
   cases: readonly ConformanceCase[],
 ): Promise<string[]> {
   const problems: string[] = [];

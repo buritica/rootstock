@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Citation } from "../graph/read.ts";
-import { checkEnvelope, emptyEnvelope, shapeCitations, valuesAt } from "./envelope.ts";
+import { checkEnvelope, emptyEnvelope, type Json, shapeCitations, valuesAt } from "./envelope.ts";
 
 const cite = (entityId: string, nativeId: string, at: string, surface = "notes"): Citation => ({
   entityId,
@@ -55,7 +55,11 @@ describe("shapeCitations", () => {
 });
 
 describe("valuesAt", () => {
-  const doc = { a: [{ b: "x" }, { b: "y" }, {}], m: { k1: { v: "1" }, k2: { v: "2" } }, n: null };
+  const doc: Json = {
+    a: [{ b: "x" }, { b: "y" }, {}],
+    m: { k1: { v: "1" }, k2: { v: "2" } },
+    n: null,
+  };
   test("walks keys, every element and any key", () => {
     expect(valuesAt(doc, "a[].b")).toEqual(["x", "y"]);
     expect(valuesAt(doc, "m.*.v")).toEqual(["1", "2"]);
@@ -135,9 +139,15 @@ describe("checkEnvelope", () => {
       "untrusted.fields is not a list of paths",
     ]);
     expect(checkEnvelope({ ...base, untrusted: null })).toEqual(["untrusted is missing"]);
+  });
+
+  test("checks the answer as the client reads it", () => {
+    // An undefined field never reaches the wire, so it is not there to check.
     expect(
       checkEnvelope({ ...base, x: undefined, untrusted: { fields: ["x"], notice: "n" } }),
-    ).toEqual(['untrusted path "x" reaches a value that is not text']);
+    ).toEqual([]);
+    expect(checkEnvelope({ ...base, n: 1n })).toEqual(["the answer is not a JSON object"]);
+    expect(checkEnvelope([])).toEqual(["the answer is not a JSON object"]);
   });
 
   test("an exempted field keeps its legacy form", () => {
