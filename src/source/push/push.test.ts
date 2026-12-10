@@ -125,6 +125,26 @@ describe("pushRecords", () => {
     });
   });
 
+  test("a body cut off by the timeout is unknown, not invalid", async () => {
+    const timeout = Object.assign(new Error("The operation timed out."), { name: "TimeoutError" });
+    const { client } = harness(
+      () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"results":['));
+              controller.error(timeout);
+            },
+          }),
+        ),
+    );
+    expect(await client.pushRecords("n", [record("a")])).toEqual({
+      ok: false,
+      kind: "unknown",
+      reason: "The operation timed out.",
+    });
+  });
+
   test("a 2xx of the wrong shape is invalid, never read optimistically", async () => {
     const a = harness(() => json({ ok: true }));
     expect(await a.client.pushRecords("n", [record("a")])).toMatchObject({ kind: "invalid" });
@@ -184,6 +204,16 @@ describe("pushManifest", () => {
       ok: true,
       reconciled: { planned: 60, held: 100 },
       refused: "brake",
+      stale: [],
+      staleTruncated: false,
+    });
+  });
+
+  test("an answer with no stale list reads as nothing stale", async () => {
+    const { client } = harness(() => json({ reconciled: { archived: 0 } }));
+    expect(await client.pushManifest("n", [])).toEqual({
+      ok: true,
+      reconciled: { archived: 0 },
       stale: [],
       staleTruncated: false,
     });

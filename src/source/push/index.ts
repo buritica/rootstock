@@ -192,6 +192,96 @@ function defaultIsTimeout(err: unknown): boolean {
   return err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
 }
 
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** An error status as `refused`, carrying the app's `{error}` text when it sent one. */
+async function refusedFrom(res: Response): Promise<PushFailure> {
+  // The app answers a refused envelope with `{error}` and a real status;
+  // carry both out, since the status says whether a retry could work.
+  let detail = "";
+  try {
+    const body = (await res.json()) as { error?: unknown };
+    detail = typeof body.error === "string" ? `: ${body.error}` : "";
+  } catch {
+    // A non-JSON error body (a proxy's page, an empty 502): the status is the useful part.
+  }
+  return {
+    ok: false,
+    kind: "refused",
+    reason: `HTTP ${res.status}${detail}`,
+    httpStatus: res.status,
+  };
+}
+
+/** The local ceilings, checked before any request; null when the batch fits. */
+function overCeilings(
+  records: readonly HolderRecord[],
+  limits: { readonly maxRecords: number; readonly maxBodyBytes: number },
+): PushFailure | null {
+  if (records.length > limits.maxRecords) {
+    return {
+      ok: false,
+      kind: "rejected",
+      reason: `${records.length} records exceeds the limit of ${limits.maxRecords}; split the batch`,
+    };
+  }
+  const bytes = bodyBytes(records);
+  if (bytes > limits.maxBodyBytes) {
+    return {
+      ok: false,
+      kind: "rejected",
+      reason: `${bytes} bytes of bodies exceeds the limit of ${limits.maxBodyBytes}; split the batch`,
+    };
+  }
+  return null;
+}
+
+function emptyCounts(): Record<string, number> {
+  return Object.fromEntries(PUSH_STATUSES.map((s) => [s, 0]));
+}
+
+/** The app's per-record verdicts; an entry without a string id and status is dropped. */
+function readVerdicts(raw: readonly unknown[]): {
+  results: RecordVerdict[];
+  counts: Record<string, number>;
+} {
+  const counts = emptyCounts();
+  const results: RecordVerdict[] = [];
+  for (const r of raw) {
+    if (typeof r !== "object" || r === null) continue;
+    const { id, status, reason } = r as { id?: unknown; status?: unknown; reason?: unknown };
+    if (typeof id !== "string" || typeof status !== "string") continue;
+    results.push({ id, status, ...(typeof reason === "string" ? { reason } : {}) });
+    const key = (PUSH_STATUSES as readonly string[]).includes(status) ? status : "other";
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
+  return { results, counts };
+}
+
+/** The app's manifest answer, or `invalid` when it carries no reconcile counts. */
+function readManifestAnswer(body: unknown): ManifestOutcome {
+  const b = body as { reconciled?: unknown; stale?: unknown; staleTruncated?: unknown } | null;
+  const reconciled = b?.reconciled as Record<string, unknown> | undefined;
+  if (typeof reconciled !== "object" || reconciled === null) {
+    return { ok: false, kind: "invalid", reason: "the app returned no reconcile counts" };
+  }
+  const counts: Record<string, number> = {};
+  for (const [k, v] of Object.entries(reconciled)) {
+    if (typeof v === "number" && Number.isFinite(v) && v >= 0) counts[k] = v;
+  }
+  return {
+    ok: true,
+    reconciled: counts,
+    ...(typeof reconciled.refused === "string" ? { refused: reconciled.refused } : {}),
+    stale: Array.isArray(b?.stale)
+      ? b.stale.filter((id): id is string => typeof id === "string")
+      : [],
+    staleTruncated: b?.staleTruncated === true,
+  };
+}
+
 export function createPushClient(o: PushClientOptions): PushClient {
   const limits = o.limits ?? DEFAULT_PUSH_LIMITS;
   const routes = o.routes ?? { records: "/ingest", manifest: "/ingest/manifest" };
@@ -222,55 +312,27 @@ export function createPushClient(o: PushClientOptions): PushClient {
         signal: o.timeoutSignal(timeoutMs),
       });
     } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      return { ok: false, kind: isTimeout(err) ? "unknown" : "unreachable", reason };
-    }
-    if (!res.ok) {
-      // The app answers a refused envelope with `{error}` and a real status;
-      // carry both out, since the status says whether a retry could work.
-      let detail = "";
-      try {
-        const body = (await res.json()) as { error?: unknown };
-        detail = typeof body.error === "string" ? `: ${body.error}` : "";
-      } catch {
-        // A non-JSON error body (a proxy's page, an empty 502): the status is the useful part.
-      }
       return {
         ok: false,
-        kind: "refused",
-        reason: `HTTP ${res.status}${detail}`,
-        httpStatus: res.status,
+        kind: isTimeout(err) ? "unknown" : "unreachable",
+        reason: messageOf(err),
       };
     }
+    if (!res.ok) return refusedFrom(res);
     try {
       return { ok: true, body: await res.json() };
     } catch (err) {
       // A body that stops mid-stream on the timeout is the same "it may have landed".
-      if (isTimeout(err)) return { ok: false, kind: "unknown", reason: (err as Error).message };
-      const reason = err instanceof Error ? err.message : String(err);
-      return { ok: false, kind: "invalid", reason: `invalid JSON response: ${reason}` };
+      if (isTimeout(err)) return { ok: false, kind: "unknown", reason: messageOf(err) };
+      return { ok: false, kind: "invalid", reason: `invalid JSON response: ${messageOf(err)}` };
     }
   };
 
   return {
     async pushRecords(surface, records) {
-      const counts: Record<string, number> = Object.fromEntries(PUSH_STATUSES.map((s) => [s, 0]));
-      if (records.length === 0) return { ok: true, results: [], counts };
-      if (records.length > limits.maxRecords) {
-        return {
-          ok: false,
-          kind: "rejected",
-          reason: `${records.length} records exceeds the limit of ${limits.maxRecords}; split the batch`,
-        };
-      }
-      const bytes = bodyBytes(records);
-      if (bytes > limits.maxBodyBytes) {
-        return {
-          ok: false,
-          kind: "rejected",
-          reason: `${bytes} bytes of bodies exceeds the limit of ${limits.maxBodyBytes}; split the batch`,
-        };
-      }
+      if (records.length === 0) return { ok: true, results: [], counts: emptyCounts() };
+      const over = overCeilings(records, limits);
+      if (over) return over;
       const sent = await post(
         routes.records,
         { surface, records },
@@ -280,16 +342,7 @@ export function createPushClient(o: PushClientOptions): PushClient {
       const raw = (sent.body as { results?: unknown } | null)?.results;
       if (!Array.isArray(raw))
         return { ok: false, kind: "invalid", reason: "the app returned no per-record results" };
-      const results: RecordVerdict[] = [];
-      for (const r of raw) {
-        if (typeof r !== "object" || r === null) continue;
-        const { id, status, reason } = r as { id?: unknown; status?: unknown; reason?: unknown };
-        if (typeof id !== "string" || typeof status !== "string") continue;
-        results.push({ id, status, ...(typeof reason === "string" ? { reason } : {}) });
-        const key = (PUSH_STATUSES as readonly string[]).includes(status) ? status : "other";
-        counts[key] = (counts[key] ?? 0) + 1;
-      }
-      return { ok: true, results, counts };
+      return { ok: true, ...readVerdicts(raw) };
     },
 
     async pushManifest(surface, entries, options = {}) {
@@ -306,29 +359,7 @@ export function createPushClient(o: PushClientOptions): PushClient {
         { ...options.extra, surface, entries, ...(options.emptied ? { emptied: true } : {}) },
         manifestTimeoutMs,
       );
-      if (!sent.ok) return sent;
-      const body = sent.body as {
-        reconciled?: unknown;
-        stale?: unknown;
-        staleTruncated?: unknown;
-      } | null;
-      const reconciled = body?.reconciled as Record<string, unknown> | undefined;
-      if (typeof reconciled !== "object" || reconciled === null) {
-        return { ok: false, kind: "invalid", reason: "the app returned no reconcile counts" };
-      }
-      const counts: Record<string, number> = {};
-      for (const [k, v] of Object.entries(reconciled)) {
-        if (typeof v === "number" && Number.isFinite(v) && v >= 0) counts[k] = v;
-      }
-      return {
-        ok: true,
-        reconciled: counts,
-        ...(typeof reconciled.refused === "string" ? { refused: reconciled.refused } : {}),
-        stale: Array.isArray(body?.stale)
-          ? body.stale.filter((id): id is string => typeof id === "string")
-          : [],
-        staleTruncated: body?.staleTruncated === true,
-      };
+      return sent.ok ? readManifestAnswer(sent.body) : sent;
     },
   };
 }
