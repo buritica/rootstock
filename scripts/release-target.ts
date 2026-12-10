@@ -50,8 +50,8 @@ async function versionAt(git: Git, rev: string): Promise<string | null> {
   const r = await git(["show", `${rev}:package.json`]);
   if (r.code !== 0) return null;
   try {
-    const v = (JSON.parse(r.stdout) as { version?: unknown }).version;
-    return typeof v === "string" ? v : null;
+    const pkg: { version?: string } = JSON.parse(r.stdout);
+    return typeof pkg.version === "string" ? pkg.version : null;
   } catch {
     return null;
   }
@@ -112,8 +112,13 @@ export async function resolveRelease(
   return { release: true, tag, sha: bump.sha, create: true, message };
 }
 
-async function main(): Promise<number> {
+/**
+ * The CLI: `args` without the runtime and script path; git runs in `cwd`;
+ * the outputs are appended to `githubOutput` when given.
+ */
+export async function main(args: string[], cwd: string, githubOutput?: string): Promise<number> {
   const { values } = parseArgs({
+    args,
     options: {
       sha: { type: "string" },
       before: { type: "string" },
@@ -126,7 +131,7 @@ async function main(): Promise<number> {
     );
     return 2;
   }
-  const target = await resolveRelease(gitIn(process.cwd()), {
+  const target = await resolveRelease(gitIn(cwd), {
     sha: values.sha,
     before: values.before,
   });
@@ -135,12 +140,11 @@ async function main(): Promise<number> {
     : [`release=false`];
   await Bun.write(values["message-file"], target.release ? `${target.message}\n` : "");
   const text = `${lines.join("\n")}\n`;
-  const output = process.env.GITHUB_OUTPUT;
-  if (output) {
-    const prior = await Bun.file(output)
+  if (githubOutput) {
+    const prior = await Bun.file(githubOutput)
       .text()
       .catch(() => "");
-    await Bun.write(output, prior + text);
+    await Bun.write(githubOutput, prior + text);
   }
   process.stdout.write(target.release ? text : `${target.reason}\n${text}`);
   return 0;
@@ -148,7 +152,7 @@ async function main(): Promise<number> {
 
 if (import.meta.main) {
   try {
-    process.exit(await main());
+    process.exit(await main(process.argv.slice(2), process.cwd(), process.env.GITHUB_OUTPUT));
   } catch (e) {
     process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`);
     process.exit(1);

@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Git, gitIn, resolveRelease } from "./release-target.ts";
+import { type Git, gitIn, main, resolveRelease } from "./release-target.ts";
 
 let dir: string;
 let git: Git;
@@ -124,4 +124,38 @@ test("the first package.json counts as a bump", async () => {
   const sha = await commit("init", "0.0.1");
   const r = await resolveRelease(git, { sha });
   expect(r.release && r.tag).toBe("v0.0.1");
+});
+
+test("a package.json that does not parse is no version", async () => {
+  const before = await commit("base", "0.1.0");
+  await writeFile(join(dir, "package.json"), "{ not json");
+  const sha = await commit("broken", null);
+  expect((await resolveRelease(git, { sha, before })).release).toBe(false);
+});
+
+test("the CLI appends the outputs and writes the tag message", async () => {
+  const before = await commit("base", "0.1.0");
+  const bump = await commit("chore(release): 0.2.0", "0.2.0");
+  const msg = join(dir, "msg.md");
+  const out = join(dir, "out.txt");
+  await writeFile(out, "earlier=1\n");
+  expect(await main(["--sha", bump, "--before", before, "--message-file", msg], dir, out)).toBe(0);
+  expect(await readFile(out, "utf8")).toBe(
+    `earlier=1\nrelease=true\ntag=v0.2.0\nsha=${bump}\ncreate=true\n`,
+  );
+  expect(await readFile(msg, "utf8")).toBe("@buritica/rootstock 0.2.0\n\nchore(release): 0.2.0\n");
+});
+
+test("the CLI with no bump says release=false and leaves the message empty", async () => {
+  const before = await commit("base", "0.1.0");
+  const sha = await commit("feat: work", null, "a.ts");
+  const msg = join(dir, "msg.md");
+  const out = join(dir, "out.txt");
+  expect(await main(["--sha", sha, "--before", before, "--message-file", msg], dir, out)).toBe(0);
+  expect(await readFile(out, "utf8")).toBe("release=false\n");
+  expect(await readFile(msg, "utf8")).toBe("");
+});
+
+test("the CLI without --sha or --message-file is a usage error", async () => {
+  expect(await main(["--sha", "HEAD"], dir)).toBe(2);
 });
