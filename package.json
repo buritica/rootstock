@@ -50,7 +50,8 @@
     "./source/notion": "./src/source/notion/index.ts",
     "./source/slack": "./src/source/slack/index.ts",
     "./embed": "./src/embed/index.ts",
-    "./embed/conformance": "./src/embed/conformance.ts"
+    "./embed/conformance": "./src/embed/conformance.ts",
+    "./llm": "./src/llm/index.ts"
   },
   "scripts": {
     "prepare": "git config core.hooksPath .githooks",
