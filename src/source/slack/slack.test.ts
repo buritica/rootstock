@@ -194,6 +194,18 @@ describe("composeDayDigests", () => {
     );
   });
 
+  test("a deleted placeholder and a nameless app post are never attributed to anyone", () => {
+    const [day] = composeDayDigests(
+      { id: "C1" },
+      [
+        { ts: at(60), text: "[message deleted]", deleted: true, userId: "U1" },
+        { ts: at(120), text: "ping" },
+      ],
+      { names },
+    ).days;
+    expect(day?.text).toBe("[00:01Z] (deleted): [message deleted]\n\n[00:02Z] (app): ping");
+  });
+
   test("an unusable ts throws, naming the channel", () => {
     expect(() =>
       composeDayDigests({ id: "C1", name: "general" }, [{ ts: "bad", text: "x" }], {
@@ -409,6 +421,35 @@ describe("createSlackClient", () => {
     expect(dl.logs.map(([e]) => e)).toEqual(["slack.canvas_upstream_5xx"]);
   });
 
+  test("a download waits out a 429 and retries a dropped connection, logging under its own event", async () => {
+    let n = 0;
+    const { client, sleeps, logs } = harness(() => {
+      n++;
+      if (n === 1)
+        return new Response("slow down", { status: 429, headers: { "retry-after": "2" } });
+      if (n === 2) throw new TypeError("socket reset");
+      return new Response("body");
+    });
+    expect(await client.download("https://files.slack.com/F1", (r) => r.text())).toBe("body");
+    expect(sleeps).toEqual([2_000, 2_000]);
+    expect(logs).toEqual([
+      [
+        "slack.download_rate_limited",
+        { url: "https://files.slack.com/F1", waitMs: 2_000, rateLimitWaits: 1 },
+      ],
+      [
+        "slack.download_transient_network_error",
+        { url: "https://files.slack.com/F1", attempt: 1, backoffMs: 2_000, error: "socket reset" },
+      ],
+    ]);
+  });
+
+  test("archiveBaseUrlOf refuses an answer with no https workspace url", () => {
+    expect(() => archiveBaseUrlOf({ body: { url: "team.slack.com" } }, "app")).toThrow(
+      new SlackApiError('app: auth.test returned no usable workspace url (got "team.slack.com")'),
+    );
+  });
+
   test("userNames prefers display name, then real name, then handle, and refuses an empty workspace", async () => {
     const ok = harness(() =>
       json({
@@ -485,6 +526,7 @@ describe("readSlackEvent", () => {
       return r.kind === "ignored" ? r.reason : r.kind;
     };
     expect(reason("{")).toBe("bad_json");
+    expect(reason("null")).toBe("bad_json");
     expect(reason(JSON.stringify({ type: "url_verification" }))).toBe("bad_challenge");
     expect(reason(JSON.stringify({ type: "app_rate_limited" }))).toBe("not_an_event_callback");
     expect(reason(JSON.stringify({ type: "event_callback" }))).toBe("no_event");
@@ -529,6 +571,12 @@ describe("readSlackFile", () => {
     expect(readSlackFile("C2", pdf, options)?.file.permalink).toBe(
       "https://team.slack.com/files/F1",
     );
+  });
+  test("the title wins over the name; neither leaves it empty", () => {
+    expect(readSlackFile("C1", { ...pdf, title: "Q3 report" }, options)?.file.title).toBe(
+      "Q3 report",
+    );
+    expect(readSlackFile("C1", { ...pdf, name: undefined }, options)?.file.title).toBe("");
   });
   test("unreadable, oversize, foreign-host and tombstoned files are skipped", () => {
     expect(readSlackFile("C1", { ...pdf, mimetype: "image/png" }, options)).toBeNull();

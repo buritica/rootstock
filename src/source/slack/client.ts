@@ -187,6 +187,21 @@ export interface SlackWebClient {
   userNames(options?: CallOptions): Promise<Map<string, string>>;
 }
 
+/**
+ * A non-2xx answer (rate limits already handled): a 5xx is transient, any
+ * other status is refused at once. The body is read now, not at exhaustion:
+ * it is a one-shot stream, and the error the last attempt throws carries it.
+ */
+async function httpFailure(
+  res: Response,
+  prefix: string,
+): Promise<{ kind: "transient"; status: number; error: SlackApiError }> {
+  const snippet = await res.text().catch(() => "(unreadable body)");
+  const error = new SlackApiError(`${prefix}${res.status}: ${snippet.slice(0, 200)}`);
+  if (res.status >= 500) return { kind: "transient", status: res.status, error };
+  throw error;
+}
+
 export function createSlackClient(o: SlackClientOptions): SlackWebClient {
   const name = o.name ?? "slack";
   const budgets = o.budgets ?? SLACK_BUDGETS;
@@ -229,24 +244,7 @@ export function createSlackClient(o: SlackClientOptions): SlackWebClient {
             waitMs: slackRetryAfterMs(res.headers.get("retry-after")),
           };
         }
-        if (res.status >= 500) {
-          // Read now, not at exhaustion: the body is a one-shot stream, and
-          // the error the last attempt throws has to carry it.
-          const snippet = await res.text().catch(() => "(unreadable body)");
-          return {
-            kind: "transient",
-            status: res.status,
-            error: new SlackApiError(
-              `${name}: ${method} failed with HTTP ${res.status}: ${snippet.slice(0, 200)}`,
-            ),
-          };
-        }
-        if (!res.ok) {
-          const snippet = await res.text().catch(() => "(unreadable body)");
-          throw new SlackApiError(
-            `${name}: ${method} failed with HTTP ${res.status}: ${snippet.slice(0, 200)}`,
-          );
-        }
+        if (!res.ok) return httpFailure(res, `${name}: ${method} failed with HTTP `);
         // Parsing stays inside `perform`: the timeout can fire while the body streams.
         const body = (await res.json()) as Record<string, unknown>;
         if (body.ok !== true) {
@@ -312,22 +310,7 @@ export function createSlackClient(o: SlackClientOptions): SlackWebClient {
             waitMs: slackRetryAfterMs(res.headers.get("retry-after")),
           };
         }
-        if (res.status >= 500) {
-          const snippet = await res.text().catch(() => "(unreadable body)");
-          return {
-            kind: "transient",
-            status: res.status,
-            error: new SlackApiError(
-              `${name}: ${downloadLabel}${DOWNLOAD_FAILED}${res.status}: ${snippet.slice(0, 200)}`,
-            ),
-          };
-        }
-        if (!res.ok) {
-          const snippet = await res.text().catch(() => "(unreadable body)");
-          throw new SlackApiError(
-            `${name}: ${downloadLabel}${DOWNLOAD_FAILED}${res.status}: ${snippet.slice(0, 200)}`,
-          );
-        }
+        if (!res.ok) return httpFailure(res, `${name}: ${downloadLabel}${DOWNLOAD_FAILED}`);
         return { kind: "ok", value: await read(res) };
       },
       classifyError,

@@ -297,70 +297,248 @@ function scanTag(s: string, i: number): TagScan | null {
 function parseNodes(c: Cursor, stopTag: string | null): Node[] {
   const nodes: Node[] = [];
   while (c.i < c.s.length) {
-    if (c.s[c.i] === "<") {
-      if (c.s.startsWith("<!--", c.i)) {
-        // Comments are stripped SILENTLY — see the file header's TAG
-        // VOCABULARY note on why this is not a vocabulary hole.
-        const close = c.s.indexOf("-->", c.i + 4);
-        if (close === -1) {
-          throw new CanvasMarkupError(
-            "slack-canvas-renderer: unterminated HTML comment — refusing to " +
-              "silently drop the rest of the document",
-          );
-        }
-        c.i = close + 3;
-        continue;
-      }
-      const scan = scanTag(c.s, c.i);
-      if (scan === null) {
-        throw new CanvasMarkupError(
-          `slack-canvas-renderer: malformed markup at index ${c.i}: ${JSON.stringify(c.s.slice(c.i, c.i + 40))}`,
-        );
-      }
-      if (scan.kind === "close") {
-        if (scan.tag === stopTag) {
-          c.i = scan.end;
-          return nodes;
-        }
-        if (VOID_TAGS.has(scan.tag)) {
-          // Real captures show Quip serializing `<img ...></img>`
-          // — an explicit closing tag for a void element. Void opens never
-          // push onto the stack, so their closes match nothing; browsers
-          // ignore them, and so do we. Every OTHER mismatched close below
-          // stays loud.
-          c.i = scan.end;
-          continue;
-        }
-        throw new CanvasMarkupError(
-          `slack-canvas-renderer: unexpected closing tag </${scan.tag}>` +
-            (stopTag === null
-              ? " at the top level (no open tag to close)"
-              : `, expected </${stopTag}>`),
-        );
-      }
-      assertKnownTag(scan.tag);
-      const attrs = parseAttrs(scan.attrsRaw);
-      // Void elements (br) never have children and never wait for a closing
-      // tag, self-closed or not — see the file header's VOID ELEMENT note.
-      if (scan.kind === "self-close" || VOID_TAGS.has(scan.tag)) {
-        nodes.push({ type: "element", tag: scan.tag, attrs, children: [] });
-        c.i = scan.end;
-        continue;
-      }
-      c.i = scan.end;
-      const children = parseNodes(c, scan.tag);
-      nodes.push({ type: "element", tag: scan.tag, attrs, children });
+    if (c.s[c.i] !== "<") {
+      const text = readText(c);
+      if (text !== null) nodes.push(text);
       continue;
     }
-    const next = c.s.indexOf("<", c.i);
-    const raw = next === -1 ? c.s.slice(c.i) : c.s.slice(c.i, next);
-    c.i = next === -1 ? c.s.length : next;
-    if (raw.length > 0) nodes.push({ type: "text", value: decodeEntities(raw) });
+    if (c.s.startsWith("<!--", c.i)) {
+      skipComment(c);
+      continue;
+    }
+    const scan = scanTag(c.s, c.i);
+    if (scan === null) {
+      throw new CanvasMarkupError(
+        `slack-canvas-renderer: malformed markup at index ${c.i}: ${JSON.stringify(c.s.slice(c.i, c.i + 40))}`,
+      );
+    }
+    c.i = scan.end;
+    if (scan.kind !== "close") nodes.push(parseElement(c, scan));
+    else if (closesParent(scan.tag, stopTag)) return nodes;
   }
   if (stopTag !== null) {
     throw new CanvasMarkupError(`slack-canvas-renderer: unclosed tag <${stopTag}>`);
   }
   return nodes;
+}
+
+/** The text up to the next tag, entities decoded; null when there is none. */
+function readText(c: Cursor): TextNode | null {
+  const next = c.s.indexOf("<", c.i);
+  const raw = next === -1 ? c.s.slice(c.i) : c.s.slice(c.i, next);
+  c.i = next === -1 ? c.s.length : next;
+  return raw.length > 0 ? { type: "text", value: decodeEntities(raw) } : null;
+}
+
+/** Past one `<!-- … -->`. */
+function skipComment(c: Cursor): void {
+  // Comments are stripped SILENTLY — see the file header's TAG
+  // VOCABULARY note on why this is not a vocabulary hole.
+  const close = c.s.indexOf("-->", c.i + 4);
+  if (close === -1) {
+    throw new CanvasMarkupError(
+      "slack-canvas-renderer: unterminated HTML comment — refusing to " +
+        "silently drop the rest of the document",
+    );
+  }
+  c.i = close + 3;
+}
+
+/**
+ * Whether a closing tag closes the element being parsed (`stopTag`). The
+ * close of a void element is ignored; any other mismatch throws.
+ */
+function closesParent(tag: string, stopTag: string | null): boolean {
+  if (tag === stopTag) return true;
+  // Real captures show Quip serializing `<img ...></img>`
+  // — an explicit closing tag for a void element. Void opens never
+  // push onto the stack, so their closes match nothing; browsers
+  // ignore them, and so do we. Every OTHER mismatched close below
+  // stays loud.
+  if (VOID_TAGS.has(tag)) return false;
+  throw new CanvasMarkupError(
+    `slack-canvas-renderer: unexpected closing tag </${tag}>` +
+      (stopTag === null ? " at the top level (no open tag to close)" : `, expected </${stopTag}>`),
+  );
+}
+
+/** One opening (or self-closing) tag, the cursor just past it, → its element. */
+function parseElement(c: Cursor, scan: TagScan): ElementNode {
+  assertKnownTag(scan.tag);
+  const attrs = parseAttrs(scan.attrsRaw);
+  // Void elements (br) never have children and never wait for a closing
+  // tag, self-closed or not — see the file header's VOID ELEMENT note.
+  if (scan.kind === "self-close" || VOID_TAGS.has(scan.tag)) {
+    return { type: "element", tag: scan.tag, attrs, children: [] };
+  }
+  return { type: "element", tag: scan.tag, attrs, children: parseNodes(c, scan.tag) };
+}
+
+/**
+ * One text leaf, as appended after `out` (the inline string so far): escaped
+ * unless inside `<code>`, and kept apart from a closing backtick already in
+ * `out`.
+ */
+function renderTextLeaf(value: string, out: string, codeMode: boolean): string {
+  // CommonMark splits the document into BLOCKS on blank lines BEFORE
+  // it ever parses an inline code span — a literal blank line surviving
+  // inside `<code>` content lets whatever follows it become a NEW block,
+  // parsed as live markdown outside the backtick span entirely (a forged
+  // "\n\n# fake heading" inside <code> rides straight through as a real
+  // heading, in a downstream reader, despite never being escaped as text
+  // — codeMode intentionally skips escapeForgedMarkdown for real code).
+  // CommonMark's OWN code-span rule is the fix, not a special case: "line
+  // endings are converted to spaces" before the span's content is used,
+  // so a literal newline can never reach a block boundary from inside one.
+  const rendered = codeMode ? value.replace(/\r\n|\r|\n/g, " ") : escapeForgedMarkdown(value);
+  // Adjacent-backtick collision, half (b) — see the full rule at
+  // `renderCodeSpan`'s half (a). A prose text leaf whose OWN escaped
+  // value starts with a backtick, landing right after another span's
+  // closing backtick, would read as one longer contiguous backtick run
+  // to a markdown parser and merge two things that were never meant to
+  // touch. `codeMode` is excluded: a `<code>` span's own text is real
+  // code content, not a second span boundary, and already gets its own
+  // separating logic in `renderCodeSpan`.
+  return !codeMode && out.endsWith("`") && rendered.startsWith("`") ? ` ${rendered}` : rendered;
+}
+
+/**
+ * One `<code>` span from its rendered content (`inner`, rendered in
+ * codeMode), as appended after `out`, the inline string so far.
+ */
+function renderCodeSpan(inner: string, out: string): string {
+  // Real structure from a real tag: this content is code, not prose,
+  // so — uniquely among inline tags — its OWN text leaves are NOT run
+  // through `escapeForgedMarkdown` (see the file header's
+  // MARKDOWN-FORGERY DEFENSE note): that defense exists to stop TEXT
+  // from masquerading as structure, and a `<code>` span already IS
+  // structure, so escaping its content would just corrupt the code
+  // the author actually wrote (a leading `#` in a shell snippet is
+  // not a forged heading). `codeMode: true` carries that "don't
+  // escape my text" instruction down through the SAME recursive
+  // `renderInline`, rather than a separate collector, because a real
+  // capture nests a mention inside `<code>`
+  // (`<code>In progress <control><a>@U…</a></control></code>`, used
+  // as an inline status annotation) — that mention still needs
+  // resolving through `names`/`sanitizeName`, the same as anywhere
+  // else. What still applies is CommonMark's OWN rule for inline code
+  // spans: the delimiter run must be longer than any backtick run
+  // inside the RENDERED content, so a snippet that itself contains
+  // backticks can never prematurely close the span it is rendered
+  // into — the code-content analogue of the fence-breaking done for
+  // forged prose text.
+  // ONE choke point for the blank-line breakout: text leaves, <br>, AND attribute-derived emissions (an
+  // <img alt> or <lnk href> carrying a quoted newline) all flow into
+  // this assembled string — normalizing HERE covers every present and
+  // future source at once, instead of per-site whack-a-mole. CommonMark
+  // converts a code span's line endings to spaces; so do we, for the
+  // whole span, unconditionally.
+  const raw = inner.replace(/\r\n|\r|\n/g, " ");
+  const longestRun = Math.max(0, ...(raw.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(longestRun + 1);
+  // CommonMark pads with one space on each side when the content
+  // itself starts or ends with a backtick (or is empty) — otherwise
+  // the fence and the content's own leading/trailing backtick would
+  // read as one longer, mismatched delimiter run.
+  const pad = raw.startsWith("`") || raw.endsWith("`") || raw.length === 0;
+  const rendered = pad ? `${fence} ${raw} ${fence}` : `${fence}${raw}${fence}`;
+  // Adjacent-backtick collision, half (a). Two
+  // sibling `<code>` spans back to back — or a `<code>` span landing
+  // right after prose text that itself ends in a literal backtick —
+  // produce two fence strings with nothing between them
+  // (`` `a` `` immediately followed by `` `b` ``). To a markdown
+  // reader that is just one longer, contiguous run of backticks:
+  // CommonMark's code-span rule opens on the FIRST backtick run it
+  // sees and closes on the next run of the SAME length, with no
+  // concept of "two spans" in between, so `` `a``b` `` reads back as
+  // ONE span containing "a``b" rather than two spans "a" and "b". The
+  // minimal fix is a single separating space whenever this span would
+  // otherwise start flush against a backtick already in `out` — it
+  // costs nothing visually (markdown collapses the extra space) and
+  // guarantees two independent delimiter runs. Half (b) of this same
+  // rule lives in `renderTextLeaf`, for the mirror case: a
+  // prose backtick landing right after a span's CLOSING backtick.
+  return out.endsWith("`") ? ` ${rendered}` : rendered;
+}
+
+/** An `<a>`'s trimmed rendered content (`inner`) → the mention it wraps. */
+function renderMention(inner: string, names: (userId: string) => string): string {
+  const userMatch = /^@([A-Z0-9]+)$/.exec(inner);
+  if (userMatch !== null) {
+    const userId = userMatch[1] as string;
+    return `@${sanitizeName(names(userId), userId)}`;
+  }
+  // Channel mention: Quip emits these as `<a>#C…</a>`, the
+  // same raw-text-wrapper convention as a @USERID mention, just a
+  // different sigil. The optional leading backslash below is not
+  // something Quip ever wrote — it is OUR OWN `escapeForgedMarkdown`
+  // (already applied above, since a leading "#" is one of the
+  // markdown-structural characters that function escapes on a text
+  // node) showing back up here, and has to be tolerated rather than
+  // treated as forgery. Channel-NAME resolution (`C0000000000` →
+  // `#general`) is a seam this renderer does not have — no
+  // `channels.info` lookup is wired in — so the mention renders as
+  // its bare, unresolved ID: a bounded, documented limitation,
+  // id-visible exactly like an unresolved @USERID falls back to its
+  // raw id above. Rendering a live, unescaped "#…" here is only safe
+  // to the extent the downstream reader is a CommonMark/GFM-class
+  // markdown consumer: ATX headings require a space after the `#`
+  // (`#C0000000000` has none, so it can never open one), which is
+  // exactly the rule this safety argument leans on — a looser dialect
+  // that treats a bare leading `#` as a heading marker regardless of
+  // spacing would need this re-checked.
+  // Caveat: this tolerance is necessarily one-directional. A
+  // canvas author who somehow typed a LITERAL backslash immediately
+  // before a raw "#C…" mention (not something any real capture has
+  // shown) would be indistinguishable here from our own escape
+  // artifact — both take this same branch and both render with the
+  // backslash stripped.
+  const channelMatch = /^\\?(#C[A-Z0-9]+)$/.exec(inner);
+  if (channelMatch !== null) {
+    return channelMatch[1] as string;
+  }
+  // File mention: Quip wraps a
+  // bare Slack FILE id, `<a>F0000000000</a>`, no sigil at all —
+  // unlike `@U…`/`#C…` there is no punctuation character for
+  // `escapeForgedMarkdown` to ever touch, so no backslash tolerance
+  // is needed here. Same bounded limitation as the channel case: no
+  // `files.info` lookup is wired in, so it renders as its bare,
+  // unresolved id.
+  const fileMatch = /^(F[A-Z0-9]+)$/.exec(inner);
+  if (fileMatch !== null) {
+    return fileMatch[1] as string;
+  }
+  throw new CanvasMarkupError(
+    `slack-canvas-renderer: <a> must wrap a raw @USERID, #CHANNELID or FILEID mention, got ${JSON.stringify(inner)}`,
+  );
+}
+
+/**
+ * An `<img>` → `:alt:`, or `[image]` without one. Meaning over pixels — see
+ * the file header's VOID ELEMENTS/INLINE notes. `alt` is untrusted,
+ * text-derived content: escaped the same as any other text leaf (unless a
+ * parent `<code>` put us in codeMode), never the `src` (proxied,
+ * authenticated, useless outside a live Slack session).
+ */
+function renderImage(alt: string | undefined, codeMode: boolean): string {
+  return alt !== undefined && alt.length > 0
+    ? `:${codeMode ? alt : escapeForgedMarkdown(alt)}:`
+    : "[image]";
+}
+
+/** A `<lnk href>` → `text (href)`, the message digest's link rule. */
+function renderLink(
+  node: ElementNode,
+  names: (userId: string) => string,
+  codeMode: boolean,
+  cellMode: boolean,
+): string {
+  const href = node.attrs.href;
+  if (href === undefined || href.length === 0) {
+    throw new CanvasMarkupError("slack-canvas-renderer: <lnk> is missing href");
+  }
+  const text = renderInline(node.children, names, codeMode, cellMode).trim();
+  return `${text} (${href})`;
 }
 
 /**
@@ -371,7 +549,7 @@ function parseNodes(c: Cursor, stopTag: string | null): Node[] {
  * `collectBlocks`/`renderList`) is never touched.
  *
  * `codeMode` is on for exactly one thing: text leaves inside a `<code>`
- * span. See the `code` case below for the full reasoning; it is threaded
+ * span. See `renderCodeSpan` for the full reasoning; it is threaded
  * through every recursive call (not just kept local to `code`'s own
  * handling) because a real capture showed a `<code>`
  * wrapping a `<control><a>@U…</a></control>` mention, not bare text — so
@@ -392,31 +570,7 @@ function renderInline(
   let out = "";
   for (const node of nodes) {
     if (node.type === "text") {
-      // CommonMark splits the document into BLOCKS on blank lines BEFORE
-      // it ever parses an inline code span — a literal blank line surviving
-      // inside `<code>` content lets whatever follows it become a NEW block,
-      // parsed as live markdown outside the backtick span entirely (a forged
-      // "\n\n# fake heading" inside <code> rides straight through as a real
-      // heading, in a downstream reader, despite never being escaped as text
-      // — codeMode intentionally skips escapeForgedMarkdown for real code).
-      // CommonMark's OWN code-span rule is the fix, not a special case: "line
-      // endings are converted to spaces" before the span's content is used,
-      // so a literal newline can never reach a block boundary from inside one.
-      const rendered = codeMode
-        ? node.value.replace(/\r\n|\r|\n/g, " ")
-        : escapeForgedMarkdown(node.value);
-      // Adjacent-backtick collision, half (b) — see the full rule at the
-      // `code` case's half (a) below. A prose text leaf whose OWN escaped
-      // value starts with a backtick, landing right after another span's
-      // closing backtick, would read as one longer contiguous backtick run
-      // to a markdown parser and merge two things that were never meant to
-      // touch. `codeMode` is excluded: a `<code>` span's own text is real
-      // code content, not a second span boundary, and already gets its own
-      // separating logic at the `code` case.
-      if (!codeMode && out.endsWith("`") && rendered.startsWith("`")) {
-        out += " ";
-      }
-      out += rendered;
+      out += renderTextLeaf(node.value, out, codeMode);
       continue;
     }
     switch (node.tag) {
@@ -441,62 +595,9 @@ function renderInline(
       case "del":
         out += `~~${renderInline(node.children, names, codeMode, cellMode)}~~`;
         break;
-      case "code": {
-        // Real structure from a real tag: this content is code, not prose,
-        // so — uniquely among inline tags — its OWN text leaves are NOT run
-        // through `escapeForgedMarkdown` (see the file header's
-        // MARKDOWN-FORGERY DEFENSE note): that defense exists to stop TEXT
-        // from masquerading as structure, and a `<code>` span already IS
-        // structure, so escaping its content would just corrupt the code
-        // the author actually wrote (a leading `#` in a shell snippet is
-        // not a forged heading). `codeMode: true` carries that "don't
-        // escape my text" instruction down through the SAME recursive
-        // `renderInline`, rather than a separate collector, because a real
-        // capture nests a mention inside `<code>`
-        // (`<code>In progress <control><a>@U…</a></control></code>`, used
-        // as an inline status annotation) — that mention still needs
-        // resolving through `names`/`sanitizeName`, the same as anywhere
-        // else. What still applies is CommonMark's OWN rule for inline code
-        // spans: the delimiter run must be longer than any backtick run
-        // inside the RENDERED content, so a snippet that itself contains
-        // backticks can never prematurely close the span it is rendered
-        // into — the code-content analogue of the fence-breaking done for
-        // forged prose text.
-        // ONE choke point for the blank-line breakout: text leaves, <br>, AND attribute-derived emissions (an
-        // <img alt> or <lnk href> carrying a quoted newline) all flow into
-        // this assembled string — normalizing HERE covers every present and
-        // future source at once, instead of per-site whack-a-mole. CommonMark
-        // converts a code span's line endings to spaces; so do we, for the
-        // whole span, unconditionally.
-        const raw = renderInline(node.children, names, true, cellMode).replace(/\r\n|\r|\n/g, " ");
-        const longestRun = Math.max(0, ...(raw.match(/`+/g) ?? []).map((run) => run.length));
-        const fence = "`".repeat(longestRun + 1);
-        // CommonMark pads with one space on each side when the content
-        // itself starts or ends with a backtick (or is empty) — otherwise
-        // the fence and the content's own leading/trailing backtick would
-        // read as one longer, mismatched delimiter run.
-        const pad = raw.startsWith("`") || raw.endsWith("`") || raw.length === 0;
-        const rendered = pad ? `${fence} ${raw} ${fence}` : `${fence}${raw}${fence}`;
-        // Adjacent-backtick collision, half (a). Two
-        // sibling `<code>` spans back to back — or a `<code>` span landing
-        // right after prose text that itself ends in a literal backtick —
-        // produce two fence strings with nothing between them
-        // (`` `a` `` immediately followed by `` `b` ``). To a markdown
-        // reader that is just one longer, contiguous run of backticks:
-        // CommonMark's code-span rule opens on the FIRST backtick run it
-        // sees and closes on the next run of the SAME length, with no
-        // concept of "two spans" in between, so `` `a``b` `` reads back as
-        // ONE span containing "a``b" rather than two spans "a" and "b". The
-        // minimal fix is a single separating space whenever this span would
-        // otherwise start flush against a backtick already in `out` — it
-        // costs nothing visually (markdown collapses the extra space) and
-        // guarantees two independent delimiter runs. Half (b) of this same
-        // rule lives in the text-leaf branch above, for the mirror case: a
-        // prose backtick landing right after a span's CLOSING backtick.
-        if (out.endsWith("`")) out += " ";
-        out += rendered;
+      case "code":
+        out += renderCodeSpan(renderInline(node.children, names, true, cellMode), out);
         break;
-      }
       case "br":
         // Inside a table cell, a raw "\n" would break the one-line GFM row
         // invariant (`renderTable` joins one row per source line) — GFM's
@@ -513,82 +614,15 @@ function renderInline(
         // a space is row-safe too.
         out += codeMode ? " " : cellMode ? "<br>" : "\n";
         break;
-      case "img": {
-        // Meaning over pixels — see the file header's VOID ELEMENTS/INLINE
-        // notes. `alt` is untrusted, text-derived content: escaped the same
-        // as any other text leaf (unless a parent `<code>` put us in
-        // codeMode), never the `src` (proxied, authenticated, useless
-        // outside a live Slack session).
-        const alt = node.attrs.alt;
-        out +=
-          alt !== undefined && alt.length > 0
-            ? `:${codeMode ? alt : escapeForgedMarkdown(alt)}:`
-            : "[image]";
+      case "img":
+        out += renderImage(node.attrs.alt, codeMode);
         break;
-      }
-      case "a": {
-        const inner = renderInline(node.children, names, codeMode, cellMode).trim();
-        const userMatch = /^@([A-Z0-9]+)$/.exec(inner);
-        if (userMatch !== null) {
-          const userId = userMatch[1] as string;
-          out += `@${sanitizeName(names(userId), userId)}`;
-          break;
-        }
-        // Channel mention: Quip emits these as `<a>#C…</a>`, the
-        // same raw-text-wrapper convention as a @USERID mention, just a
-        // different sigil. The optional leading backslash below is not
-        // something Quip ever wrote — it is OUR OWN `escapeForgedMarkdown`
-        // (already applied above, since a leading "#" is one of the
-        // markdown-structural characters that function escapes on a text
-        // node) showing back up here, and has to be tolerated rather than
-        // treated as forgery. Channel-NAME resolution (`C0000000000` →
-        // `#general`) is a seam this renderer does not have — no
-        // `channels.info` lookup is wired in — so the mention renders as
-        // its bare, unresolved ID: a bounded, documented limitation,
-        // id-visible exactly like an unresolved @USERID falls back to its
-        // raw id above. Rendering a live, unescaped "#…" here is only safe
-        // to the extent the downstream reader is a CommonMark/GFM-class
-        // markdown consumer: ATX headings require a space after the `#`
-        // (`#C0000000000` has none, so it can never open one), which is
-        // exactly the rule this safety argument leans on — a looser dialect
-        // that treats a bare leading `#` as a heading marker regardless of
-        // spacing would need this re-checked.
-        // Caveat: this tolerance is necessarily one-directional. A
-        // canvas author who somehow typed a LITERAL backslash immediately
-        // before a raw "#C…" mention (not something any real capture has
-        // shown) would be indistinguishable here from our own escape
-        // artifact — both take this same branch and both render with the
-        // backslash stripped.
-        const channelMatch = /^\\?(#C[A-Z0-9]+)$/.exec(inner);
-        if (channelMatch !== null) {
-          out += channelMatch[1];
-          break;
-        }
-        // File mention: Quip wraps a
-        // bare Slack FILE id, `<a>F0000000000</a>`, no sigil at all —
-        // unlike `@U…`/`#C…` there is no punctuation character for
-        // `escapeForgedMarkdown` to ever touch, so no backslash tolerance
-        // is needed here. Same bounded limitation as the channel case: no
-        // `files.info` lookup is wired in, so it renders as its bare,
-        // unresolved id.
-        const fileMatch = /^(F[A-Z0-9]+)$/.exec(inner);
-        if (fileMatch !== null) {
-          out += fileMatch[1];
-          break;
-        }
-        throw new CanvasMarkupError(
-          `slack-canvas-renderer: <a> must wrap a raw @USERID, #CHANNELID or FILEID mention, got ${JSON.stringify(inner)}`,
-        );
-      }
-      case "lnk": {
-        const href = node.attrs.href;
-        if (href === undefined || href.length === 0) {
-          throw new CanvasMarkupError("slack-canvas-renderer: <lnk> is missing href");
-        }
-        const text = renderInline(node.children, names, codeMode, cellMode).trim();
-        out += `${text} (${href})`;
+      case "a":
+        out += renderMention(renderInline(node.children, names, codeMode, cellMode).trim(), names);
         break;
-      }
+      case "lnk":
+        out += renderLink(node, names, codeMode, cellMode);
+        break;
       default:
         // A BLOCK tag (div/h1/h2/h3/p/ul) or <li> reached where only inline
         // content is legal — the vocabulary is known, the position is not.

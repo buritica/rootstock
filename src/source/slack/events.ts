@@ -109,6 +109,17 @@ function isBotEvent(event: Record<string, unknown>): boolean {
   );
 }
 
+/** The body parsed, when it is a JSON object (an array counts, as before); null otherwise. */
+function parseObject(body: string): Record<string, unknown> | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : null;
+}
+
 /**
  * Read one VERIFIED Events API body. Public channels only (`channel_type`
  * `"channel"`): a DM or a private channel the bot was added to is ignored.
@@ -116,16 +127,8 @@ function isBotEvent(event: Record<string, unknown>): boolean {
  * reaches a log line.
  */
 export function readSlackEvent(body: string): SlackEventReading {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return { kind: "ignored", reason: "bad_json", eventId: null };
-  }
-  if (typeof parsed !== "object" || parsed === null) {
-    return { kind: "ignored", reason: "bad_json", eventId: null };
-  }
-  const envelope = parsed as Record<string, unknown>;
+  const envelope = parseObject(body);
+  if (envelope === null) return { kind: "ignored", reason: "bad_json", eventId: null };
   const eventId = typeof envelope.event_id === "string" ? envelope.event_id.slice(0, 64) : null;
   const ignored = (reason: SlackIgnoreReason): SlackEventReading => ({
     kind: "ignored",
