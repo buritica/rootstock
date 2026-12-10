@@ -144,10 +144,13 @@ describe("surface", () => {
   test("the subpath exports exactly the frozen names", async () => {
     const mod = await import("@buritica/rootstock/office-extract");
     expect(Object.keys(mod).sort()).toEqual([
+      "CHUNK_CONCURRENCY",
+      "CHUNK_PAGES",
       "DOCX_MIME",
       "PDF_MIME",
       "PPTX_MIME",
       "XLSX_MIME",
+      "chunkedPdfReader",
       "extractOfficeText",
       "extractOfficeTextWithPages",
       "isOfficeExtractMime",

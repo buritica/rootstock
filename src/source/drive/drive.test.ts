@@ -1,0 +1,586 @@
+import { describe, expect, test } from "bun:test";
+import { contentHashOf } from "../index.ts";
+import {
+  assertDriveFolderId,
+  createDriveClient,
+  type DriveClientOptions,
+  type DriveFile,
+  type DriveFolderPage,
+  DriveHttpError,
+  type DriveRequest,
+  type DriveTransport,
+  driveConnector,
+  driveRetryAfterMs,
+  fetchTransport,
+  isInsufficientScopeError,
+  isPermanentExtractFailure,
+  isRateLimitReason,
+  MAX_FOLDER_DEPTH,
+  ModelReadLimitError,
+  normalizeDriveUrl,
+  walkDriveFolders,
+} from "./index.ts";
+
+const FOLDER = "application/vnd.google-apps.folder";
+const DOC = "application/vnd.google-apps.document";
+const PDF = "application/pdf";
+
+type Handler = (req: DriveRequest) => unknown;
+
+/** A client over a scripted transport; a thrown handler error is the transport's failure. */
+function harness(handler: Handler, o: Partial<DriveClientOptions> = {}) {
+  const requests: DriveRequest[] = [];
+  const logs: [string, Record<string, unknown>][] = [];
+  const sleeps: number[] = [];
+  const transport: DriveTransport = async <T>(req: DriveRequest) => {
+    requests.push(req);
+    return { data: (await handler(req)) as T };
+  };
+  const client = createDriveClient({
+    transport,
+    limiter: { take: async () => {} },
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
+    log: {
+      log: (event, fields) => logs.push([event, fields]),
+      logError: (event, err, fields) =>
+        logs.push([event, { ...fields, error: err instanceof Error ? err.message : String(err) }]),
+    },
+    ...o,
+  });
+  return { client, requests, logs, sleeps };
+}
+
+const httpError = (status: number, data: unknown = {}, headers: Record<string, string> = {}) =>
+  new DriveHttpError(status, new Headers(headers), data, "GET /x");
+
+const file = (over: Partial<DriveFile> = {}): DriveFile => ({
+  id: "f1",
+  name: "Doc",
+  url: "https://drive.google.com/file/d/f1/view",
+  modifiedTime: "2026-01-01T00:00:00.000Z",
+  mimeType: DOC,
+  ...over,
+});
+
+describe("walkDriveFolders", () => {
+  const tree: Record<string, DriveFolderPage> = {
+    root: { files: [file({ id: "a", name: "a.txt" })], folders: [{ id: "sub", name: "Sub" }] },
+    sub: {
+      files: [file({ id: "b", name: "b.csv" }), file({ id: "c", name: "c.pdf" })],
+      folders: [
+        { id: "root", name: "Loop" },
+        { id: "venv", name: ".venv" },
+        { id: "skip", name: "Skip" },
+      ],
+    },
+    venv: { files: [file({ id: "v" })], folders: [] },
+    skip: { files: [file({ id: "s" })], folders: [] },
+  };
+  const list = async (id: string) => tree[id] as DriveFolderPage;
+
+  test("walks breadth first, sets paths, guards cycles, honours every skip", async () => {
+    const seen: string[] = [];
+    const files = await walkDriveFolders("root", list, {
+      exclude: new Set(["skip"]),
+      onSkip: (f) => seen.push(`exclude ${f.path}`),
+      skipFolderNames: new Set([".venv"]),
+      onSkipByName: (f) => seen.push(`name ${f.path}`),
+      skipFileExtensions: new Set(["csv"]),
+      onSkipFile: (f) => seen.push(`ext ${f.path}`),
+    });
+    expect(files.map((f) => [f.id, f.path])).toEqual([
+      ["a", "a.txt"],
+      ["c", "Sub/c.pdf"],
+    ]);
+    expect(seen).toEqual(["ext Sub/b.csv", "name Sub/.venv", "exclude Sub/Skip"]);
+  });
+
+  test("a root that is also excluded is a contradiction, not an empty walk", async () => {
+    await expect(walkDriveFolders("root", list, { exclude: new Set(["root"]) })).rejects.toThrow(
+      /also in the exclusion list/,
+    );
+  });
+
+  test("past the depth cap it throws rather than report a partial listing", async () => {
+    let n = 0;
+    const deep = async (): Promise<DriveFolderPage> => ({
+      files: [],
+      folders: [{ id: `d${n++}`, name: "d" }],
+    });
+    await expect(walkDriveFolders("r", deep)).rejects.toThrow(
+      new RegExp(`exceeded ${MAX_FOLDER_DEPTH} levels`),
+    );
+  });
+
+  test("an id that could change a query expression is refused at every hop", async () => {
+    expect(() => assertDriveFolderId("a' or '1'='1", "root")).toThrow(/malformed folder id/);
+    await expect(
+      walkDriveFolders("root", async () => ({ files: [], folders: [{ id: "x'y", name: "bad" }] })),
+    ).rejects.toThrow(/subfolder of root/);
+  });
+
+  test("normalizeDriveUrl drops the query string and passes junk through", () => {
+    expect(normalizeDriveUrl("https://docs.google.com/d/x/edit?usp=drivesdk")).toBe(
+      "https://docs.google.com/d/x/edit",
+    );
+    expect(normalizeDriveUrl("not a url")).toBe("not a url");
+  });
+});
+
+describe("error classification", () => {
+  test("a 403 with a rate-limit reason is a throttle, a bare 403 a refusal", () => {
+    const throttled = httpError(403, { error: { errors: [{ reason: "userRateLimitExceeded" }] } });
+    expect(isRateLimitReason(throttled)).toBe(true);
+    expect(isInsufficientScopeError(throttled)).toBe(false);
+    expect(isInsufficientScopeError(httpError(403))).toBe(true);
+    // gaxios's string status on `.code`
+    expect(isInsufficientScopeError({ code: "403" })).toBe(true);
+    expect(isInsufficientScopeError(new Error("Insufficient Permission: scope"))).toBe(true);
+  });
+
+  test("Retry-After is honoured, defaulted and capped", () => {
+    expect(driveRetryAfterMs("3")).toBe(3_000);
+    expect(driveRetryAfterMs(null)).toBe(5_000);
+    expect(driveRetryAfterMs("nonsense")).toBe(5_000);
+    expect(driveRetryAfterMs("3600")).toBe(60_000);
+  });
+
+  test("only whitelisted extraction failures are permanent", () => {
+    expect(isPermanentExtractFailure(new Error("Invalid PDF structure"))).toBe(true);
+    const named = new Error("x");
+    named.name = "InvalidPDFException";
+    expect(isPermanentExtractFailure(named)).toBe(true);
+    expect(isPermanentExtractFailure(new Error("timeout"))).toBe(false);
+  });
+});
+
+describe("the retry envelope", () => {
+  test("a 429 waits as asked and does not spend an attempt; a 5xx backs off", async () => {
+    let n = 0;
+    const h = harness(() => {
+      n++;
+      if (n === 1) throw httpError(429, {}, { "retry-after": "2" });
+      if (n === 2) throw httpError(503);
+      return { files: [] };
+    });
+    await h.client.listFolder("root");
+    expect(h.sleeps).toEqual([2_000, 2_000]);
+    expect(h.logs.map(([e]) => e)).toEqual(["drive.rate_limited", "drive.transient_error"]);
+  });
+
+  test("a refusal fails on the first try, and so does a missing credential", async () => {
+    let n = 0;
+    const h = harness(() => {
+      n++;
+      throw httpError(403);
+    });
+    await expect(h.client.listFolder("root")).rejects.toThrow(/403/);
+    expect(n).toBe(1);
+    const adc = harness(() => {
+      throw new Error("Could not load the default credentials.");
+    });
+    await expect(adc.client.listFolder("root")).rejects.toThrow(/default credentials/);
+    expect(adc.sleeps).toEqual([]);
+  });
+
+  test("the hooks see every attempt and may abandon the request", async () => {
+    const labels: string[] = [];
+    const h = harness(() => ({ files: [] }), {
+      hooks: {
+        beforeAttempt: (label) => {
+          labels.push(label);
+          if (labels.length > 1) throw new Error("interrupted");
+        },
+      },
+    });
+    await h.client.listFolder("a");
+    await expect(h.client.listFolder("b")).rejects.toThrow("interrupted");
+    expect(labels).toEqual(["files.list a", "files.list b"]);
+  });
+
+  test("a throttle that never lifts halts, and the exhaustion hook can throw its own error", async () => {
+    const h = harness(
+      () => {
+        throw httpError(429);
+      },
+      {
+        budgets: { maxAttempts: 2, maxRateLimitWaits: 1 },
+        hooks: {
+          onRateLimitExhausted: (label, waits) => {
+            throw new Error(`breaker: ${label} after ${waits}`);
+          },
+        },
+      },
+    );
+    await expect(h.client.listFolder("r")).rejects.toThrow("breaker: files.list r after 2");
+  });
+});
+
+describe("listing", () => {
+  test("pages until the token runs out, folders split from files, shared drives opted in", async () => {
+    const h = harness((req) => {
+      if (req.params.pageToken === undefined) {
+        return {
+          files: [
+            { id: "d", name: "Dir", mimeType: FOLDER, modifiedTime: "t" },
+            {
+              id: "f",
+              name: "F",
+              mimeType: PDF,
+              modifiedTime: "t",
+              size: "12",
+              webViewLink: "https://drive.google.com/file/d/f/view?usp=drivesdk",
+              owners: [{ emailAddress: "owner-at-example" }, {}],
+            },
+          ],
+          nextPageToken: "p2",
+        };
+      }
+      return { files: [{ id: "g", name: "G", mimeType: DOC, modifiedTime: "t" }] };
+    });
+    const page = await h.client.listFolder("root");
+    expect(page.folders).toEqual([{ id: "d", name: "Dir" }]);
+    expect(page.files[0]).toEqual({
+      id: "f",
+      name: "F",
+      url: "https://drive.google.com/file/d/f/view",
+      modifiedTime: "t",
+      owners: ["owner-at-example"],
+      mimeType: PDF,
+      size: 12,
+    });
+    expect(page.files[1]?.size).toBeUndefined();
+    expect(h.requests[0]?.params).toMatchObject({
+      q: "'root' in parents and trashed = false",
+      supportsAllDrives: true,
+      includeItemsFromAllDrives: true,
+    });
+  });
+
+  test("a repeated token and a runaway listing both throw", async () => {
+    const same = harness(() => ({ files: [], nextPageToken: "same" }));
+    await expect(same.client.listFolder("r")).rejects.toThrow(/repeated pagination token/);
+    let n = 0;
+    const endless = harness(() => ({ files: [], nextPageToken: `t${n++}` }), {
+      limits: { maxPages: 3 },
+    });
+    await expect(endless.client.listFolder("r")).rejects.toThrow(/exceeded 3 pages/);
+  });
+
+  test("listFiles walks through the exclusions and reports the ones never met", async () => {
+    const h = harness(
+      (req) => {
+        const q = String(req.params.q);
+        if (q.startsWith("'root'"))
+          return {
+            files: [
+              { id: "a", name: "a.csv", mimeType: "text/csv", modifiedTime: "t" },
+              { id: "b", name: "b.csv", mimeType: "text/csv", modifiedTime: "t" },
+            ],
+            folders: [],
+          };
+        return { files: [] };
+      },
+      {
+        exclude: new Set(["never"]),
+        skipFileExtensions: new Set(["csv"]),
+      },
+    );
+    expect(await h.client.listFiles({ folderId: "root", label: "Root" })).toEqual([]);
+    expect(h.client.unmatchedExclusions()).toEqual(["never"]);
+    expect(h.logs).toContainEqual([
+      "drive.files_skipped_by_type",
+      { label: "Root", total: 2, byExtension: { csv: 2 } },
+    ]);
+  });
+
+  test("an exclusion that does not resolve to a folder refuses before anything is read", async () => {
+    const h = harness(() => ({ id: "x", mimeType: DOC }), { exclude: new Set(["x"]) });
+    await expect(h.client.assertExclusionsResolve()).rejects.toThrow(/is not a folder/);
+  });
+});
+
+describe("content", () => {
+  test("a Google Doc is exported as text, an upload downloaded as media", async () => {
+    const h = harness((req) => (req.url.endsWith("/export") ? "exported" : "raw"));
+    expect(await h.client.getContent(file())).toBe("exported");
+    expect(h.requests[0]?.params).toMatchObject({ mimeType: "text/plain" });
+    expect(await h.client.getContent(file({ mimeType: "text/markdown" }))).toBe("raw");
+    expect(h.requests[1]?.params).toMatchObject({ alt: "media" });
+  });
+
+  test("an unsupported type answers null without a request", async () => {
+    const h = harness(() => "x");
+    expect(await h.client.getContent(file({ mimeType: "video/mp4" }))).toBeNull();
+    expect(h.requests).toEqual([]);
+    expect(h.client.scanUnreadable(file())).toBe(false);
+  });
+
+  test("over the cap: an export throws, an upload degrades and is marked unreadable", async () => {
+    const long = "x".repeat(11);
+    const h = harness(() => long, { limits: { maxContentChars: 10 } });
+    await expect(h.client.getContent(file())).rejects.toThrow(/over the 10 cap/);
+    const upload = file({ mimeType: "text/csv" });
+    expect(await h.client.getContent(upload)).toBeNull();
+    expect(h.client.scanUnreadable(upload)).toBe(true);
+    expect(h.client.scanUnreadable(upload)).toBe(false);
+    // Refused before download when the size already proves it.
+    const before = h.requests.length;
+    expect(await h.client.getContent(file({ mimeType: "text/csv", size: 31 }))).toBeNull();
+    expect(h.requests.length).toBe(before);
+  });
+
+  test("a non-string body is refused, never coerced", async () => {
+    const h = harness(() => ({ not: "text" }));
+    await expect(h.client.getContent(file())).rejects.toThrow(/non-string body/);
+  });
+
+  test("office files go through the injected extractor and keep their page starts", async () => {
+    const h = harness(() => new Uint8Array([1, 2, 3]).buffer, {
+      office: {
+        isOfficeMime: (m) => m === PDF,
+        extract: async (_m, bytes, o) => {
+          expect(o.maxUnpackedBytes).toBe(200_000_000);
+          return { text: `pdf of ${bytes.byteLength}`, starts: [0, 4] };
+        },
+      },
+    });
+    const pdf = file({ mimeType: PDF });
+    expect(await h.client.getContent(pdf)).toBe("pdf of 3");
+    expect(h.requests[0]?.responseType).toBe("arraybuffer");
+    expect(h.client.getPageStarts(pdf)).toEqual({ unit: "pages", starts: [0, 4] });
+    expect(h.client.getPageStarts(pdf)).toBeUndefined();
+  });
+
+  test("a parse failure answers null; permanent only when the bytes say so", async () => {
+    let error = new Error("Invalid PDF structure");
+    const h = harness(() => new Uint8Array([1]).buffer, {
+      office: {
+        isOfficeMime: () => true,
+        extract: async () => {
+          throw error;
+        },
+      },
+    });
+    const pdf = file({ mimeType: PDF });
+    expect(await h.client.getContent(pdf)).toBeNull();
+    expect(h.client.scanUnreadable(pdf)).toBe(true);
+    error = new Error("socket hang up");
+    expect(await h.client.getContent(pdf)).toBeNull();
+    expect(h.client.scanUnreadable(pdf)).toBe(false);
+    expect(await h.client.getContent(file({ mimeType: PDF, size: 60_000_000 }))).toBeNull();
+  });
+
+  test("a text-less PDF goes to the model reader, counted; an output overflow is remembered", async () => {
+    let answer: () => Promise<string> = async () => "read by model";
+    const h = harness(() => new Uint8Array([1]).buffer, {
+      office: { isOfficeMime: () => true, extract: async () => ({ text: "  ", starts: [] }) },
+      read: () => answer(),
+    });
+    const pdf = file({ mimeType: PDF });
+    expect(await h.client.getContent(pdf)).toBe("read by model");
+    answer = async () => {
+      throw new ModelReadLimitError("too long");
+    };
+    expect(await h.client.getContent(pdf)).toBeNull();
+    expect(h.client.scanUnreadable(pdf)).toBe(true);
+    expect(h.client.takeModelReads()).toEqual({ drive_scans_read: 1, drive_scans_read_failed: 1 });
+    expect(h.client.takeModelReads()).toEqual({});
+  });
+
+  test("an image is described only when the model names a figure kind", async () => {
+    let answer = "KIND: chart\nRevenue by quarter";
+    const h = harness(() => new Uint8Array([1]).buffer, { read: async () => answer });
+    const png = file({ mimeType: "image/png" });
+    expect(await h.client.getContent(png)).toBe("Revenue by quarter");
+    answer = "KIND: photo\nA dog";
+    expect(await h.client.getContent(png)).toBeNull();
+    expect(h.client.scanUnreadable(png)).toBe(true);
+    expect(await h.client.getContent(file({ mimeType: "image/png", size: 20_000_000 }))).toBeNull();
+    expect(h.client.takeModelReads()).toEqual({
+      drive_images_described: 1,
+      drive_images_skipped: 1,
+    });
+    // No reader: an image is never downloaded.
+    const none = harness(() => new Uint8Array([1]).buffer);
+    expect(await none.client.getContent(png)).toBeNull();
+    expect(none.requests).toEqual([]);
+  });
+
+  test("headings degrade to [] unless the error stops the run", async () => {
+    const h = harness(() => ({
+      tabs: [
+        {
+          tabProperties: { tabId: "t.0" },
+          documentTab: {
+            body: {
+              content: [
+                {
+                  paragraph: {
+                    paragraphStyle: { namedStyleType: "HEADING_1", headingId: "h.1" },
+                    elements: [{ textRun: { content: "Intro\n" } }],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      ],
+    }));
+    expect(await h.client.getHeadings(file())).toEqual([
+      { tabId: "t.0", headingId: "h.1", text: "Intro" },
+    ]);
+    const failing = harness(() => {
+      throw httpError(400);
+    });
+    expect(await failing.client.getHeadings(file())).toEqual([]);
+    const stopping = harness(
+      () => {
+        throw new Error("stop");
+      },
+      { budgets: { maxAttempts: 1, maxRateLimitWaits: 0 }, stopsRun: () => true },
+    );
+    await expect(stopping.client.getHeadings(file())).rejects.toThrow("stop");
+  });
+});
+
+describe("metadata and the changes feed", () => {
+  test("getFile answers null on 404 only", async () => {
+    const h = harness(() => {
+      throw httpError(404);
+    });
+    expect(await h.client.getFile("gone")).toBeNull();
+    const h2 = harness(() => ({
+      id: "f",
+      name: "F",
+      mimeType: DOC,
+      modifiedTime: "t",
+      parents: ["p"],
+    }));
+    expect(await h2.client.getFile("f")).toMatchObject({ id: "f", parents: ["p"] });
+    const h3 = harness(() => {
+      throw httpError(400);
+    });
+    await expect(h3.client.getFile("f")).rejects.toThrow(/400/);
+  });
+
+  test("getFolder refuses a parent that is not a folder", async () => {
+    const h = harness(() => ({ id: "p", name: "P", mimeType: DOC }));
+    await expect(h.client.getFolder("p")).rejects.toThrow(/not a folder/);
+  });
+
+  test("the feed's start token must be present", async () => {
+    expect(await harness(() => ({ startPageToken: "42" })).client.getStartPageToken("d")).toBe(
+      "42",
+    );
+    await expect(harness(() => ({})).client.getStartPageToken("d")).rejects.toThrow(/no token/);
+    const page = { changes: [{ fileId: "f", removed: true }], newStartPageToken: "43" };
+    expect(await harness(() => page).client.listChanges("d", "42")).toEqual(page);
+  });
+});
+
+describe("fetchTransport", () => {
+  test("sends the token, encodes params, and throws a classifiable error", async () => {
+    const seen: { url: string; init: RequestInit }[] = [];
+    const t = fetchTransport({
+      http: async (url, init) => {
+        seen.push({ url, init });
+        if (url.includes("bad"))
+          return new Response(
+            JSON.stringify({
+              error: { message: "nope", errors: [{ reason: "rateLimitExceeded" }] },
+            }),
+            {
+              status: 403,
+              headers: { "retry-after": "7" },
+            },
+          );
+        return new Response(JSON.stringify({ ok: true }));
+      },
+      token: async () => "tok",
+      timeoutSignal: () => undefined,
+    });
+    expect(
+      await t({
+        url: "https://x.test/files",
+        params: { a: true, q: "x y" },
+        responseType: "json",
+        timeoutMs: 1,
+      }),
+    ).toEqual({ data: { ok: true } });
+    expect(seen[0]?.url).toBe("https://x.test/files?a=true&q=x+y");
+    const sent = seen[0]?.init.headers as Record<string, string> | undefined;
+    expect(sent?.authorization).toBe("Bearer tok");
+    const err = await t({
+      url: "https://x.test/bad",
+      params: {},
+      responseType: "json",
+      timeoutMs: 1,
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DriveHttpError);
+    expect(isRateLimitReason(err)).toBe(true);
+    expect((err as Error).message).toContain("nope");
+  });
+});
+
+describe("driveConnector", () => {
+  const files: Record<string, DriveFile[]> = {
+    a: [
+      file({ id: "1", path: "Doc" }),
+      file({ id: "2", mimeType: "video/mp4", name: "Clip", owners: [] }),
+    ],
+    b: [file({ id: "1", path: "Doc" })],
+    empty: [],
+  };
+  const client = {
+    listFiles: async (root: { folderId: string }) => files[root.folderId] ?? [],
+    getContent: async (f: DriveFile) => (f.mimeType === DOC ? "Intro\nbody" : null),
+    getHeadings: async () => [{ tabId: "t.0", headingId: "h.1", text: "Intro" }],
+    getPageStarts: () => undefined,
+    scanUnreadable: () => false,
+  };
+
+  test("lists every root once per file; an empty root makes the listing incomplete", async () => {
+    const c = driveConnector({
+      client,
+      roots: [
+        { folderId: "a", label: "A" },
+        { folderId: "b", label: "B" },
+      ],
+    });
+    expect(c.capabilities).toEqual({ incremental: false, completeListing: true });
+    const listing = await c.list(null);
+    expect(listing.refs.map((r) => r.externalId)).toEqual(["1", "2"]);
+    expect(listing.excluded).toBeUndefined();
+    const withEmpty = driveConnector({
+      client,
+      roots: [
+        { folderId: "a", label: "A" },
+        { folderId: "empty", label: "E" },
+      ],
+    });
+    expect((await withEmpty.list(null)).excluded).toEqual([
+      { reason: "root listed no files", count: 1 },
+    ]);
+  });
+
+  test("a fetch is the file's text, headings and a content hash over every field", async () => {
+    const c = driveConnector({ client, roots: [{ folderId: "a", label: "A" }] });
+    const [doc, clip] = (await c.list(null)).refs;
+    const record = await c.fetch(doc as never);
+    expect(record).toMatchObject({
+      nativeId: "1",
+      title: "Doc",
+      body: "Intro\nbody",
+      meta: { mimeType: DOC, path: "Doc", content: "text", headings: [{ headingId: "h.1" }] },
+    });
+    expect(record.contentHash).toBe(contentHashOf(record));
+    const bodyless = await c.fetch(clip as never);
+    expect(bodyless).toMatchObject({ body: "", meta: { content: "none", owners: [] } });
+    await expect(c.fetch({ externalId: "nope", cursor: null })).rejects.toThrow(
+      /not in this run's listing/,
+    );
+  });
+});
