@@ -11,8 +11,8 @@ to graph writes, its prompts and rules, its policy numbers, its domain tools
 and its eval questions.
 
 The layers are the package subpaths `@buritica/rootstock/graph`, `/source`
-and `/tools`; connectors sit under `/source`, the first being
-`/source/notion` (§4, Connectors).
+and `/tools`; connectors sit under `/source`: `/source/notion` and
+`/source/drive` (§4, Connectors).
 
 ## 1. Graph schema
 
@@ -222,6 +222,11 @@ skip. A holder in another language must produce the same bytes.
   properties when the blocks are empty; meta carries the properties, the
   parent, mentioned user ids and heading anchors). The client and renderer
   under it are exported on their own for an app whose listing is its own.
+  `@buritica/rootstock/source/drive` is the second: `driveConnector` lists
+  every file under its folder roots (a complete listing, so absence means
+  removal, except that a root listing nothing makes the run's listing
+  incomplete) and fetches each file's text, with Doc headings and PDF or
+  slide page starts in meta.
 - **Pull feeds** (a holder serves an append-only, cursor-paged feed that the
   app pulls: opaque cursor, a lookahead `hasMore`, edits and deletes as their
   own event stream, a bearer token or no endpoint) are a documented pattern

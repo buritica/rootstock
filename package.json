@@ -48,6 +48,7 @@
     "./source": "./src/source/index.ts",
     "./tools": "./src/tools/index.ts",
     "./source/notion": "./src/source/notion/index.ts",
+    "./source/drive": "./src/source/drive/index.ts",
     "./embed": "./src/embed/index.ts",
     "./embed/conformance": "./src/embed/conformance.ts",
     "./llm": "./src/llm/index.ts"
@@ -74,6 +75,7 @@
     "drizzle-orm": "0.45.3",
     "jszip": "3.10.2",
     "mammoth": "1.13.0",
+    "pdf-lib": "1.17.1",
     "postgres": "3.4.9",
     "typescript": "7.0.2",
     "unpdf": "1.8.1",
@@ -90,6 +92,7 @@
     "better-auth": ">=1.7.17 <1.8",
     "jszip": "~3.10.2",
     "mammoth": "^1.13.0",
+    "pdf-lib": "^1.17.1",
     "unpdf": "^1.8.1",
     "zod": "^4.5.4"
   },
@@ -110,6 +113,9 @@
       "optional": true
     },
     "mammoth": {
+      "optional": true
+    },
+    "pdf-lib": {
       "optional": true
     },
     "unpdf": {
