@@ -121,7 +121,10 @@ export interface RunOptions {
   readonly sleep?: ((ms: number) => Promise<void>) | undefined;
   /** Monotonic milliseconds; defaults to `performance.now`. */
   readonly now?: (() => number) | undefined;
-  /** Called before each wait, never on the attempt that gives up. */
+  /**
+   * Called before each wait, never on the attempt that gives up. Not caught:
+   * a hook that throws rejects `runAttempts` with its own error.
+   */
   readonly onRetry?: ((info: RetryInfo) => void) | undefined;
 }
 
@@ -138,7 +141,8 @@ export type Attempted<T> =
  * Runs `attempt` until it resolves, the policy says stop, or the deadline
  * passes. Never throws for a failed call: the last error comes back as
  * `{ ok: false }` with the number of attempts made, so a caller that
- * accounts per request (or per text) can count them.
+ * accounts per request (or per text) can count them. It rejects only when
+ * `onRetry` throws.
  */
 export async function runAttempts<T>(
   options: RunOptions,
@@ -164,7 +168,10 @@ export async function runAttempts<T>(
           : thrown;
       const failure = classifyFailure(error);
       const fail = { ok: false as const, error, failure, attempts: n };
-      if (failure.kind === "deadline" || n > maxRetries || !policy.retryable(failure)) return fail;
+      // `!(n <= maxRetries)`, not `n > maxRetries`: a NaN maxRetries stops instead of retrying forever.
+      if (failure.kind === "deadline" || !(n <= maxRetries) || !policy.retryable(failure)) {
+        return fail;
+      }
       let delayMs = policy.backoffMs(n);
       if (policy.retryAfterCapMs !== undefined && failure.kind === "status") {
         const asked = failure.retryAfterMs;

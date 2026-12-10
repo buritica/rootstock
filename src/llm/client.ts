@@ -118,6 +118,7 @@ export interface GeminiClientOptions {
   readonly timeoutMs: number | { readonly generate: number; readonly embed: number };
   /** Once per successful call. Not caught: a hook that throws fails the call it was metering. */
   readonly onUsage?: ((usage: LlmUsage) => void) | undefined;
+  /** Before each retry's wait. Not caught: a hook that throws fails the call. */
   readonly onRetry?:
     | ((info: RetryInfo & { readonly model: string; readonly method: ModelMethod }) => void)
     | undefined;
@@ -130,7 +131,10 @@ export interface GeminiClient {
   /** Resolves the result, or rejects with the last attempt's error. */
   generate(request: GenerateRequest, options?: CallOptions): Promise<GenerateResult>;
   embed(request: EmbedRequest, options?: CallOptions): Promise<EmbedResult>;
-  /** As `generate`, but a failed call resolves `{ ok: false }` with its attempt count. */
+  /**
+   * As `generate`, but a failed call resolves `{ ok: false }` with its
+   * attempt count. A throwing `onUsage` or `onRetry` hook still rejects.
+   */
   tryGenerate(request: GenerateRequest, options?: CallOptions): Promise<Attempted<GenerateResult>>;
   tryEmbed(request: EmbedRequest, options?: CallOptions): Promise<Attempted<EmbedResult>>;
 }
@@ -171,6 +175,7 @@ function firstCandidate(response: unknown): Record<string, unknown> | undefined 
     : undefined;
 }
 
+// ponytail: reads parts[0] only; skip `thought: true` parts when a caller sets includeThoughts
 function firstText(response: unknown): string | undefined {
   const parts = (firstCandidate(response)?.content as { parts?: unknown } | undefined)?.parts;
   const text = Array.isArray(parts)

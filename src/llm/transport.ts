@@ -118,12 +118,14 @@ export function apiKeyTransport(options: ApiKeyTransportOptions): LlmTransport {
       const perAttempt = AbortSignal.timeout(request.timeoutMs);
       const signal = request.signal ? AbortSignal.any([perAttempt, request.signal]) : perAttempt;
       const doFetch = options.fetch ?? globalThis.fetch;
+      // Serialized outside the try: a body that cannot serialize is the caller's bug, not a transport failure to retry.
+      const body = JSON.stringify(request.body);
       let res: Response;
       try {
         res = await doFetch(url(request.model, request.method), {
           method: "POST",
           headers: { "content-type": "application/json", "x-goog-api-key": key },
-          body: JSON.stringify(request.body),
+          body,
           signal,
         });
       } catch (err) {
@@ -192,6 +194,7 @@ export interface ClientTransportOptions {
  * transport holds no secret, so `scrub` is the identity.
  */
 export function clientTransport(options: ClientTransportOptions): LlmTransport {
+  // ponytail: the resolver runs per attempt; memoize it when a caller passes one that builds a fresh auth client
   const resolve = async (): Promise<VertexRequestClient> =>
     typeof options.client === "function" ? options.client() : options.client;
   return {

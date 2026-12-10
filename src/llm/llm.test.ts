@@ -513,6 +513,59 @@ describe("deadlines", () => {
   });
 });
 
+describe("guards", () => {
+  test("a body that cannot serialize is thrown as-is, never sent, never a transport failure", async () => {
+    const { fetch, seen } = fakeFetch([() => generated("ok")]);
+    const err = await apiKeyTransport({ apiKey: KEY, fetch })
+      .send({ model: "m", method: "generateContent", body: { n: 1n }, timeoutMs: 1000 })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TypeError);
+    expect(err).not.toBeInstanceOf(LlmTransportError);
+    expect(classifyFailure(err)).toEqual({ kind: "other" });
+    expect(seen).toHaveLength(0);
+  });
+
+  test("a NaN maxRetries stops after the first attempt instead of retrying forever", async () => {
+    let calls = 0;
+    const r = await runAttempts(
+      {
+        method: "generateContent",
+        policy: { maxRetries: Number.NaN, backoffMs: () => 0, retryable: () => true },
+        sleep: async () => {},
+      },
+      async () => {
+        calls++;
+        throw new LlmHttpError("generateContent", 503, "", undefined);
+      },
+    );
+    expect(r.ok).toBe(false);
+    expect(calls).toBe(1);
+  });
+
+  test("the per-attempt timeout fires on its own as a retryable transport timeout", async () => {
+    const hang = (async (_i: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      })) as unknown as typeof fetch;
+    const sleeps: number[] = [];
+    const r = await geminiClient({
+      transport: apiKeyTransport({ apiKey: KEY, fetch: hang }),
+      retry: { ...transient, maxRetries: 1 },
+      timeoutMs: 10,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    }).tryGenerate({ model: "m", contents: "x" }, { deadlineMs: 5_000 });
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.attempts).toBe(2);
+      expect(r.error).toBeInstanceOf(LlmTransportError);
+      expect((r.error as LlmTransportError).timeout).toBe(true);
+    }
+    expect(sleeps).toEqual([100]);
+  });
+});
+
 describe("classifyFailure", () => {
   test("reads gaxios-style statuses, timeouts and codes", () => {
     expect(classifyFailure({ response: { status: 503, headers: { "retry-after": "4" } } })).toEqual(
