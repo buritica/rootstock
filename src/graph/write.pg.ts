@@ -384,13 +384,13 @@ describe("edges", () => {
     expect(created.change).toBe("created");
     expect(await one(edge)).toEqual({ op: "relate", id: created.id, change: "unchanged" });
     expect((await one({ ...edge, role: "founder" })).change).toBe("updated");
-    // A role the op does not state keeps the stored one; a stated blank is refused.
+    // ponytail: a blank AFFILIATED_WITH role is now stored verbatim, as on every optional edge; pin or refuse it when an app mapping first writes an empty role
+    // A role the op does not state keeps the stored one.
     const { role: _role, ...roleless } = edge;
     expect((await one({ ...roleless, attrs: { since: 2020 } })).change).toBe("updated");
     expect((await one({ ...roleless, attrs: { since: 2020, gone: undefined } })).change).toBe(
       "unchanged",
     );
-    await expect(run([{ ...edge, role: " " }])).rejects.toThrow(/needs a role/);
     const [stored] = await rows<{ role: string; attrs: string }>(
       `SELECT role, attrs::text AS attrs FROM ${T("relationships")} WHERE id = $1::uuid`,
       [created.id],
@@ -426,12 +426,35 @@ describe("edges", () => {
     await expect(run([{ ...edge, source: key("person", "nobody-here") }])).rejects.toThrow(
       /^relate source: no active person/,
     );
-    // On the create path the role rule has nothing stored to fall back on.
+    // AFFILIATED_WITH's role is optional: a source can state the tie alone.
     const lone = slug("lone");
     await one(person(lone));
-    await expect(run([{ ...roleless, source: key("person", lone) }])).rejects.toThrow(
-      /needs a role/,
-    );
+    expect((await one({ ...roleless, source: key("person", lone) })).change).toBe("created");
+    // On the create path the role rule has nothing stored to fall back on.
+    const kin = slug("kin");
+    await one(person(kin));
+    await expect(
+      run([
+        {
+          op: "relate",
+          source: key("person", lone),
+          target: key("person", kin),
+          relType: "RELATED_TO",
+        },
+      ]),
+    ).rejects.toThrow(/needs a role/);
+    // A stated blank is refused where the rule asks for a role.
+    await expect(
+      run([
+        {
+          op: "relate",
+          source: key("person", lone),
+          target: key("person", kin),
+          relType: "RELATED_TO",
+          role: " ",
+        },
+      ]),
+    ).rejects.toThrow(/needs a role/);
   });
 
   test("an edge rule sees both endpoints and refuses a cycle; without a rule the edge lands", async () => {

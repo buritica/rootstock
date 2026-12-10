@@ -7,6 +7,10 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+- `graph`: `AFFILIATED_WITH`'s `role` is optional, so the write unit
+  accepts an affiliation a source states without a role (#87).
+  `RELATED_TO` between two persons still requires one.
+
 ## 0.22.0 (2026-12-10)
 
 Two more sources on the source contract (`source/drive`, `source/slack`) and

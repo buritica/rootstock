@@ -53,9 +53,8 @@ export const CORE_EDGES: readonly EdgeTerm[] = Object.freeze([
   ),
   e(
     "AFFILIATED_WITH",
-    "A person belongs to an org; `role` says how (employee, founder, client).",
+    "A person belongs to an org; `role` says how (employee, founder, client) when the source states it.",
     false,
-    "required",
   ),
   e("OWNED_BY", "The source is owned by the target person or org.", false),
   e("IS_PLACE_FOR", "The source place hosts the target.", false),
