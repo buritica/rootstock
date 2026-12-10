@@ -7,6 +7,23 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+- `tools`: the envelope (target §7) settled for app-owned tools as well as the
+  pack's. Builders `shapeCitations`, `untrusted`, `emptyEnvelope`, and
+  `RESERVED_NAMES`, `ENVELOPE_SCHEMA`. Citations are deduped and capped
+  (`PackDeps.citations`, default 3 per entity and 50 in all; an entity's first
+  is never cut; a cut sets `truncated.citations`), and may carry app keys. The
+  untrusted notice is the app's (`PackDeps.notice`). `checkEnvelope` checks
+  structure, not the notice's text, takes a tier (`untrusted` or `full`) and
+  named exemptions, and requires `coverage` to be present.
+- `tools`: a registered pack tool answers a not-found as `isError` with a
+  message (it answered a null subject). `resolve` lists at most 5 candidates
+  and says so in `truncated.candidates`. `registerGraphTools` takes
+  `onEnvelopeViolation` to report a broken answer and still serve it; without
+  it the call fails, as before. Output schemas type the envelope and leave the
+  tool's own fields open.
+- New subpath `tools/conformance`: `checkCitations`, `checkExtension`,
+  `runConformance` (and `checkEnvelope`).
+
 ## 0.25.0 (2026-12-10)
 
 Model reads that wait out throttles: `source/drive`'s `pacedModelClient`.

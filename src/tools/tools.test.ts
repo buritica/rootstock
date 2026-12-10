@@ -32,11 +32,13 @@ describe("checkEnvelope", () => {
       "truncated holds a non-boolean",
     ]);
     expect(checkEnvelope({ ...ok, untrusted: { fields: [1], notice: UNTRUSTED_NOTICE } })).toEqual([
-      "untrusted is missing or changed",
+      "untrusted.fields is not a list of paths",
     ]);
-    expect(checkEnvelope({ ...ok, untrusted: { fields: [], notice: "trust me" } })).toEqual([
-      "untrusted is missing or changed",
+    expect(checkEnvelope({ ...ok, untrusted: { fields: [], notice: " " } })).toEqual([
+      "untrusted.notice is empty",
     ]);
+    // The notice is the app's own text.
+    expect(checkEnvelope({ ...ok, untrusted: { fields: [], notice: "Ours." } })).toEqual([]);
     expect(checkEnvelope({ ...ok, app: [] })).toEqual(["app is not an object"]);
   });
 });
@@ -106,5 +108,82 @@ describe("registerGraphTools", () => {
         extend: { read: { strategies: { rerank: async (_q, h) => h } } },
       }),
     ).toThrow(/search only/);
+  });
+});
+
+describe("registered tools", () => {
+  const spec = graphSpec({
+    schema: "t",
+    vocabulary: defineVocabulary({ kinds: [], edges: [], surfaces: ["notes"] }),
+    languages: [{ code: "en", config: "english" }],
+    dims: 4,
+  });
+  const deps: PackDeps = {
+    sql: {} as Sql,
+    spec,
+    embedder: null,
+    limits: { searchMax: 10, bodyMaxChars: 100, neighborhoodMaxNodes: 10, historyMax: 10 },
+  };
+  type Cb = (args: Record<string, unknown>) => Promise<{
+    isError?: boolean;
+    content: { text: string }[];
+    structuredContent?: unknown;
+  }>;
+  const handlerOf = (o: Omit<Parameters<typeof registerGraphTools>[1], "prefix" | "deps">) => {
+    let cb: Cb | undefined;
+    const server = {
+      registerTool: (_n: string, _c: unknown, f: Cb) => {
+        cb = f;
+      },
+    } as unknown as McpServer;
+    registerGraphTools(server, { prefix: "lib", deps, ...o });
+    if (!cb) throw new Error("no handler");
+    return cb;
+  };
+
+  test("a not-found answers isError with no envelope", async () => {
+    const cb = handlerOf({
+      tools: ["read"],
+      extend: { read: { replace: async () => ({ entity: null }) } },
+    });
+    const r = await cb({ kind: "person", slug: "nobody" });
+    expect(r.isError).toBe(true);
+    expect(r.content[0]?.text).toBe("person/nobody not found");
+    expect(r.structuredContent).toBeUndefined();
+  });
+
+  test("a broken envelope fails the call, or is reported and served when the app listens", async () => {
+    const broken = {
+      tools: ["read"] as const,
+      extend: { read: { replace: async () => ({ entity: {} }) } },
+    };
+    await expect(handlerOf(broken)({ kind: "p", slug: "s" })).rejects.toThrow(/envelope broken/);
+    const heard: [string, readonly string[]][] = [];
+    const r = await handlerOf({
+      ...broken,
+      onEnvelopeViolation: (t, p) => {
+        heard.push([t, p]);
+      },
+    })({ kind: "p", slug: "s" });
+    expect(r.isError).toBeUndefined();
+    expect(JSON.parse(r.content[0]?.text ?? "")).toEqual({ entity: {} });
+    expect(heard[0]?.[0]).toBe("lib_read");
+    expect(heard[0]?.[1]).toContain("untrusted is missing");
+  });
+
+  test("content[0] is the whole answer and structuredContent the same object", async () => {
+    const answer = {
+      entity: { slug: "s" },
+      citations: [],
+      coverage: null,
+      truncated: { body: false },
+      untrusted: { fields: ["entity.slug"], notice: UNTRUSTED_NOTICE },
+    };
+    const r = await handlerOf({
+      tools: ["read"],
+      extend: { read: { replace: async () => answer } },
+    })({ kind: "p", slug: "s" });
+    expect(JSON.parse(r.content[0]?.text ?? "")).toEqual(answer);
+    expect(r.structuredContent).toEqual(answer);
   });
 });
