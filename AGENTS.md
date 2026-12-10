@@ -43,7 +43,29 @@ trusted publishing (no tokens); it refuses a tag that does not match
 `package.json`. Tags are immutable (repo ruleset), so a bad release is fixed by
 a new version, never a moved tag. Consumers exact-pin the npm version and
 install with `--frozen-lockfile`. While on 0.x, a breaking change bumps the
-minor version and says so in the tag message.
+minor version and says so in the release notes.
+
+### Release notes and docs
+
+`CHANGELOG.md` is the one home for release notes; the tag message and the
+GitHub release are printed from it (`bun scripts/release-notes.ts X.Y.Z`).
+
+- A PR that changes what a consumer sees (a new export or subpath, a
+  behaviour change, a migration, a new peer) adds a line under
+  `## Unreleased`.
+- The version-bump PR renames `## Unreleased` to `## X.Y.Z (YYYY-MM-DD)` and
+  makes it a real note: one summary line, **Who should upgrade**, and
+  `Breaking` and migration notes, each said explicitly even when the answer
+  is none. `scripts/release-notes.test.ts` fails CI when `package.json`'s
+  version has no section.
+- The tag's message is that section, whether the release workflow tags the
+  merge or someone tags by hand (`bun scripts/release-notes.ts X.Y.Z >
+  notes.txt && git tag -a vX.Y.Z -F notes.txt <bump sha>`). The GitHub
+  release takes the same text.
+- The same PR that adds or changes a subpath updates its row in the README's
+  Capabilities table (`next` until released) and, for the target layers,
+  `docs/target.md`. When code moves here from an app, that app's agent docs
+  say so in its adoption PR.
 
 ## Agents
 

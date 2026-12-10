@@ -1,0 +1,686 @@
+# Changelog
+
+Every published version of `@buritica/rootstock`, newest first. Each section
+says what changed, who should upgrade, and what breaks or needs a migration.
+The release tag's message and the GitHub release are this section's text
+(`bun scripts/release-notes.ts <version>` prints it). While on 0.x a breaking
+change bumps the minor version.
+
+Changes merged to main but not yet released go under `## Unreleased`. The
+version-bump PR renames that heading to the new version and date; CI fails a
+`package.json` version with no section here.
+
+## Unreleased
+
+### Added
+
+- **`source/drive`** (#81): the Google Drive connector on the source contract.
+  `createDriveClient` (listing with pagination and repeated-token guards that
+  throw rather than return a partial listing, a breadth-first folder walk with
+  exclusions and skips, the changes feed, metadata by id, Docs headings, and
+  content for Google-native exports, plain text, PDF and OOXML through an
+  injected extractor), paced and retried through `retry`'s envelope;
+  `fetchTransport`; model reads of text-less scans and figures
+  (`vertexReader`, `readWithVertex`); `anchoredPartUrls` and
+  `partPageRanges`; and `driveConnector`, every file under its roots as one
+  complete listing. A root that lists zero files makes the listing
+  incomplete, so it archives nothing. Bodies over the byte or character caps
+  are refused, never truncated.
+- **`office-extract`**: `chunkedPdfReader` reads long scans in page ranges.
+  `pdf-lib` is a new optional peer, loaded on the first read, so an app that
+  imports `office-extract` without it still starts.
+- **`source/slack`** (#85): Slack on the source contract's building blocks.
+  `createSlackClient` (reads only; 429 and `ok:false ratelimited` waited as
+  long as Slack asks, 5xx retried, other refusals thrown as `SlackApiError`),
+  `toMessage`, `composeDayDigests` (one digest per channel per UTC day),
+  `renderCanvasBody`, `readSlackFile` and `readSlackEvent`. Storage, queueing,
+  part packing and the HTTP mount stay with the app; there is no channel-day
+  connector yet.
+
+Additive: no existing subpath changes behaviour.
+
+## 0.21.0 (2026-12-10)
+
+Shared graph reads (#83): the `neighborhood` walk, `incidentEdges` and
+`contextPack` with an `around` hook, so two apps can read the graph the same
+way.
+
+**Who should upgrade:** apps moving their graph reads onto `graph`, and any
+app that uses the default `tools` pack's neighborhood or context pack. Apps
+that do not import `graph` or `tools` get nothing new.
+
+### Added
+
+- `neighborhood(sql, spec, rootId, { depth, maxNodes, nodeAttrs? })`: the root
+  and every node within 1 or 2 hops over active edges in both directions,
+  built hop by hop, plus the induced subgraph over the kept nodes.
+  `nodeAttrs` copies chosen attrs keys onto nodes.
+- `incidentEdges(sql, spec, id, { perGroup, neighborAttrs?, rank? })`: an
+  entity's own edges, newest first, cut in SQL per (edge type, direction);
+  `rank(direction)` lets an app add a group key, sort keys and a cap. Null for
+  an archived or missing entity.
+- `contextPack` takes `around`, which replaces the default depth-1
+  neighborhood; its options are checked before the read, and it reports
+  `bodyLength`.
+
+### Breaking (0.x minor)
+
+- `neighborhood` keeps the first `maxNodes` by (distance, slug, id) with the
+  induced edges, so the default tool pack returns a different node set and
+  order than 0.20.0.
+- `NeighborhoodNode` and `NeighborhoodEdge` gain a required `attrs`.
+- `ContextPack` is generic.
+- Bodies are cut by code points, not UTF-16 units (`truncateBody`, `read`
+  and `context_pack` now cut at the same place). A body with characters
+  outside the Basic Multilingual Plane can come back longer than before.
+
+No migrations.
+
+## 0.20.0 (2026-12-10)
+
+`llm` (#82): one Gemini client for `generateContent` and `embedContent`.
+
+**Who should upgrade:** apps replacing their own Gemini client. Every policy
+value is the caller's, so adopting it is a behaviour-neutral swap when the
+app passes its current retry numbers. Apps that keep their own client can
+skip this version.
+
+### Added
+
+- Transports: `apiKeyTransport` (the key in `x-goog-api-key`, trimmed, and
+  scrubbed from every error), `vertexTransport` and `clientTransport` over a
+  request client the caller authenticates, so rootstock loads no auth
+  library.
+- `geminiClient` with a `RetryPolicy` as data (`maxRetries`, `backoffMs`,
+  `retryable`, optional `retryAfterCapMs`), `classifyFailure` (this module's
+  errors and gaxios-style ones), and a per-call `deadlineMs` that bounds the
+  whole call.
+- `onUsage`: called once per successful call with input and output tokens
+  (output counts candidates plus thinking), attempts and latency.
+- `tryGenerate` and `tryEmbed` return `{ ok, attempts }` instead of
+  throwing.
+
+Additive. No breaking changes, no migrations.
+
+## 0.19.0 (2026-12-09)
+
+`embed` and `embed/conformance` (#78): the embedding bookkeeping layer
+(Stage E). Also source-door fixes (#77).
+
+**Who should upgrade:** apps that store vectors and want one stale-vector
+rule, guarded writes and a rewrite ceiling; any app on `source` 0.18.0 (the
+#77 fixes change what a push marks as failed).
+
+### Added
+
+- `embed` config slice (`embedSlice`): one entry per vector table (source,
+  key, scope, stamp columns, set or row shape, chunking, ceiling), wired into
+  `config`.
+- `stalePredicate`: the one SQL text for which vectors are stale and why
+  (`missing`, `hashDrift`, `modelDrift`, `chunkingDrift`, `incomplete`,
+  `unstamped`).
+- `census`: read-only counts by reason in one REPEATABLE READ snapshot.
+- Guarded writes, `guardedReplaceSet` and `guardedUpsertRow`: stamp exactly
+  what was embedded and refuse a write whose source moved; a unique
+  violation returns `conflict: true`; an atomic set rolls back fully on
+  refusal.
+- Run-start guards `assertVectorColumn` and `assertHashFunction`, and
+  `rewriteCeiling` (a cap with an override flag).
+- `embed/conformance`: DB-backed cases an app runs against its own tables.
+- `graph`: `defaultEmbedTable(spec, ceiling)` describes the default
+  `chunk_embeddings` table.
+- `db`: `connectionLost` is exported and also covers 25P03 and 57P05.
+
+### Changed
+
+- `source` push verdicts retry only transient SQLSTATEs (serialization,
+  deadlock, lock and resource waits, timeouts). A failure that belongs to the
+  deployment rather than the record (lost connection, dead transaction,
+  schema or privilege mismatch: classes 25, 42, 3F, 28, 0A) now fails the
+  whole push instead of marking records `error` or retrying forever.
+- When a mapping moves a ref to another entity, `loadRecord` archives the
+  entity it left unless the same call still upserts it, so a renamed record
+  is no longer searchable twice.
+
+No breaking API changes. No rootstock migrations; the embed tables are the
+app's own.
+
+## 0.18.0 (2026-12-09)
+
+The write unit (#73) as the shared write path, and `graph`, `source` and
+`tools` published as package subpaths.
+
+**Who should upgrade:** apps moving their graph writes onto `writeUnit`, and
+apps that want `graph`, `source` or `tools` as subpaths (before 0.18.0 they
+were only in the repo). Apps that import none of the three can skip it.
+
+### Added
+
+- `writeUnit(spec, options).apply(tx, actor, ops)`: every graph write checked
+  against the vocabulary, taken under one sorted set of transaction advisory
+  locks, compared before it is written, and audited with its undo payload.
+  New ops `updateEntity`, `unarchiveEntity`, `archiveEdge`; `attrs` merge in
+  the database with `attrsUnset`; `touch` to write and audit even when nothing
+  changed.
+- Options: `edgeRules` (`acyclicRule` ships, none on by default),
+  `extensions` (an app's own ops in the same locks, transaction and audit),
+  `bodyPatch` (a reverse patch in the audit row) and `labels`.
+- `acquireLocks` and `keysOf` for a caller that composes several writes in
+  one transaction.
+- `db`: `withDrizzleTransaction`, a transaction handle over a drizzle
+  transaction the app opened itself.
+
+### Breaking (0.x minor)
+
+- `reconcileListing` emits `archiveEntity` with `unlessActiveRefs` under the
+  unit's own guards, instead of counting other refs before the lock.
+- `lockKeysOf` is gone (use `unit.keysOf`); a `relate` whose `sourceRef` names
+  no active ref is refused; an extension op answers `applied`.
+- The unit refuses a transaction that is not READ COMMITTED and a handle that
+  is not inside a transaction. Every create maps a unique violation to
+  `WriteContentionError`.
+- An `apply` call is not atomic on its own: after any throw the caller must
+  roll back.
+
+No rootstock migrations. An app moving onto the unit adds the target columns
+its schema lacks first (see `docs/target.md`).
+
+## 0.17.2 (2026-12-09)
+
+`source/notion` (#72): the Notion connector on the source contract.
+
+**Who should upgrade:** apps that pull Notion. Additive; no existing subpath
+changes.
+
+### Added
+
+- `createNotionClient`: every call a read, paced by your bucket, 429s waited
+  and 5xx retried through `retry`'s envelope; HTTP call, clock and timeout
+  signal injected.
+- A depth-first block walk that labels AI meeting notes and keeps going past
+  refused or unshared subtrees, with visible omission markers by default
+  (`omissions: "silent"` drops them), plain or Markdown markup, and
+  `bodyWithAnchors`.
+- The property normalizer and readers (`titleOf`, `sourceStatusOf`, `dateOf`,
+  `aiSummaryOf`, `propertiesBody`).
+- `notionConnector`: one data source listed by last edit from a watermark,
+  records hashed with `contentHashOf`.
+
+## 0.17.1 (2026-12-09)
+
+`serve`'s transport (JSON) entry serves 2026-07-28 MCP requests (#70).
+
+**Who should upgrade:** every app that serves MCP over the transport entry
+and wants clients on the 2026-07-28 protocol. Before this, those requests got
+`400 Unsupported protocol version`.
+
+### Fixed
+
+- A request the SDK does not treat as 2025-era, and that claims a later
+  revision (in the body envelope or the `MCP-Protocol-Version` header), goes
+  to a modern-only handler in JSON mode. Every 2025-era answer keeps its
+  order and bytes, and the profile deadline still bounds the answer.
+- The SDK prints one `console.warn` per process when that handler is built.
+
+No breaking changes, no migrations.
+
+## 0.17.0 (2026-12-09)
+
+Platform close-out: follow-ups across `serve`, `runner`, `migrate`,
+`concurrency` and `queue`, plus the target layers and shared retrieval
+builders.
+
+**Who should upgrade:** every consumer. Five behaviours change on a plain
+bump (below), and the README's "Upgrading to 0.17.0" section says what to
+check for each.
+
+### Changed on a plain bump
+
+- `serve`: `/ready` fails closed when a gating probe gives no answer (D116).
+- `runner`: a drain stops at the first lock-release failure (D118).
+- `migrate`: filename and rootstock trackers refuse sources not sorted by id.
+- `concurrency`: `forEachBounded` drains in-flight items when the iterable
+  throws.
+- `serve`: OAuth scopes resolve after the serving check.
+
+### Added (opt-in)
+
+- `serve`: `logRequestId`, `jwksCacheMs`, probe `logRepeatMs`, `probePool`,
+  `eventSeverity` and `ERROR_EVENTS`, `cimdFetch`.
+- `migrate`: `migrationsReader`, `isMigrationReady`.
+- `runner`: `BeforeSettleContext.reason`, `currentLoadContext` and
+  `meterCurrent`, `PULL_BOUNDS`, plan-only sources, `quota: { breaker }`.
+- `queue`: `importCursors`.
+- `retrieval` (#71): lexical builders (`tsquery`, `allThenAny`,
+  `lexicalRanked`), vector builders (`vectorRanked`, `groupByBest`), SQL
+  fragments, and the BM25 strategy (`bm25Scoped`, `decideBm25`).
+- The graph target v0 (`graph`, `source`, `tools`) and `examples/minimal`
+  in the repo (#68); they became package subpaths in 0.18.0.
+- `release.yml` publishes only commits on main.
+
+No migrations.
+
+## 0.16.0 (2026-11-20)
+
+callLogRetentionStatus and renderCallLogMetrics (additive)
+
+- `callLogRetentionStatus({ sql, table, retention, slackDays? })` reads both
+  ends of `created_at` on the database clock and reports `overdue` when the
+  oldest row was more than `keepDays` + 2 days old when the newest was
+  written: the lag grows only while pruning keeps failing.
+- `renderCallLogMetrics({ prefix, table, counts, status? })` renders the call
+  log's counters, and with a status `_retention_overdue`,
+  `_retention_lag_seconds`, `_oldest_row_age_seconds` and `_keep_seconds`.
+  Alert on `retention_overdue == 1`, paired with an `absent()` rule.
+
+## 0.15.0 (2026-11-20)
+
+runner beforeSettle hook, Run.recordOverride
+
+New
+- runPull accepts `beforeSettle(ctx)`: called once after every batch committed
+  and the buckets balance, lock gated, row still running. `await
+  ctx.override(flag)` writes the flag to the running row before the act it
+  allows; `ctx.count`, `ctx.meter`, `ctx.ensureExclusive` (call it inside the
+  hook's transaction before commit). Never called on a failed run.
+- `Run.recordOverride(flag)`: writes one override flag to the running row at
+  once, so a run killed before it settles still shows it.
+- Events `runner.before_settle_started` / `runner.before_settle_finished`
+  (outcome, ms, the hook's error). Hook-path failures settle with phase
+  `before-settle`.
+
+Breaking (0.x minor)
+- `Run` gains a required `recordOverride(flag): Promise<boolean>`: hand-written
+  Run fakes stop typechecking.
+- `PullFailure` gains `{ kind: "before-settle" }`: exhaustive switches (a
+  custom `reasonOf`) need the case. `runner.pull_finished.failure` can carry it.
+- `RunnerEvent` gains the two before_settle events.
+- `runs.record_failed.operation` gains `"override"`.
+- `RunnerErrorCode` gains `ERR_ROOTSTOCK_RUNNER_NOT_RUNNING`.
+- `runPull` now always passes an options object to `run.finish`.
+
+Advisory
+- Brake callers: `await run.recordOverride(flag)` before the act the flag
+  allows; `run.override` holds the flag in memory until the run settles.
+
+## 0.14.0 (2026-11-20)
+
+call log retention (breaking)
+
+postgresCallLog prunes its table: rows older than keepDays (7 to 3650) are deleted by the writer, a pass an hour, 1,000 rows a step, at most 20 steps a pass, a minute between passes while a backlog lasts, skip locked across processes. New counters pruned() / pruneFailures(); events usage.call_log_pruned, usage.call_log_prune_failed, usage.call_log_prune_clock_failed.
+
+Breaking: usageSlice requires callLog.retention ({ keepDays } or null) and postgresCallLog requires retention (plus clock when not null). null keeps 0.13 behaviour. Printed configs gain usage.callLog.retention. A table you name needs a unique id and an index on created_at.
+
+## 0.13.1 (2026-11-19)
+
+an unreachable auth server is a JWKS failure
+
+serve's /mcp auth step now answers an auth server it cannot reach with the
+profile's bodies.jwksFailure, the same answer it already gave when the
+auth server returned an HTTP error or an empty key set. Before, it answered
+bodies.internal.
+
+"Unreachable" is what the verifier (Better Auth 1.7.17's requireMcpAuth)
+throws when fetching <baseURL>/jwks fails:
+- "JWKS fetch failed": the connection was refused or reset, the name did
+  not resolve, or TLS failed (Better Auth 1.7.17 throws this where 1.7.8
+  swallowed the network error into a 401 challenge). Bun 1.4 and later.
+- On Bun 1.3, fetch rejects with a plain Error that Better Auth passes
+  through unwrapped: Bun's codes ConnectionRefused (refused or unresolvable)
+  and FailedToOpenSocket, and a reset (ECONNRESET with Bun's "The socket
+  connection was closed unexpectedly" message). A bare errno code is not
+  matched, so a database driver's ECONNREFUSED stays bodies.internal. A TLS
+  failure on Bun 1.3 still answers bodies.internal (Bun 1.4 wraps it as
+  "JWKS fetch failed"). On Bun 1.3 these codes name no URL, so a custom
+  verify's own failed fetch is labelled jwks too.
+- jose's JWKS timeout (Better Auth's 5 s race), matched by its code
+  ERR_JWKS_TIMEOUT, not its class name, so a minified bundle still matches.
+
+Response bytes that move, by bodies.jwksFailure (from bodies.internal's bytes):
+- 503-retry: 503, "Service Unavailable", text/plain; charset=utf-8,
+  retry-after: 5.
+- 500-empty: 500, no body, no headers (no change when bodies.internal is
+  empty-500; otherwise the body and content-type go).
+- jsonrpc-500: 500, {"jsonrpc":"2.0","error":{"code":-32603,"message":
+  "Internal server error"},"id":null}, application/json;charset=utf-8.
+Every other auth throw (including JWKSInvalid, a 200 that is not a key set)
+still answers bodies.internal.
+
+Log: serve.auth_threw for these throws now carries jwks: true as well as
+authUnreachable: true (0.13.0 logged authUnreachable alone). jwks without
+authUnreachable still means the auth server answered with an HTTP error or
+an empty set. Alerts keyed on jwks: true will also fire on an unreachable
+auth server; key on authUnreachable to tell them apart. The refusal bucket
+is still charged for every auth throw.
+
+On Bun 1.4 and later, 0.13.0 already answered refused and reset this way
+through "JWKS fetch failed"; on Bun 1.3 they move from bodies.internal to
+bodies.jwksFailure in this release.
+
+No consumer code or configuration change. A consumer's adoption PR shows
+its goldens unchanged except on this error path, where the change is the
+intended one. A new test drives the real Better Auth verifier against a
+refused, a reset, an erroring and a stalled /jwks, so an upstream patch that
+changes these texts fails rootstock's suite.
+
+## 0.13.0 (2026-11-18)
+
+two serving fixes (F4, F5)
+
+Breaking change: ServeProfile gains required field toolThrow
+("message" | "generic"). A typed profile without it no longer compiles,
+and createMcpService and installSeams refuse one at build
+(ERR_ROOTSTOCK_SERVE_CONFIG). installSeams' `profile` is now
+Pick<ServeProfile, "unknownTool" | "toolThrow">, so stdio servers pass it
+too. To upgrade, add toolThrow to every ServeProfile literal and to the
+profile you pass installSeams; serveSlice does not carry it.
+
+F5: a tool handler's throw no longer has to reach the client
+- toolThrow "generic": a throw out of a tool handler is answered with
+  {"error":"<tool> failed"}, isError: true, decided where the handler
+  throws (an aroundCall hook sees that result too). "message": the SDK's
+  isError result with the error's message as its text, the 0.12 bytes.
+- The call record keeps the thrown error's message, and its class as
+  classified, when usage wiring is present; with no sink, a throw under
+  "generic" logs serve.tool_threw {tool, errorClass, message}.
+- Not rewritten: a ProtocolError the handler throws (its message still
+  reaches the client, including one rethrown from an upstream MCP
+  server), a result the handler returns (even with isError), rootstock's
+  refusals (per-tool rate limit, busy, scope guard, turn budget, the
+  spend ceiling), the SDK's rejections before any handler (unknown tool,
+  invalid params) and its output-validation error.
+- createMcpService keeps a frozen copy of the profile it validated.
+
+F4: a request whose URL cannot be parsed is refused, not a 500
+- Bun hands fetch a bare path in req.url when it cannot build an absolute
+  URL: HTTP/1.0 with no Host header, or a Host that does not parse
+  (HTTP/1.1 without Host gets Bun's own 400). handle used to throw in
+  new URL(req.url) and answer bodies.internal. It now uses URL.parse.
+- With a hostCheck: that check's refusal on every path and face, before
+  any method answer, logged as the throttled serve.host_refused with
+  reason "unroutable".
+  "404-text" answers 404 "Not Found"; "sdk-403" answers the SDK's 403
+  for that Host header ("Missing Host header" when there is none).
+- With hostCheck false: the profile's notFound with the refusal bucket
+  charged, as an unknown path; never handed on, even under passUnknown.
+  No new profile field.
+- Consumers: parse req.url in your own fetch with URL.parse, not
+  new URL (the README example does).
+
+## 0.12.0 (2026-11-16)
+
+serve, serve/auth, usage
+
+Breaking change: none (all additive; minor bump for new subpaths).
+
+New subpaths
+- `serve`: createMcpService (one handle(req) for an MCP server over HTTP,
+  every per-server choice in a ServeProfile), the registerTool seam and
+  currentCall handle, installSeams for stdio, limits (rate buckets,
+  per-tool buckets, concurrency groups, turn budget), liveness, cached
+  readiness probes, SERVE_HARDENING and a draining shutdown.
+- `serve/auth`: defineAuth, Better Auth as an MCP OAuth resource server
+  (JWT, MCP and CIMD plugins, magic link or Google sign-in, listed
+  redirects, rate limiter always on), and checkAuthSecret.
+- `usage`: postgresCallLog, prometheusToolMetrics, createSpendCeiling with
+  postgresSpendStore (rootstock or day-user-tokens shape), usageWiring and
+  errorClassOf. The SpendCharger interface has an optional idle(); the
+  shipped ceiling implements it, and shutdown waits for it within flushMs
+  before the pool ends.
+
+`runs`
+- Exports priceTokens, unpricedNote and type TokenCost; `record` prices
+  through priceTokens (runs goldens unchanged).
+
+Golden ids
+- The capability vocabulary lists `serve.http` and `serve.stdio`. Adoption
+  PRs drop their goldens/serve-support.ts shim on this release.
+
+Migrations (both additive)
+- 20261116220000_mcp_calls.sql: rootstock.mcp_calls and its indexes.
+- 20261116220001_spend.sql: rootstock.spend.
+- They apply on every database rootstock migrates, auth databases
+  included, at the first `apply --deploy` after the bump. A rolled-back
+  image reports the database ahead and keeps serving.
+- A consumer test that pins the applied migration list gains these two ids.
+- A consumer with its own public.mcp_calls also gets an empty
+  rootstock.mcp_calls beside it; nothing writes there unless the app points
+  postgresCallLog at it.
+
+Config
+- defineRootstockConfig takes optional `serve` (serveSlice: body limits,
+  deadline, idle timeout, shutdown, limit and probe numbers) and `usage`
+  (usageSlice: call log table and buffer, keepArgs/keepOutput, spend unit,
+  ceiling and store). Each prints only when given, so a config without them
+  prints byte-identically. New built-in invariants: serve-deadline-idle,
+  serve-probe-timeout, usage-spend-prices. The slices are config and print
+  only: the app passes their values to createMcpService itself.
+
+Peers (all optional): @modelcontextprotocol/server >=2.4.0 <3,
+better-auth, @better-auth/mcp and @better-auth/cimd >=1.7.17 <1.8,
+zod ^4.5.4. An optional peer that is installed must still satisfy its
+range even where serve is unused, so an app on better-auth below 1.7.17
+gets a peer warning until it bumps.
+
+## 0.11.0 (2026-11-15)
+
+runner (pull runner, plan mode, queue drain)
+
+New subpath @buritica/rootstock/runner: runPull (fetch outside the transaction, one batch transaction per batch with its cursor, quarantine, quota breaker, run record), planPull (writes nothing) and drainQueue (per-source lock, archival cap, contention brake, interrupt, fatal stop).
+
+Breaking (queue): extendClaim now extends whenever the claim's token still holds. "changed" now means "extended, and new work arrived since the claim, so the ack will release rather than delete". It used to mean "not extended". queue.claim_extended gains `changed: boolean`. Every enqueuer of the table must run rootstock >= 0.8.0. Nothing else breaks.
+
+## 0.10.0 (2026-11-13)
+
+bm25Query candidate budget
+
+bm25Query takes an optional `budget` input and its result gains a `setBudget`
+field (`{ text } | null`): a `set local` statement to run before the query, since
+the lakebase_bm25 index caps candidates before SQL `limit`. Additive for callers.
+
+Breaking on 0.x (minor bump): code that constructs a `Bm25Query` literal by hand
+must add `setBudget: null`.
+
+## 0.9.0 (2026-11-12)
+
+retrieval subpath
+
+New subpath `@buritica/rootstock/retrieval`: `bm25Query` builds a top-K BM25
+statement for a lakebase_bm25 index (the lakebase_text Postgres extension), and
+`reciprocalRankFusion` merges ranked lists by position. Additive; no breaking
+changes.
+
+## 0.8.0 (2026-11-10)
+
+runs and accounting, queue claim fence, lock block mode (Stage D, D1)
+
+New subpath `@buritica/rootstock/runs`:
+- a run record (startRun, finish/discard, runsSnapshot, pruneRuns),
+- an accounting identity and integer micro-dollar cost,
+- quarantine (quarantine, quarantineSafe, pendingQuarantine, resolveQuarantine),
+- freshness verdicts (verdictFor, pushVerdictFor),
+- a proportional brake, a windowed budget, a scope guard and a consecutive breaker,
+- a runs slice in defineRootstockConfig with three built-in invariants
+  (runs-lock-table, runs-job-locks, runs-stale-heartbeat).
+Three additive migrations: rootstock.runs, rootstock.quarantine, and two
+columns on rootstock.work_queue (version, claim_token).
+
+Breaking on 0.x (minor bump):
+- queue: claim rows gain `claim: { token, version }`; ack, fail and the new
+  extendClaim take it and refuse without it. ack and fail take a
+  `Transactor | TxSql` scope instead of a bare Sql. The queue slice gains the
+  required `ackLockTimeoutMs`. depth's buckets are disjoint (`claimed` counts
+  only unexpired claims). A consumer's own queue table needs the two new
+  columns (`version bigint NOT NULL DEFAULT 0`, `claim_token uuid`) before
+  the bump deploys; start that migration with SET lock_timeout = '5s'.
+- Texts: the lock's WAIT text changes for both wait modes.
+- Event unions widen. LockEvent gains lock.fence_missing,
+  lock.probe_stalled and lock.connection_check_unavailable, and
+  lock.wait.mode widens to "poll" | "block". QueueEvent gains
+  queue.ack_contended and queue.claim_extended, and queue.lost.operation
+  widens to "ack" | "fail" | "extend". Exhaustive switches need new cases.
+- LockSession gains an optional destroy(); the two shipped session helpers
+  implement it, and a hand-built session without it falls back to close().
+  A wrapper that spreads a shipped session and overrides only close is
+  skipped on a block-mode abort: wrap destroy too.
+- RootstockLockError.details for ABANDONED carries waitedMs.
+- Nothing else breaks. A config without `runs` prints byte-identically to
+  0.7.0's apart from the queue slice's new key.
+
+Contract amendments in this release (w4d §20):
+- A1/A4: quarantineSafe runs each attempt in its own savepoint and falls
+  back only on payload-shaped failures.
+- A9/A18/A35: a running row whose fence has not beaten for
+  staleHeartbeatSeconds reads interrupted. The config holds the bound at
+  >= 6 x probeStallSeconds + endTimeoutSeconds + 1 + 2 x heartbeatSeconds
+  (426 for 30/60/5), so a run that survives a lock recovery never reads red,
+  and the age is read on the database's clock. Start the lock's keepalive
+  for every run.
+- A36: runs.lockTable defaults to the lock slice's table.
+- A37: call ensureExclusive at least once every staleHeartbeatSeconds in a
+  long phase; the keepalive does not beat through a stalled session alone.
+- A11: a refused finish records NULL buckets and reconciled.
+- A13/A24/A25: finish retries its write up to twice, each after
+  deps.sleep(1000), on a connection-class failure (RunsDeps.sleep is
+  optional). A retry that finds no running row reads the run's own row back,
+  so a write that committed before the connection dropped counts as written.
+- A26: a partial index keeps pruning fast after a large history copy.
+- A14/A28: lone UTF-16 surrogates in scope and excludedReasons refuse
+  INPUT, and excludedReasons is held to maxScopeBytes.
+- A15/A34: block mode needs PostgreSQL 14+. On a server that refuses
+  client_connection_check_interval with 22023 (anything but Linux), it
+  waits without the check.
+- A31/A33: an abort that lands during the fence gives the lock back and
+  refuses ABANDONED; a stalled restore or an unhonoured lock_timeout ends the
+  session with destroy().
+- A38: over Bun.SQL before Bun 1.4.4, a block-mode abort refuses
+  ABANDONED only once lock_timeout fires or the lock is granted:
+  close({ timeout: 0 }) waits for the in-flight statement there.
+- A22/A23: no `runs` key prints when the slice is absent; tables print as
+  { schema, name }.
+
+Rollback: 0.8.0's migrations are additive, and 0.7.x code ignores the new
+tables and columns. Fix forward on 0.8.x.
+
+## 0.7.0 (2026-11-07)
+
+a stalled lock probe recovers on a fresh session (#41, #42)
+
+A gate probe that hangs past probeStallSeconds now closes the stalled
+session, opens a fresh one, ends the run's own stalled backend when
+pg_locks and the fencing row show it still holding the lock, and claims
+there, instead of refusing UNVERIFIABLE at once.
+
+Breaking on 0.x (minor bump):
+- LockEvent gains lock.session_replaced, lock.stalled_backend_terminated,
+  lock.terminate_failed, recovery_refused.stalledPid, and the end_failed
+  phase "recovery". Exhaustive switches over LockEvent need new cases.
+- acquireRunLock's open is called once per stalled recovery too, so it
+  must return a session on a new client on every call.
+- A gate call can block for about 6 x probeStallSeconds + endTimeoutSeconds.
+
+## 0.6.0 (2026-11-06)
+
+run lock, work queue and cursors (W4 Stage C)
+
+- New subpath `lock`: a fenced run lock on a dedicated single-connection
+  session (try-lock then a fence with a pid check, a keepalive with a stall
+  guard), `ensureExclusive()` to gate every write phase, poll-mode waits, a
+  bounded `release()`, named lock groups, and lock-session helpers for
+  postgres.js and Bun.SQL.
+- New subpath `queue`: a durable work queue (debounced, coalescing enqueue;
+  `SKIP LOCKED` claims that reclaim expired claims; ack, fail with a backoff
+  ladder and dead-letter, `retryDead`, `listDead`, `depth`) and cursor tables
+  in text or jsonb mode.
+- Config: lock and queue slices, and the `lock-profile-single` invariant.
+- Migrations (additive): `rootstock.run_locks`, `rootstock.work_queue`,
+  `rootstock.cursors`. The lock needs a direct database endpoint, not a
+  pooler; the README lists the grants an app role needs.
+
+## 0.5.1 (2026-11-06)
+
+order check and status use apply order (#36)
+
+Fixed:
+- checkMigrationOrder: for an sql-folder source, a new file must sort after
+  main's newest file by name, the order files apply in. A renamed file keeps
+  its old numbered name as its key, so 0.5.0 let a file stamped before main's
+  newest renamed file pass, and it would apply mid-history on a fresh
+  database. A rename made on the branch is judged in the branch's order; a
+  stale branch (stale-base) is still judged by main's names.
+- migrationStatus: a source's outOfOrder list uses the same apply order.
+- A non-integer drizzle key is refused with ERR_ROOTSTOCK_MIG_SRC instead of
+  a bare SyntaxError; one rule (any safe integer, negative included) for the
+  order check and status.
+
+Behaviour note: older-than-main can now fire on a branch that passed under
+0.5.0. The finding codes and OrderFinding shape are unchanged; the
+older-than-main detail text changed. outOfOrder stays informational.
+
+## 0.5.0 (2026-11-04)
+
+migration safety (W4 Stage B)
+
+New: applyMigrations, migrationStatus, renderMigrationStatus, migrateCli,
+drizzleJournal(From), sqlFolder(From), drizzleTracker, filenameTracker,
+checkMigrationOrder, gitMainReader, timestampRenames, assertThrowawayDb,
+slice.accepted.
+
+Breaking (0.x minor):
+- migrateSlice: `ahead` is gone. rootstockMigrationStatus.red always counts
+  ahead (D48).
+- applyRootstockMigrations no longer runs as one transaction: each file
+  commits on its own, so a failure leaves earlier files applied and a re-run
+  continues. Its AHEAD text changed; ApplyReport.ahead is always empty
+  (deprecated); alreadyApplied includes files another applier ran first.
+- rootstockMigrationStatus now reads through the shared engine: a malformed
+  schema_migrations refuses with ERR_ROOTSTOCK_MIG_TRACKER_SHAPE, and a slice
+  acceptance of exactly a (recorded, current) pair hides that tamper.
+- MarkerRule takes { baseline?, legacy?: { prefix, through } }.
+- Wrapper callers can now get ERR_ROOTSTOCK_MIG_ISOLATION (non read-committed
+  default isolation).
+
+## 0.4.0 (2026-10-22)
+
+#30 contract follow-ups (0.x minor bump, breaking text/order changes). Slice parsers share one core: unknown keys are refused first, non-objects refuse with 'must be an object', NaN/Infinity print as-is. Transactor: ERR_ROOTSTOCK_* error codes, TransactorHooks (onWait, onRollback), and an unclaimed failed savepoint now fails its scope.
+
+## 0.3.0 (2026-10-22)
+
+W4 Stage A (db, migrate, concurrency, config). 0.x minor: new subpaths ./db, ./migrate, ./concurrency, ./config; breaking per 0.x rules.
+
+## 0.2.1 (2026-10-20)
+
+`golden`: the capability ids `db.migrate`, `concurrency.map` and `config`
+(additive), so consumer goldens can name the data-layer modules before they
+exist.
+
+## 0.2.0 (2026-10-14)
+
+retry and slack (W3)
+
+retry: pacedRetry (backoff curve and success/exhaustion hooks injected),
+retryAfterMs, createTokenBucketPacer, isRateLimitExhausted,
+mentionsRateLimitExhausted. slack: paginateSlackCursor. Every clock, timer
+and I/O is injected. Proven byte-neutral against the consumers' transport
+goldens on the release candidate.
+
+## 0.1.1 (2026-10-14)
+
+transport.retry and transport.slack capability ids (additive)
+
+## 0.1.0 (2026-10-12)
+
+first shared capabilities
+
+Subpaths: golden (hardened harness), hash, chunking-version, normalize,
+slugify, split, webhook-verify, office-extract, grounding-quote.
+
+Breaking vs 0.0.1 (harness): a throwing golden case exits 3 (was 1) with
+an ABORT line; capture fails closed if git errors.
+
+Proven byte-neutral against every consumer's goldens on the release candidate
+(DO-NOT-MERGE consumer PRs). Notion signature check is strict by design.
+
+## 0.0.1 (2026-10-03)
+
+golden harness
