@@ -120,6 +120,29 @@ describe("take", () => {
     );
   });
 
+  test("override, candidates and storedRows are checked", () => {
+    const take = rewriteCeiling(slice, "vectors").take as (...a: unknown[]) => unknown;
+    const texts: [unknown[], string][] = [
+      [
+        [[1], (n: number) => n, {}],
+        "rewriteCeiling.take(vectors): opts.override must be true or false — got undefined",
+      ],
+      [
+        [1, (n: number) => n, { override: false }],
+        'rewriteCeiling.take(vectors): candidates must be an array — got "number"',
+      ],
+      [
+        [[1], 1, { override: false }],
+        'rewriteCeiling.take(vectors): storedRows must be a function — got "number"',
+      ],
+    ];
+    for (const [args, text] of texts) {
+      const err = caught(() => take(...args));
+      expect(err.code).toBe("ERR_ROOTSTOCK_EMBED_INPUT");
+      expect(err.detail).toBe(text);
+    }
+  });
+
   test("stored rows must be non-negative safe integers", () => {
     for (const bad of [-1, 1.5, Number.NaN, 2 ** 53]) {
       const err = caught(() =>

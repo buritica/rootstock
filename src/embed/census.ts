@@ -76,18 +76,32 @@ function toCount(t: VectorTable, field: string, raw: unknown): number {
   return Number(n);
 }
 
-/**
- * Counts table `name`'s candidates by reason (G6). Both statements run in
- * one REPEATABLE READ, READ ONLY transaction, so they see one snapshot and
- * cannot write. No lock is taken. Emits `embed.census`.
- */
-export async function census(
-  t: Transactor,
-  slice: EmbedSlice,
-  name: string,
-  opts?: CensusOptions,
-): Promise<Census> {
-  const table = vectorTable(CALL, slice, name);
+/** `opts.extra`, checked: names matching EXTRA_KEY, values non-negative safe integers. */
+function parseExtra(table: VectorTable, rawExtra: unknown): Record<string, number> {
+  const extra: Record<string, number> = {};
+  if (rawExtra === undefined) return extra;
+  if (!isRecord(rawExtra))
+    throw refusals.input(CALL, table.name, "opts.extra", "an object", rawExtra);
+  for (const [k, v] of Object.entries(rawExtra)) {
+    if (!EXTRA_KEY.test(k)) {
+      throw refusals.input(
+        CALL,
+        table.name,
+        "opts.extra",
+        "keyed by names matching [A-Za-z0-9_.:-]{1,64}",
+        k,
+      );
+    }
+    if (!Number.isSafeInteger(v) || (v as number) < 0) {
+      throw refusals.input(CALL, table.name, `opts.extra.${k}`, "a non-negative safe integer", v);
+    }
+    extra[k] = v as number;
+  }
+  return extra;
+}
+
+/** The census options, checked in the order a refusal names them. */
+function censusOptions(table: VectorTable, opts: CensusOptions | undefined) {
   const o: Record<string, unknown> = opts === undefined ? {} : (opts as Record<string, unknown>);
   if (!isRecord(o)) throw refusals.input(CALL, table.name, "opts", "an object", opts);
   for (const key of Object.keys(o)) {
@@ -108,31 +122,33 @@ export async function census(
       scope,
     );
   }
-  const rawExtra = own(o, "extra");
-  const extra: Record<string, number> = {};
-  if (rawExtra !== undefined) {
-    if (!isRecord(rawExtra))
-      throw refusals.input(CALL, table.name, "opts.extra", "an object", rawExtra);
-    for (const [k, v] of Object.entries(rawExtra)) {
-      if (!EXTRA_KEY.test(k)) {
-        throw refusals.input(
-          CALL,
-          table.name,
-          "opts.extra",
-          "keyed by names matching [A-Za-z0-9_.:-]{1,64}",
-          k,
-        );
-      }
-      if (!Number.isSafeInteger(v) || (v as number) < 0) {
-        throw refusals.input(CALL, table.name, `opts.extra.${k}`, "a non-negative safe integer", v);
-      }
-      extra[k] = v as number;
-    }
-  }
+  const extra = parseExtra(table, own(o, "extra"));
   const onEvent = own(o, "onEvent");
   if (onEvent !== undefined && typeof onEvent !== "function") {
     throw refusals.input(CALL, table.name, "opts.onEvent", "a function", onEvent);
   }
+  return {
+    hash,
+    where: where as string | undefined,
+    scope: (scope as string | undefined) ?? null,
+    extra,
+    onEvent: onEvent as CensusOptions["onEvent"],
+  };
+}
+
+/**
+ * Counts table `name`'s candidates by reason (G6). Both statements run in
+ * one REPEATABLE READ, READ ONLY transaction, so they see one snapshot and
+ * cannot write. No lock is taken. Emits `embed.census`.
+ */
+export async function census(
+  t: Transactor,
+  slice: EmbedSlice,
+  name: string,
+  opts?: CensusOptions,
+): Promise<Census> {
+  const table = vectorTable(CALL, slice, name);
+  const { hash, where, scope, extra, onEvent } = censusOptions(table, opts);
 
   const stale = staleSql(slice, table, hash);
   const present = Object.keys(stale.reasons) as StaleReason[];
@@ -173,7 +189,7 @@ export async function census(
   }
   const result: Census = Object.freeze({
     table: table.name,
-    scope: (scope as string | undefined) ?? null,
+    scope,
     qualifying: toCount(table, "qualifying", row.qualifying),
     reasons: Object.freeze(reasons),
     extra: Object.freeze(extra),
@@ -182,6 +198,6 @@ export async function census(
     storedRows: toCount(table, "storedRows", storedRows),
     storedByModel: Object.freeze(storedByModel),
   });
-  emitter(onEvent as CensusOptions["onEvent"])({ name: "embed.census", ...result });
+  emitter(onEvent)({ name: "embed.census", ...result });
   return result;
 }

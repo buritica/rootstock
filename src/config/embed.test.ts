@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { EmbedInput } from "../embed/index.ts";
+import type { EmbedInput, VectorTableInput } from "../embed/index.ts";
 import { defineRootstockConfig } from "./compose.ts";
 import type { RootstockConfigInput } from "./define.ts";
 import { printRootstockConfig } from "./print.ts";
@@ -103,6 +103,19 @@ describe("the embed slice in a config", () => {
         },
       },
     });
+  });
+
+  test("a single-row table prints its set as null", () => {
+    const { set: _set, chunkingScope: _scope, ...rest } = EMBED.tables.docs as VectorTableInput;
+    const single: VectorTableInput = {
+      ...rest,
+      stamps: { model: "model", hash: "hash" },
+      conflict: ["doc_id", "model"],
+    };
+    const c = defineRootstockConfig({ ...BASE, embed: { ...EMBED, tables: { docs: single } } });
+    const printed = JSON.parse(printRootstockConfig(c)).embed.tables.docs;
+    expect(printed.set).toBeNull();
+    expect(printed.conflict).toEqual(["doc_id", "model"]);
   });
 
   test("a refusal propagates with its code", () => {

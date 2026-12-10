@@ -234,24 +234,51 @@ const REPLACE = "guardedReplaceSet";
 /** Thrown inside an atomic write's transaction to roll it back; never escapes. */
 class Refused {}
 
-/**
- * Replaces the set of one key on a set table (G1, G2): a guarded delete of
- * its rows, then a guarded insert of `rows`. Atomic sets run both in one
- * READ COMMITTED transaction that first takes a transaction advisory lock on
- * the key, whatever the guard, and roll back on refusal; non-atomic sets
- * autocommit the delete, then the insert, so a refused insert leaves the
- * delete committed. A unique
- * violation returns `conflict: true`; a partial insert throws PARTIAL. The
- * insert binds 2 + set.columns parameters per row, and Postgres caps one
- * statement at 65 535, so a set past about 20 000 rows fails in the driver.
- */
-export async function guardedReplaceSet(
-  t: Transactor,
-  slice: EmbedSlice,
-  name: string,
-  input: ReplaceSetInput,
-  opts?: Opts,
-): Promise<WriteResult> {
+type VectorSet = NonNullable<VectorTable["set"]>;
+type After = NonNullable<ReplaceSetInput["after"]>;
+type Sql = { text: string; params: (string | null)[] };
+
+/** A replace-set call's input, checked in the order a refusal names it. */
+interface ReplacePlan {
+  table: VectorTable;
+  set: VectorSet;
+  rows: readonly unknown[];
+  vectors: readonly (readonly number[])[];
+  key: readonly Scalar[];
+  columns: readonly Readonly<Record<string, Scalar>>[];
+  after: After | undefined;
+  guard: WriteGuard;
+  /** The chunking stamp to write; null when absent or on a table without the column. */
+  chunking: string | null;
+}
+
+/** Refuses a chunking stamp the table cannot hold, or one other than the slice's. */
+function checkChunking(slice: EmbedSlice, table: VectorTable, chunking: unknown): string | null {
+  if (table.stamps.chunking === null) {
+    if (chunking !== undefined && chunking !== null) {
+      throw refusals.input(
+        REPLACE,
+        table.name,
+        "chunking",
+        "absent on a table without a chunking column",
+        chunking,
+      );
+    }
+    return null;
+  }
+  if (chunking !== null && chunking !== slice.chunking) {
+    throw refusals.input(
+      REPLACE,
+      table.name,
+      "chunking",
+      `the slice's chunking (${String(slice.chunking)}) or null`,
+      chunking,
+    );
+  }
+  return (chunking ?? null) as string | null;
+}
+
+function checkReplaceInput(slice: EmbedSlice, name: string, input: unknown): ReplacePlan {
   const table = vectorTable(REPLACE, slice, name);
   const set = table.set;
   if (set === null) throw refusals.input(REPLACE, table.name, "name", "a set table", name);
@@ -276,134 +303,162 @@ export async function guardedReplaceSet(
     );
   }
   const guard = checkGuard(REPLACE, table, own(input, "guard"), true);
-  const chunking = own(input, "chunking");
-  if (table.stamps.chunking !== null) {
-    if (chunking !== null && chunking !== slice.chunking) {
-      throw refusals.input(
-        REPLACE,
-        table.name,
-        "chunking",
-        `the slice's chunking (${String(slice.chunking)}) or null`,
-        chunking,
-      );
-    }
-  } else if (chunking !== undefined && chunking !== null) {
-    throw refusals.input(
-      REPLACE,
-      table.name,
-      "chunking",
-      "absent on a table without a chunking column",
-      chunking,
-    );
-  }
-  const emit = emitter(opts?.onEvent);
-  const T = tableSql(table);
-  const model = literal(slice.model);
-
-  const statement = (build: (s: Statement) => string) => {
-    const s = new Statement();
-    return { text: build(s), params: s.params };
+  const chunking = checkChunking(slice, table, own(input, "chunking"));
+  return {
+    table,
+    set,
+    rows,
+    vectors,
+    key,
+    columns,
+    after: after as After | undefined,
+    guard,
+    chunking,
   };
-  const probe = statement(
-    (s) =>
-      `SELECT 1 FROM ${table.source.from} WHERE ${sourceRow(s, table, key)}${guardSql(s, slice, table, guard, key)}`,
-  );
-  const del = statement((s) => {
-    const modelOnly = set.deleteAllModels ? "" : ` AND ${col(V, table.stamps.model)} = ${model}`;
-    return `DELETE FROM ${T} ${V} USING ${table.source.from} WHERE ${keyMatch(V, table, sourceKey(table))} AND ${sourceRow(s, table, key)}${guardSql(s, slice, table, guard, key)}${modelOnly} RETURNING 1`;
-  });
+}
+
+function statement(build: (s: Statement) => string): Sql {
+  const s = new Statement();
+  return { text: build(s), params: s.params };
+}
+
+/** The guarded insert of every row, or null when the set is empty. */
+function replaceInsert(slice: EmbedSlice, plan: ReplacePlan): Sql | null {
+  const { table, set, rows, vectors, key, columns, guard, chunking } = plan;
+  if (rows.length === 0) return null;
   // In an atomic write the delete has already removed the anchor row this
   // transaction compares, so a priorStamp guard is held by the probe (under
   // the advisory lock) and the delete, and the insert re-checks the source.
   const insertGuard = guard.kind === "priorStamp" ? null : guard;
   const setCols = Object.keys(set.columns);
-  const ins =
-    rows.length === 0
-      ? null
-      : statement((s) => {
-          const target = [
-            ...table.key,
-            table.stamps.model,
-            table.stamps.hash,
-            ...(table.stamps.chunking === null ? [] : [table.stamps.chunking]),
-            set.index,
-            ...(set.parts === null ? [] : [set.parts]),
-            table.vector.column,
-            ...setCols,
-            ...table.refreshOnWrite,
-          ].map(q);
-          const values = [
-            ...sourceKey(table),
-            model,
-            s.bind(guard.hash, "text"),
-            ...(table.stamps.chunking === null
-              ? []
-              : [s.bind((chunking ?? null) as Scalar, "text")]),
-            `${W}."i"`,
-            ...(set.parts === null ? [] : [String(rows.length)]),
-            `${W}."vec"::${vectorCast(table)}`,
-            ...setCols.map((_, j) => `${W}."c${j}"`),
-            ...table.refreshOnWrite.map(() => "now()"),
-          ];
-          const tuples = vectors.map((vec, i) => {
-            const cells = [
-              s.bind(i, "int"),
-              s.bind(vectorText(vec), "text"),
-              ...setCols.map((c) =>
-                s.bind(
-                  (columns[i] as Record<string, Scalar>)[c] as Scalar,
-                  set.columns[c] as string,
-                ),
-              ),
-            ];
-            return `(${cells.join(", ")})`;
-          });
-          const aliases = [`"i"`, `"vec"`, ...setCols.map((_, j) => `"c${j}"`)];
-          const where = `${sourceRow(s, table, key)}${insertGuard === null ? "" : guardSql(s, slice, table, insertGuard, key)}`;
-          return `INSERT INTO ${T} (${target.join(", ")}) SELECT ${values.join(", ")} FROM ${table.source.from} CROSS JOIN (VALUES ${tuples.join(", ")}) AS ${W}(${aliases.join(", ")}) WHERE ${where} RETURNING 1`;
-        });
+  const hasChunking = table.stamps.chunking !== null;
+  return statement((s) => {
+    const target = [
+      ...table.key,
+      table.stamps.model,
+      table.stamps.hash,
+      ...(hasChunking ? [table.stamps.chunking as string] : []),
+      set.index,
+      ...(set.parts === null ? [] : [set.parts]),
+      table.vector.column,
+      ...setCols,
+      ...table.refreshOnWrite,
+    ].map(q);
+    const values = [
+      ...sourceKey(table),
+      literal(slice.model),
+      s.bind(guard.hash, "text"),
+      ...(hasChunking ? [s.bind(chunking, "text")] : []),
+      `${W}."i"`,
+      ...(set.parts === null ? [] : [String(rows.length)]),
+      `${W}."vec"::${vectorCast(table)}`,
+      ...setCols.map((_, j) => `${W}."c${j}"`),
+      ...table.refreshOnWrite.map(() => "now()"),
+    ];
+    const tuples = vectors.map((vec, i) => {
+      const cells = [
+        s.bind(i, "int"),
+        s.bind(vectorText(vec), "text"),
+        ...setCols.map((c) =>
+          s.bind((columns[i] as Record<string, Scalar>)[c] as Scalar, set.columns[c] as string),
+        ),
+      ];
+      return `(${cells.join(", ")})`;
+    });
+    const aliases = [`"i"`, `"vec"`, ...setCols.map((_, j) => `"c${j}"`)];
+    const where = `${sourceRow(s, table, key)}${insertGuard === null ? "" : guardSql(s, slice, table, insertGuard, key)}`;
+    return `INSERT INTO ${tableSql(table)} (${target.join(", ")}) SELECT ${values.join(", ")} FROM ${table.source.from} CROSS JOIN (VALUES ${tuples.join(", ")}) AS ${W}(${aliases.join(", ")}) WHERE ${where} RETURNING 1`;
+  });
+}
 
-  if (set.atomic) {
-    const refused = new Refused();
-    let afterStarted = false;
-    try {
-      return await t.begin(async (tx) => {
-        // The probe-then-write below is a compare-and-swap only under READ
-        // COMMITTED (each statement sees what committed before it), and only
-        // if every atomic writer of the key, whatever its guard, holds the lock.
-        await tx.unsafe("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
-        const lockKey = `${table.table.schema}.${table.table.name}:${key.map((k) => String(k)).join(":")}`;
-        await tx.unsafe("SELECT pg_advisory_xact_lock(hashtext($1::text))", [lockKey]);
-        if (ins === null || guard.kind === "priorStamp") {
-          if ((await tx.unsafe(probe.text, probe.params)).length === 0) throw refused;
-        }
-        const deleted = (await tx.unsafe(del.text, del.params)).length;
-        let written = 0;
-        if (ins !== null) {
-          written = (await tx.unsafe(ins.text, ins.params)).length;
-          if (written === 0) throw refused;
-          if (written !== rows.length) throw refusals.partial(table.name, written, rows.length);
-        }
-        if (typeof after === "function") {
-          afterStarted = true;
-          await (after as NonNullable<ReplaceSetInput["after"]>)(tx);
-        }
-        return { landed: true, deleted, written };
-      });
-    } catch (err) {
-      if (err === refused) {
-        refusedEvent(emit, table, guard, false);
-        return { landed: false, deleted: 0, written: 0 };
-      }
-      if (!afterStarted && pgCode(err) === "23505") {
-        refusedEvent(emit, table, guard, true);
-        return { landed: false, deleted: 0, written: 0, conflict: true };
-      }
-      throw err;
-    }
+/** The probe, the guarded delete and the guarded insert of one replace. */
+function replaceStatements(slice: EmbedSlice, plan: ReplacePlan) {
+  const { table, set, key, guard } = plan;
+  const probe = statement(
+    (s) =>
+      `SELECT 1 FROM ${table.source.from} WHERE ${sourceRow(s, table, key)}${guardSql(s, slice, table, guard, key)}`,
+  );
+  const del = statement((s) => {
+    const modelOnly = set.deleteAllModels
+      ? ""
+      : ` AND ${col(V, table.stamps.model)} = ${literal(slice.model)}`;
+    return `DELETE FROM ${tableSql(table)} ${V} USING ${table.source.from} WHERE ${keyMatch(V, table, sourceKey(table))} AND ${sourceRow(s, table, key)}${guardSql(s, slice, table, guard, key)}${modelOnly} RETURNING 1`;
+  });
+  return { probe, del, ins: replaceInsert(slice, plan) };
+}
+
+type ReplaceStatements = ReturnType<typeof replaceStatements>;
+
+/** The atomic write's transaction body; throws `refused` to roll back on a refusal. */
+async function atomicReplace(
+  tx: TxSql,
+  plan: ReplacePlan,
+  sql: ReplaceStatements,
+  refused: Refused,
+  onAfter: () => void,
+): Promise<WriteResult> {
+  const { table, key, guard, rows, after } = plan;
+  const { probe, del, ins } = sql;
+  // The probe-then-write below is a compare-and-swap only under READ
+  // COMMITTED (each statement sees what committed before it), and only
+  // if every atomic writer of the key, whatever its guard, holds the lock.
+  await tx.unsafe("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+  const lockKey = `${table.table.schema}.${table.table.name}:${key.map((k) => String(k)).join(":")}`;
+  await tx.unsafe("SELECT pg_advisory_xact_lock(hashtext($1::text))", [lockKey]);
+  if (ins === null || guard.kind === "priorStamp") {
+    if ((await tx.unsafe(probe.text, probe.params)).length === 0) throw refused;
   }
+  const deleted = (await tx.unsafe(del.text, del.params)).length;
+  let written = 0;
+  if (ins !== null) {
+    written = (await tx.unsafe(ins.text, ins.params)).length;
+    if (written === 0) throw refused;
+    if (written !== rows.length) throw refusals.partial(table.name, written, rows.length);
+  }
+  if (after !== undefined) {
+    onAfter();
+    await after(tx);
+  }
+  return { landed: true, deleted, written };
+}
 
-  // Two autocommits: the delete stands whatever the insert does.
+async function replaceAtomic(
+  t: Transactor,
+  plan: ReplacePlan,
+  sql: ReplaceStatements,
+  emit: Emit,
+): Promise<WriteResult> {
+  const { table, guard } = plan;
+  const refused = new Refused();
+  let afterStarted = false;
+  try {
+    return await t.begin((tx) =>
+      atomicReplace(tx, plan, sql, refused, () => {
+        afterStarted = true;
+      }),
+    );
+  } catch (err) {
+    if (err === refused) {
+      refusedEvent(emit, table, guard, false);
+      return { landed: false, deleted: 0, written: 0 };
+    }
+    if (!afterStarted && pgCode(err) === "23505") {
+      refusedEvent(emit, table, guard, true);
+      return { landed: false, deleted: 0, written: 0, conflict: true };
+    }
+    throw err;
+  }
+}
+
+/** Two autocommits: the delete stands whatever the insert does. */
+async function replaceAutocommit(
+  t: Transactor,
+  plan: ReplacePlan,
+  sql: ReplaceStatements,
+  emit: Emit,
+): Promise<WriteResult> {
+  const { table, guard, rows } = plan;
+  const { probe, del, ins } = sql;
   if (ins === null && (await t.sql.unsafe(probe.text, probe.params)).length === 0) {
     refusedEvent(emit, table, guard, false);
     return { landed: false, deleted: 0, written: 0 };
@@ -424,6 +479,32 @@ export async function guardedReplaceSet(
   }
   if (written !== rows.length) throw refusals.partial(table.name, written, rows.length);
   return { landed: true, deleted, written };
+}
+
+/**
+ * Replaces the set of one key on a set table (G1, G2): a guarded delete of
+ * its rows, then a guarded insert of `rows`. Atomic sets run both in one
+ * READ COMMITTED transaction that first takes a transaction advisory lock on
+ * the key, whatever the guard, and roll back on refusal; non-atomic sets
+ * autocommit the delete, then the insert, so a refused insert leaves the
+ * delete committed. A unique
+ * violation returns `conflict: true`; a partial insert throws PARTIAL. The
+ * insert binds 2 + set.columns parameters per row, and Postgres caps one
+ * statement at 65 535, so a set past about 20 000 rows fails in the driver.
+ */
+export async function guardedReplaceSet(
+  t: Transactor,
+  slice: EmbedSlice,
+  name: string,
+  input: ReplaceSetInput,
+  opts?: Opts,
+): Promise<WriteResult> {
+  const plan = checkReplaceInput(slice, name, input);
+  const emit = emitter(opts?.onEvent);
+  const sql = replaceStatements(slice, plan);
+  return plan.set.atomic
+    ? replaceAtomic(t, plan, sql, emit)
+    : replaceAutocommit(t, plan, sql, emit);
 }
 
 // --- guardedUpsertRow -----------------------------------------------------------

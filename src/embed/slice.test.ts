@@ -139,6 +139,18 @@ describe("embedSlice", () => {
     );
   });
 
+  test("objects and arrays where the slice needs them", () => {
+    expect(detail((_, t) => (t.stamps = "model"))).toBe(
+      'embed.tables.vectors.stamps: must be an object — got "model"',
+    );
+    expect(detail((_, t) => ((t.source as Mutable).key = "d.id"))).toBe(
+      'embed.tables.vectors.source.key: must be an array of 1 to 4 SQL expressions — got "d.id"',
+    );
+    expect(detail((_, t) => ((t.source as Mutable).keyTypes = []))).toBe(
+      "embed.tables.vectors.source.keyTypes: must be an array of 1 to 4 column types — got []",
+    );
+  });
+
   test("reserved aliases", () => {
     for (const alias of ["w", "v"]) {
       expect(detail((_, t) => ((t.source as Mutable).alias = alias))).toBe(

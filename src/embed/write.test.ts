@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { Sql, Transactor } from "../db/index.ts";
+import type { Sql, Transactor, TxSql } from "../db/index.ts";
 import { census } from "./census.ts";
 import { embedErrorCode, type RootstockEmbedError } from "./errors.ts";
 import { DIMS, sliceFor } from "./fixtures.test-support.ts";
@@ -136,6 +136,35 @@ describe("guardedReplaceSet refuses before any statement", () => {
       expect(err.code).toBe("ERR_ROOTSTOCK_EMBED_INPUT");
       expect(err.detail).toBe(text);
     }
+    const notArray = await refusal(
+      guardedReplaceSet(t, slice, "chunks", chunks({ rows: [{ vector: "v" as never }] })),
+    );
+    expect(notArray.detail).toBe(
+      'guardedReplaceSet(chunks): rows[0].vector must be an array of numbers — got "string"',
+    );
+    // A set table with no chunking column takes no chunking stamp.
+    const unchunked = sliceFor("app", (input) => {
+      const parts = (input.tables as unknown as Record<string, Record<string, unknown>>)
+        .parts as Record<string, unknown>;
+      delete (parts.stamps as Record<string, unknown>).chunking;
+      delete parts.chunkingScope;
+      return input;
+    });
+    const stamped = await refusal(
+      guardedReplaceSet(
+        t,
+        unchunked,
+        "parts",
+        chunks({
+          guard: { kind: "expression", hash: "h" },
+          rows: [{ vector: vec(), columns: { char_start: 0 } }],
+          chunking: "cut-v2",
+        }),
+      ),
+    );
+    expect(stamped.detail).toBe(
+      'guardedReplaceSet(parts): chunking must be absent on a table without a chunking column — got "cut-v2"',
+    );
     const single = await refusal(guardedReplaceSet(t, slice, "vectors", chunks()));
     expect(single.detail).toBe(
       'guardedReplaceSet(vectors): name must be a set table — got "vectors"',
@@ -211,11 +240,40 @@ describe("census and the guards refuse their input before any statement", () => 
         'census(vectors): opts.hash must be "expression" or "none" — got "maybe"',
       ],
       [{ limit: 1 }, 'census(vectors): opts.limit must be absent — got "limit"'],
+      [{ extra: 3 }, "census(vectors): opts.extra must be an object — got 3"],
+      [
+        { extra: { "bad key": 1 } },
+        'census(vectors): opts.extra must be keyed by names matching [A-Za-z0-9_.:-]{1,64} — got "bad key"',
+      ],
+      [{ onEvent: "log" }, 'census(vectors): opts.onEvent must be a function — got "log"'],
     ];
     for (const [opts, text] of texts) {
       const err = await refusal(census(t, slice, "vectors", opts as never));
       expect(err.detail).toBe(text);
     }
+  });
+
+  test("census refuses a count past 2^53 - 1", async () => {
+    const huge = (2n ** 53n).toString();
+    // The count statement answers past 2^53 - 1; the per-model statement answers nothing.
+    const tx = {
+      unsafe: async (text: string) =>
+        text.startsWith("SELECT") && !text.includes("GROUP BY") ? [{ qualifying: huge }] : [],
+    } as unknown as TxSql;
+    const counting: Transactor = {
+      ...t,
+      begin: (fn) => fn(tx, undefined),
+    };
+    let err: RootstockEmbedError | undefined;
+    try {
+      await census(counting, slice, "vectors");
+    } catch (e) {
+      err = e as RootstockEmbedError;
+    }
+    expect(err?.code).toBe("ERR_ROOTSTOCK_EMBED_INPUT");
+    expect(err?.detail).toBe(
+      `census(vectors): qualifying must be at most 2^53 - 1 — got "${huge}"`,
+    );
   });
 
   test("a function guard on a table without one", async () => {

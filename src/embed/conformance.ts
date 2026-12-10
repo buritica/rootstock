@@ -306,47 +306,78 @@ export function embedConformanceCases(
       },
     );
   }
+  /** A stored row of a census fixture, current unless `over` says otherwise. */
+  const fixtureRow = (over: RawRow, index = 0): RawRow => ({
+    index,
+    model: slice.model,
+    chunking: currentChunking,
+    parts: 1,
+    ...over,
+  });
+
+  /** The rows that make a key stale for `reason`, and the reasons the census counts it under. */
+  function staleRows(
+    reason: StaleReason,
+    hash: string,
+  ): { rows: RawRow[]; reasons: StaleReason[] } {
+    const row = fixtureRow;
+    switch (reason) {
+      case "hashDrift":
+        return { rows: [row({ hash: `${hash}-stale` })], reasons: [reason] };
+      case "modelDrift":
+        return { rows: [row({ hash, model: `${slice.model}-other` })], reasons: [reason] };
+      case "chunkingDrift": {
+        const old = { hash, chunking: `${slice.chunking as string}-old` };
+        const rows =
+          t.chunkingScope === "multiRow"
+            ? [row({ ...old, parts: 2 }, 0), row({ ...old, parts: 2 }, 1)]
+            : [row(old)];
+        return { rows, reasons: [reason] };
+      }
+      case "incomplete": {
+        const rows =
+          set !== null && set.parts !== null
+            ? [row({ hash, parts: 2 })]
+            : [row({ hash }, 0), row({ hash }, 2)];
+        return { rows, reasons: [reason] };
+      }
+      case "unstamped":
+        // NULL is distinct from any expected hash.
+        return {
+          rows: [row({ hash: null })],
+          reasons: predicate.reasons.hashDrift === undefined ? [reason] : [reason, "hashDrift"],
+        };
+      case "missing":
+        return { rows: [], reasons: [reason] };
+    }
+  }
+
+  /** Refuses unless the stalePredicate SELECT returns exactly the `stale` keys among `where`. */
+  async function checkPredicateKeys(sql: Sql, where: string, stale: string[]): Promise<void> {
+    const select = sourceKey(t).map((e, i) => `(${e})::text AS "k${i}"`);
+    const found = await sql.unsafe<Record<string, string>>(
+      `SELECT ${select.join(", ")} FROM ${t.source.from} ${predicate.join} WHERE (${t.source.live}) AND ${where} AND ${predicate.where}`,
+    );
+    const got = found.map((r) => t.key.map((_, i) => r[`k${i}`]).join("|")).sort();
+    check(
+      JSON.stringify(got) === JSON.stringify(stale),
+      `the stalePredicate SELECT returned ${got.length} key(s), expected exactly the ${stale.length} stale one(s)`,
+    );
+  }
+
   cases.push(
     {
       name: "census-matches-candidates",
       async run(tx) {
         const seeded: { key: Scalar[]; reasons: StaleReason[] }[] = [];
-        const row = (over: RawRow, index = 0): RawRow => ({
-          index,
-          model: slice.model,
-          chunking: currentChunking,
-          parts: 1,
-          ...over,
-        });
         for (const reason of fixture.reasons) {
           const { key, hash } = await fixture.seed(tx.sql);
-          const expected: StaleReason[] = [reason];
-          let rows: RawRow[] = [];
-          if (reason === "hashDrift") rows = [row({ hash: `${hash}-stale` })];
-          if (reason === "modelDrift") rows = [row({ hash, model: `${slice.model}-other` })];
-          if (reason === "chunkingDrift") {
-            const old = { hash, chunking: `${slice.chunking as string}-old` };
-            rows =
-              t.chunkingScope === "multiRow"
-                ? [row({ ...old, parts: 2 }, 0), row({ ...old, parts: 2 }, 1)]
-                : [row(old)];
-          }
-          if (reason === "incomplete") {
-            rows =
-              set !== null && set.parts !== null
-                ? [row({ hash, parts: 2 })]
-                : [row({ hash }, 0), row({ hash }, 2)];
-          }
-          if (reason === "unstamped") {
-            rows = [row({ hash: null })];
-            // NULL is distinct from any expected hash.
-            if (predicate.reasons.hashDrift !== undefined) expected.push("hashDrift");
-          }
+          const { rows, reasons } = staleRows(reason, hash);
           if (rows.length > 0) await fixture.seedRaw(tx.sql, key, rows);
-          seeded.push({ key, reasons: expected });
+          seeded.push({ key, reasons });
         }
         const current = await fixture.seed(tx.sql);
-        await fixture.seedRaw(tx.sql, current.key, [row({ hash: current.hash })]);
+        await fixture.seedRaw(tx.sql, current.key, [fixtureRow({ hash: current.hash })]);
         const keys = [...seeded.map((s) => s.key), current.key];
         const where = keysWhere(t, keys);
 
@@ -366,17 +397,7 @@ export function embedConformanceCases(
           c.candidates === seeded.length,
           `census candidates ${c.candidates}, expected ${seeded.length}`,
         );
-
-        const select = sourceKey(t).map((e, i) => `(${e})::text AS "k${i}"`);
-        const found = await tx.sql.unsafe<Record<string, string>>(
-          `SELECT ${select.join(", ")} FROM ${t.source.from} ${predicate.join} WHERE (${t.source.live}) AND ${where} AND ${predicate.where}`,
-        );
-        const got = found.map((r) => t.key.map((_, i) => r[`k${i}`]).join("|")).sort();
-        const stale = seeded.map((s) => keyText(s.key)).sort();
-        check(
-          JSON.stringify(got) === JSON.stringify(stale),
-          `the stalePredicate SELECT returned ${got.length} key(s), expected exactly the ${stale.length} stale one(s)`,
-        );
+        await checkPredicateKeys(tx.sql, where, seeded.map((s) => keyText(s.key)).sort());
       },
     },
     {

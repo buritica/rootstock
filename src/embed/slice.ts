@@ -328,6 +328,227 @@ class TableParser {
   }
 }
 
+function parseStamps(p: TableParser, f: Fields): VectorTable["stamps"] {
+  const s = p.fields("stamps", own(f, "stamps"), STAMP_KEYS, ["model", "hash"]);
+  const rawChunking = own(s, "chunking");
+  return Object.freeze({
+    model: p.ident("stamps.model", own(s, "model")),
+    hash: p.ident("stamps.hash", own(s, "hash")),
+    chunking: rawChunking === undefined ? null : p.ident("stamps.chunking", rawChunking),
+  });
+}
+
+function parseSet(p: TableParser, rawSet: unknown): VectorSet | null {
+  if (rawSet === undefined) return null;
+  const st = p.fields("set", rawSet, SET_KEYS, ["index", "deleteAllModels", "atomic"]);
+  const parts = own(st, "parts");
+  const emptyStamp = own(st, "emptyStamp");
+  return Object.freeze({
+    index: p.ident("set.index", own(st, "index")),
+    parts: parts === undefined ? null : p.ident("set.parts", parts),
+    columns: p.columnMap("set.columns", own(st, "columns")),
+    deleteAllModels: p.bool("set.deleteAllModels", own(st, "deleteAllModels")),
+    atomic: p.bool("set.atomic", own(st, "atomic")),
+    emptyStamp: emptyStamp === undefined ? null : p.sql("set.emptyStamp", emptyStamp),
+  });
+}
+
+function parseVector(p: TableParser, f: Fields): VectorTable["vector"] {
+  const v = p.fields("vector", own(f, "vector"), VECTOR_KEYS, [...VECTOR_KEYS]);
+  return Object.freeze({
+    column: p.ident("vector.column", own(v, "column")),
+    type: p.oneOf("vector.type", own(v, "type"), ["vector", "halfvec"] as const),
+    dims: bounded(p.refuse, `${p.at}vector.dims`, own(v, "dims"), 1, 16_000),
+  });
+}
+
+/** An array of 1 to 4 entries, each parsed by `each`; INVALID naming `path` otherwise. */
+function upToFour<T>(
+  p: TableParser,
+  path: string,
+  raw: unknown,
+  expected: string,
+  each: (path: string, value: unknown) => T,
+): readonly T[] {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 4) throw p.invalid(path, expected, raw);
+  return Object.freeze(raw.map((e: unknown, i) => each(`${path}[${i}]`, e)));
+}
+
+function parseSource(p: TableParser, f: Fields): VectorTable["source"] {
+  const src = p.fields("source", own(f, "source"), SOURCE_KEYS, [...SOURCE_KEYS]);
+  // A FROM clause names tables, which need not be qualified; its alias is.
+  const from = p.sql("source.from", own(src, "from"), false);
+  const alias = p.ident("source.alias", own(src, "alias"));
+  if (RESERVED_ALIASES.includes(alias)) {
+    throw p.invalid("source.alias", "an alias other than the reserved w and v", alias);
+  }
+  const key = upToFour(
+    p,
+    "source.key",
+    own(src, "key"),
+    "an array of 1 to 4 SQL expressions",
+    (at, e) => p.sql(at, e),
+  );
+  const keyTypes = upToFour(
+    p,
+    "source.keyTypes",
+    own(src, "keyTypes"),
+    "an array of 1 to 4 column types",
+    (at, t) => p.columnType(at, t),
+  );
+  const live = p.sql("source.live", own(src, "live"));
+  return Object.freeze({ from, alias, key, keyTypes, live });
+}
+
+/** Refuses a modelPattern that does not compile, or that a literalsInBody function cannot read. */
+function checkModelPattern(
+  p: TableParser,
+  kind: "literalsInBody" | "modelInKey",
+  pattern: unknown,
+): void {
+  if (pattern === undefined) {
+    if (kind === "modelInKey") throw p.refuse.required(`${p.at}hashFunction.modelPattern`);
+    return;
+  }
+  const groups = captureGroups(pattern);
+  if (groups === null) {
+    throw p.invalid("hashFunction.modelPattern", "a regular expression that compiles", pattern);
+  }
+  if (kind === "literalsInBody" && groups !== 1) {
+    throw p.invalid(
+      "hashFunction.modelPattern",
+      "a regular expression with exactly one capture group",
+      pattern,
+    );
+  }
+}
+
+function parseHashFunction(p: TableParser, rawFn: unknown): VectorTable["hashFunction"] {
+  if (rawFn === undefined) return null;
+  const h = p.fields("hashFunction", rawFn, HASH_FUNCTION_KEYS, ["kind", "signature"]);
+  const kind = p.oneOf("hashFunction.kind", own(h, "kind"), [
+    "literalsInBody",
+    "modelInKey",
+  ] as const);
+  const signature = own(h, "signature");
+  if (typeof signature !== "string" || !SIGNATURE.test(signature)) {
+    throw p.invalid(
+      "hashFunction.signature",
+      "a function signature like schema.name(text,text) in lowercase",
+      signature,
+    );
+  }
+  const pattern = own(h, "modelPattern");
+  checkModelPattern(p, kind, pattern);
+  return kind === "modelInKey"
+    ? Object.freeze({ kind, signature, modelPattern: pattern as string })
+    : Object.freeze({
+        kind,
+        signature,
+        modelPattern: pattern === undefined ? null : (pattern as string),
+      });
+}
+
+function parseCeiling(p: TableParser, f: Fields): VectorTable["ceiling"] {
+  const c = p.fields("ceiling", own(f, "ceiling"), CEILING_KEYS, ["cap"]);
+  const flag = own(c, "overrideFlag");
+  if (flag !== undefined && (typeof flag !== "string" || !FLAG.test(flag))) {
+    throw p.invalid("ceiling.overrideFlag", "a flag matching --[a-z0-9-]{1,63}", flag);
+  }
+  return Object.freeze({
+    cap: bounded(p.refuse, `${p.at}ceiling.cap`, own(c, "cap"), 1, 10_000_000),
+    overrideFlag: flag === undefined ? null : (flag as string),
+  });
+}
+
+/** The fields parsed, before the shape rules that tie them together. */
+type ParsedTable = Omit<VectorTable, "name" | "table">;
+
+/** The shape rules for a set table, or for a single-row one (contract §2). */
+function checkSetShape(p: TableParser, t: ParsedTable, f: Fields): void {
+  if (t.set !== null) {
+    if (t.modelMatch !== "join")
+      throw p.invalid("modelMatch", '"join" on a set table', t.modelMatch);
+    const rawColumns = own(f, "columns");
+    if (rawColumns !== undefined) {
+      throw p.invalid("columns", "absent on a set table (use set.columns)", rawColumns);
+    }
+    if (t.conflict !== null)
+      throw p.invalid("conflict", "absent on a set table", own(f, "conflict"));
+    return;
+  }
+  if (t.stamps.chunking !== null) {
+    throw p.invalid("stamps.chunking", "absent on a single-row table (no set)", t.stamps.chunking);
+  }
+  if (t.conflict === null) throw p.refuse.required(`${p.at}conflict`);
+  if (t.modelMatch === "join" && !t.conflict.includes(t.stamps.model)) {
+    throw p.invalid(
+      "conflict",
+      `a list including the model stamp column ${t.stamps.model} when modelMatch is "join"`,
+      own(f, "conflict"),
+    );
+  }
+}
+
+/** Shape (contract §2), after every field parsed. */
+function checkShape(p: TableParser, t: ParsedTable, f: Fields, sliceChunking: string | null): void {
+  const src = own(f, "source") as Fields;
+  if (t.source.key.length !== t.key.length) {
+    throw p.invalid(
+      "source.key",
+      `${t.key.length} expression(s), one per key column`,
+      own(src, "key"),
+    );
+  }
+  if (t.source.keyTypes.length !== t.key.length) {
+    throw p.invalid(
+      "source.keyTypes",
+      `${t.key.length} type(s), one per key column`,
+      own(src, "keyTypes"),
+    );
+  }
+  if (t.chunkingScope !== null) {
+    const rawScope = own(f, "chunkingScope");
+    if (t.stamps.chunking === null) {
+      throw p.invalid("chunkingScope", "absent unless stamps.chunking is declared", rawScope);
+    }
+    if (sliceChunking === null) {
+      throw p.invalid("chunkingScope", "absent while the slice's chunking is null", rawScope);
+    }
+    if (t.set === null) throw p.invalid("chunkingScope", "absent unless set is declared", rawScope);
+  }
+  checkSetShape(p, t, f);
+  if (t.hashFunction !== null && t.expectedHash === null) {
+    throw p.refuse.required(`${p.at}expectedHash`);
+  }
+}
+
+/** Refuses a column name the table uses twice, in declaration order. */
+function checkUniqueColumns(p: TableParser, t: ParsedTable): void {
+  const seen = new Set<string>();
+  const unique = (path: string, col: string | null) => {
+    if (col === null) return;
+    if (seen.has(col)) throw p.invalid(path, "a column name used once across the table", col);
+    seen.add(col);
+  };
+  t.key.forEach((k, i) => {
+    unique(`key[${i}]`, k);
+  });
+  unique("stamps.model", t.stamps.model);
+  unique("stamps.hash", t.stamps.hash);
+  unique("stamps.chunking", t.stamps.chunking);
+  if (t.set !== null) {
+    unique("set.index", t.set.index);
+    unique("set.parts", t.set.parts);
+    for (const col of Object.keys(t.set.columns)) unique(`set.columns.${col}`, col);
+  }
+  unique("vector.column", t.vector.column);
+  for (const col of Object.keys(t.columns)) unique(`columns.${col}`, col);
+  t.refreshOnWrite.forEach((c, i) => {
+    unique(`refreshOnWrite[${i}]`, c);
+  });
+}
+
 function parseTable(
   name: string,
   raw: unknown,
@@ -345,194 +566,46 @@ function parseTable(
   if (own(rawTable, "name") === undefined) throw p.refuse.required(`${at}table.name`);
   const table = tableRef(p.refuse, rawTable, at, schema, "");
 
+  // Values, in the order a refusal names them.
   const key = p.idents("key", own(f, "key"), 1, 4);
   const modelMatch = p.oneOf("modelMatch", own(f, "modelMatch"), ["join", "reason"] as const);
-
-  const s = p.fields("stamps", own(f, "stamps"), STAMP_KEYS, ["model", "hash"]);
-  const rawChunking = own(s, "chunking");
-  const stamps = Object.freeze({
-    model: p.ident("stamps.model", own(s, "model")),
-    hash: p.ident("stamps.hash", own(s, "hash")),
-    chunking: rawChunking === undefined ? null : p.ident("stamps.chunking", rawChunking),
-  });
-
-  const rawSet = own(f, "set");
-  let set: VectorSet | null = null;
-  if (rawSet !== undefined) {
-    const st = p.fields("set", rawSet, SET_KEYS, ["index", "deleteAllModels", "atomic"]);
-    const parts = own(st, "parts");
-    const emptyStamp = own(st, "emptyStamp");
-    set = Object.freeze({
-      index: p.ident("set.index", own(st, "index")),
-      parts: parts === undefined ? null : p.ident("set.parts", parts),
-      columns: p.columnMap("set.columns", own(st, "columns")),
-      deleteAllModels: p.bool("set.deleteAllModels", own(st, "deleteAllModels")),
-      atomic: p.bool("set.atomic", own(st, "atomic")),
-      emptyStamp: emptyStamp === undefined ? null : p.sql("set.emptyStamp", emptyStamp),
-    });
-  }
-
+  const stamps = parseStamps(p, f);
+  const set = parseSet(p, own(f, "set"));
   const rawScope = own(f, "chunkingScope");
   const chunkingScope =
     rawScope === undefined
       ? null
       : p.oneOf("chunkingScope", rawScope, ["stamped", "multiRow"] as const);
-
-  const v = p.fields("vector", own(f, "vector"), VECTOR_KEYS, [...VECTOR_KEYS]);
-  const vector = Object.freeze({
-    column: p.ident("vector.column", own(v, "column")),
-    type: p.oneOf("vector.type", own(v, "type"), ["vector", "halfvec"] as const),
-    dims: bounded(p.refuse, `${at}vector.dims`, own(v, "dims"), 1, 16_000),
-  });
-
-  const rawColumns = own(f, "columns");
-  const columns = p.columnMap("columns", rawColumns);
+  const vector = parseVector(p, f);
+  const columns = p.columnMap("columns", own(f, "columns"));
   const rawConflict = own(f, "conflict");
   const conflict = rawConflict === undefined ? null : p.idents("conflict", rawConflict, 1, 8);
   const rawRefresh = own(f, "refreshOnWrite");
   const refreshOnWrite =
     rawRefresh === undefined ? Object.freeze([]) : p.idents("refreshOnWrite", rawRefresh, 1, 8);
-
-  const src = p.fields("source", own(f, "source"), SOURCE_KEYS, [...SOURCE_KEYS]);
-  // A FROM clause names tables, which need not be qualified; its alias is.
-  const from = p.sql("source.from", own(src, "from"), false);
-  const alias = p.ident("source.alias", own(src, "alias"));
-  if (RESERVED_ALIASES.includes(alias)) {
-    throw p.invalid("source.alias", "an alias other than the reserved w and v", alias);
-  }
-  const rawSourceKey = own(src, "key");
-  if (!Array.isArray(rawSourceKey) || rawSourceKey.length < 1 || rawSourceKey.length > 4) {
-    throw p.invalid("source.key", "an array of 1 to 4 SQL expressions", rawSourceKey);
-  }
-  const sourceKey = Object.freeze(
-    rawSourceKey.map((e: unknown, i) => p.sql(`source.key[${i}]`, e)),
-  );
-  const rawKeyTypes = own(src, "keyTypes");
-  if (!Array.isArray(rawKeyTypes) || rawKeyTypes.length < 1 || rawKeyTypes.length > 4) {
-    throw p.invalid("source.keyTypes", "an array of 1 to 4 column types", rawKeyTypes);
-  }
-  const keyTypes = Object.freeze(
-    rawKeyTypes.map((t: unknown, i) => p.columnType(`source.keyTypes[${i}]`, t)),
-  );
-  const live = p.sql("source.live", own(src, "live"));
-  const source = Object.freeze({ from, alias, key: sourceKey, keyTypes, live });
-
+  const source = parseSource(p, f);
   const rawExpected = own(f, "expectedHash");
   const expectedHash = rawExpected === undefined ? null : p.sql("expectedHash", rawExpected);
+  const hashFunction = parseHashFunction(p, own(f, "hashFunction"));
+  const ceiling = parseCeiling(p, f);
 
-  const rawFn = own(f, "hashFunction");
-  let hashFunction: VectorTable["hashFunction"] = null;
-  if (rawFn !== undefined) {
-    const h = p.fields("hashFunction", rawFn, HASH_FUNCTION_KEYS, ["kind", "signature"]);
-    const kind = p.oneOf("hashFunction.kind", own(h, "kind"), [
-      "literalsInBody",
-      "modelInKey",
-    ] as const);
-    const signature = own(h, "signature");
-    if (typeof signature !== "string" || !SIGNATURE.test(signature)) {
-      throw p.invalid(
-        "hashFunction.signature",
-        "a function signature like schema.name(text,text) in lowercase",
-        signature,
-      );
-    }
-    const pattern = own(h, "modelPattern");
-    if (pattern === undefined && kind === "modelInKey") {
-      throw p.refuse.required(`${at}hashFunction.modelPattern`);
-    }
-    if (pattern !== undefined) {
-      const groups = captureGroups(pattern);
-      if (groups === null) {
-        throw p.invalid("hashFunction.modelPattern", "a regular expression that compiles", pattern);
-      }
-      if (kind === "literalsInBody" && groups !== 1) {
-        throw p.invalid(
-          "hashFunction.modelPattern",
-          "a regular expression with exactly one capture group",
-          pattern,
-        );
-      }
-    }
-    hashFunction =
-      kind === "modelInKey"
-        ? Object.freeze({ kind, signature, modelPattern: pattern as string })
-        : Object.freeze({
-            kind,
-            signature,
-            modelPattern: pattern === undefined ? null : (pattern as string),
-          });
-  }
-
-  const c = p.fields("ceiling", own(f, "ceiling"), CEILING_KEYS, ["cap"]);
-  const flag = own(c, "overrideFlag");
-  if (flag !== undefined && (typeof flag !== "string" || !FLAG.test(flag))) {
-    throw p.invalid("ceiling.overrideFlag", "a flag matching --[a-z0-9-]{1,63}", flag);
-  }
-  const ceiling = Object.freeze({
-    cap: bounded(p.refuse, `${at}ceiling.cap`, own(c, "cap"), 1, 10_000_000),
-    overrideFlag: flag === undefined ? null : (flag as string),
-  });
-
-  // Shape (contract §2), after every field parsed.
-  if (sourceKey.length !== key.length) {
-    throw p.invalid("source.key", `${key.length} expression(s), one per key column`, rawSourceKey);
-  }
-  if (keyTypes.length !== key.length) {
-    throw p.invalid("source.keyTypes", `${key.length} type(s), one per key column`, rawKeyTypes);
-  }
-  if (chunkingScope !== null) {
-    if (stamps.chunking === null) {
-      throw p.invalid("chunkingScope", "absent unless stamps.chunking is declared", rawScope);
-    }
-    if (sliceChunking === null) {
-      throw p.invalid("chunkingScope", "absent while the slice's chunking is null", rawScope);
-    }
-    if (set === null) throw p.invalid("chunkingScope", "absent unless set is declared", rawScope);
-  }
-  if (set !== null) {
-    if (modelMatch !== "join") throw p.invalid("modelMatch", '"join" on a set table', modelMatch);
-    if (rawColumns !== undefined) {
-      throw p.invalid("columns", "absent on a set table (use set.columns)", rawColumns);
-    }
-    if (conflict !== null) throw p.invalid("conflict", "absent on a set table", rawConflict);
-  } else {
-    if (stamps.chunking !== null) {
-      throw p.invalid("stamps.chunking", "absent on a single-row table (no set)", stamps.chunking);
-    }
-    if (conflict === null) throw p.refuse.required(`${at}conflict`);
-    if (modelMatch === "join" && !conflict.includes(stamps.model)) {
-      throw p.invalid(
-        "conflict",
-        `a list including the model stamp column ${stamps.model} when modelMatch is "join"`,
-        rawConflict,
-      );
-    }
-  }
-  if (hashFunction !== null && expectedHash === null) {
-    throw p.refuse.required(`${at}expectedHash`);
-  }
-  const seen = new Set<string>();
-  const unique = (path: string, col: string | null) => {
-    if (col === null) return;
-    if (seen.has(col)) throw p.invalid(path, "a column name used once across the table", col);
-    seen.add(col);
+  const parsed: ParsedTable = {
+    key,
+    modelMatch,
+    stamps,
+    set,
+    chunkingScope,
+    vector,
+    columns,
+    conflict,
+    refreshOnWrite,
+    source,
+    expectedHash,
+    hashFunction,
+    ceiling,
   };
-  key.forEach((k, i) => {
-    unique(`key[${i}]`, k);
-  });
-  unique("stamps.model", stamps.model);
-  unique("stamps.hash", stamps.hash);
-  unique("stamps.chunking", stamps.chunking);
-  if (set !== null) {
-    unique("set.index", set.index);
-    unique("set.parts", set.parts);
-    for (const col of Object.keys(set.columns)) unique(`set.columns.${col}`, col);
-  }
-  unique("vector.column", vector.column);
-  for (const col of Object.keys(columns)) unique(`columns.${col}`, col);
-  refreshOnWrite.forEach((c, i) => {
-    unique(`refreshOnWrite[${i}]`, c);
-  });
+  checkShape(p, parsed, f, sliceChunking);
+  checkUniqueColumns(p, parsed);
 
   return Object.freeze({
     name,
