@@ -67,6 +67,12 @@ describe("truncateBody", () => {
     expect(truncateBody("abcd", 3)).toEqual({ body: "abc", cut: true });
     expect(truncateBody(null, 3)).toEqual({ body: null, cut: false });
   });
+
+  test("counts code points, never splitting an astral character", () => {
+    expect(truncateBody("🧰ab🧰cd", 3)).toEqual({ body: "🧰ab", cut: true });
+    expect(truncateBody("🧰🧰", 2)).toEqual({ body: "🧰🧰", cut: false });
+    expect(truncateBody("🧰🧰🧰", 2)).toEqual({ body: "🧰🧰", cut: true });
+  });
 });
 
 describe("defineVocabulary", () => {
