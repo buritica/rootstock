@@ -103,6 +103,11 @@ async function corpusCoverage(db: Sql, spec: GraphSpec, model: string) {
   return { chunks: counts?.chunks ?? 0, embedded: counts?.embedded ?? 0 };
 }
 
+/** `search`'s run ctx: the legs' input plus the slot its coverage step fills. */
+interface SearchCtx extends GraphLegInput {
+  coverage: { chunks: number; embedded: number };
+}
+
 /**
  * The default search over the target tables: the built-in legs run in
  * order (entities, passages, the coverage count, vector) and their lists
@@ -115,16 +120,21 @@ export async function search(
   opts: SearchOptions,
 ): Promise<SearchResult> {
   const spec = graphSpec(input);
-  const ctx: GraphLegInput = { db, query, ...(opts.kinds ? { kinds: opts.kinds } : {}) };
-  let counts = { chunks: 0, embedded: 0 };
+  // The coverage step writes into this run's ctx, never a closure shared across calls.
+  const ctx: SearchCtx = {
+    db,
+    query,
+    ...(opts.kinds ? { kinds: opts.kinds } : {}),
+    coverage: { chunks: 0, embedded: 0 },
+  };
   const legs = await runLegs(
     ctx,
     {
       entities: entityLexicalLeg(spec, opts.lexical),
       passages: passageLexicalLeg(spec, opts.lexical),
       coverage: {
-        step: async () => {
-          counts = await corpusCoverage(db, spec, opts.embedder?.model ?? "");
+        step: async (c: SearchCtx) => {
+          c.coverage = await corpusCoverage(c.db, spec, opts.embedder?.model ?? "");
         },
       },
       vector: vectorLeg(spec, opts.embedder, opts.onEmbedError),
@@ -152,7 +162,7 @@ export async function search(
     fused: fuse(lists, opts.limit),
     truncated,
     lexicalMode,
-    coverage: { ...counts, queryEmbedded: vector ? vector.side.queryEmbedded : null },
+    coverage: { ...ctx.coverage, queryEmbedded: vector ? vector.side.queryEmbedded : null },
   };
 }
 

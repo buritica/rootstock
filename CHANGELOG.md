@@ -30,12 +30,18 @@ thrown before any statement. No migration.
   `LegStrategy`, `StepStrategy`, `Stage`, `LegAnswer`, `LegAnswers`,
   `LegSide`, `LegOrder`, `Prepared`, `RunLegsOptions`, `SearchPipeline`.
   Each leg is asked for `limit + 1` rows and cut with `cutLeg`; a leg that
-  answers `null` is absent; steps run between legs in serial order only;
-  stage names that look like integers are refused (key order is run order).
+  answers `null` is absent; steps run between legs in serial order only and
+  hand their result on through the run's ctx (`prepare` returns a fresh one
+  per call), never a variable shared across calls. A stage name that looks
+  like an integer (key order is run order), a step under `concurrent` order
+  and a bad limit are refused before any statement runs. `concurrent` waits
+  for every leg to settle, then throws the first failure in declared order;
+  on a pooled Sql it can hold one connection per leg at once.
 - `graph`: the default search legs as built-in strategies,
   `entityLexicalLeg(spec, lexical?)`, `passageLexicalLeg(spec, lexical?)`
-  (side `LexicalSide`) and `vectorLeg(spec, embedder, onEmbedError?)` (side
-  `VectorSide`; null without an embedder; a wrong-width embedder throws when
+  (side `LexicalSide` `{ mode }`) and `vectorLeg(spec, embedder,
+  onEmbedError?)` (side `VectorSide` `{ queryEmbedded, embedError? }`, the
+  error set when the embed failed; null without an embedder; a wrong-width embedder throws when
   the leg runs). Each is built from what stays fixed for a pipeline and reads
   the per-query `db`, `query` and `kinds` from the run's ctx
   (`GraphLegInput`), so a `searchPipeline` built once with them runs any

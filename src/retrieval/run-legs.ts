@@ -15,7 +15,14 @@ export interface LegStrategy<Ctx, Row, Side> {
   ) => Promise<{ readonly rows: readonly Row[]; readonly side: Side } | null>;
 }
 
-/** A named stage between legs that ranks nothing (an embed call, a count); serial order only. */
+/**
+ * A named stage between legs that ranks nothing (an embed call, a count);
+ * serial order only. It returns nothing: a step hands its result on by
+ * writing it to the ctx of this run (the object `prepare` returns fresh on
+ * every call, or that the caller passes to `runLegs`), never to a variable
+ * that outlives the call. A ctx or closure shared across calls races: one
+ * request's value leaks into another's answer.
+ */
 export interface StepStrategy<Ctx> {
   readonly step: (ctx: Ctx) => Promise<void>;
 }
@@ -43,12 +50,23 @@ export type LegAnswers<L> = {
     : K]?: L[K] extends LegStrategy<infer _C, infer Row, infer Side> ? LegAnswer<Row, Side> : never;
 };
 
+/**
+ * `serial` runs one stage at a time. `concurrent` (legs only) starts every
+ * leg at once and waits for every leg to settle before it answers or throws;
+ * when any failed it throws the first failure in declared order. On a pooled
+ * Sql it can hold one connection per leg at once; inside a transaction (one
+ * connection) it gains nothing over serial.
+ */
 export type LegOrder = "serial" | "concurrent";
 
 export interface RunLegsOptions {
   /** Each leg is asked for `limit + 1` rows and cut back to `limit`. */
   readonly limit: number;
-  /** `serial` (default) runs the stages in declared order, one statement at a time. */
+  /**
+   * `serial` (default) runs the stages in declared order, one statement at a
+   * time. `concurrent` waits for every leg, then throws the first failure in
+   * declared order, if any (see `LegOrder`).
+   */
   readonly order?: LegOrder;
 }
 
@@ -91,7 +109,10 @@ export async function runLegs<Ctx, L extends Readonly<Record<string, Stage<Ctx>>
   };
   const results: (LegAnswer<unknown, LegSide> | null)[] = [];
   if (order === "concurrent") {
-    results.push(...(await Promise.all(entries.map(([, s]) => runOne(s)))));
+    // Every leg settles before the run answers or throws: none still runs on the caller's Sql.
+    const settled = await Promise.allSettled(entries.map(([, s]) => runOne(s)));
+    for (const r of settled) if (r.status === "rejected") throw r.reason;
+    for (const r of settled) if (r.status === "fulfilled") results.push(r.value);
   } else {
     for (const [, s] of entries) results.push(await runOne(s));
   }
@@ -113,7 +134,9 @@ export interface Prepared<Ctx> {
 export interface SearchPipeline<In, Ctx, L, Out> {
   /**
    * Guards, filters and shared inputs. An answer that needs no leg (an empty
-   * query) is the caller's, before it calls the pipeline.
+   * query) is the caller's, before it calls the pipeline. Returns a fresh ctx
+   * on every call: a step writes its result there for `finish` to read, so a
+   * pipeline built once serves concurrent calls without sharing state.
    */
   readonly prepare: (input: In) => Promise<Prepared<Ctx>>;
   readonly legs: L;

@@ -316,12 +316,20 @@ a pipeline built once with them runs every query. `search` runs them with
 tables keeps its own legs and runs them the same way: `runLegs(ctx, stages,
 { limit, order })` asks each leg for `limit + 1` rows and cuts it back with
 `cutLeg`, so `truncated` is a fact; a leg that answers `null` did not run and
-is absent; a leg's `side` carries what it reports beside its rows (the
-lexical form, whether the query was embedded); a step (`{ step }`) is a named
-stage between legs that ranks nothing (an embed, a count). `order` is
-`serial` (default, declared order, one statement at a time) or `concurrent`
-(legs only). `searchPipeline({ prepare, legs, order, finish })` wraps it:
-`prepare` makes the context and the limit, `finish` owns enrichment,
+is absent; a leg's `side` carries what it reports beside its rows
+(`LexicalSide` `{ mode }`, the form that ran; `VectorSide` `{ queryEmbedded,
+embedError? }`, the error when the embed failed, so a pipeline without
+`onEmbedError` still sees it); a step (`{ step }`) is a named stage between
+legs that ranks nothing (an embed, a count) and hands its result on by
+writing to the ctx of this run, never to a variable that outlives the call (a
+ctx shared across calls races). `order` is `serial` (default, declared order,
+one statement at a time) or `concurrent` (legs only): it waits for every leg
+to settle, then throws the first failure in declared order; on a pooled Sql
+it can hold one connection per leg at once, and inside a transaction it gains
+nothing over serial. A stage name that looks like an integer, a step under
+`concurrent` and a bad limit are refused before any statement runs.
+`searchPipeline({ prepare, legs, order, finish })` wraps it: `prepare` makes
+a fresh context and the limit on every call, `finish` owns enrichment,
 coverage and the answer's field names and order. Fusion is the default
 pack's choice, not the pipeline's: apps that answer lists side by side keep
 them unfused.

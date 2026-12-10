@@ -139,9 +139,14 @@ export function passageLexicalLeg(
   );
 }
 
-/** A vector leg's side: false when the query could not be embedded (the list is then empty). */
+/**
+ * A vector leg's side: `queryEmbedded` is false when the query could not be
+ * embedded (the list is then empty), and `embedError` then holds what the
+ * embed threw, so a pipeline without `onEmbedError` still sees it.
+ */
 export interface VectorSide {
   readonly queryEmbedded: boolean;
+  readonly embedError?: unknown;
 }
 
 /**
@@ -149,7 +154,7 @@ export interface VectorSide {
  * run (null) without an embedder. An embedder whose width is not the graph's
  * throws when the leg runs (after any earlier stages, before the embed call),
  * not when it is built. A failed embed is reported to `onEmbedError` and answers an empty list
- * with `queryEmbedded: false`, so the lexical legs still answer.
+ * with `queryEmbedded: false` and the error as `embedError`, so the lexical legs still answer.
  */
 export function vectorLeg(
   input: GraphSpec,
@@ -176,7 +181,7 @@ export function vectorLeg(
         }
       } catch (error) {
         onEmbedError?.(error);
-        return { rows: [], side: { queryEmbedded: false } };
+        return { rows: [], side: { queryEmbedded: false, embedError: error } };
       }
       const f = vectorRanked({
         select: sql`e.id AS entity_id, e.kind, e.slug, e.name, c.idx, c.text, c.char_start, c.char_end`,

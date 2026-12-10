@@ -232,6 +232,28 @@ describe("built-in legs read the query from the run's ctx", () => {
     for (const s of statements(log)) expect(s.params).toContain("saw");
   });
 
+  test("a failed embed puts the error on the vector leg's side; search's result does not carry it", async () => {
+    const log: Event[] = [];
+    const boom = new Error("revoked key");
+    const throwing = embedderOf(log, async () => {
+      throw boom;
+    });
+    // No onEmbedError: the side alone carries the error.
+    const legs = await runLegs(
+      { db: fakeDb(log), query: "q" } as GraphLegInput,
+      { vector: vectorLeg(spec, throwing) },
+      { limit: 3 },
+    );
+    expect(legs.vector).toEqual({
+      items: [],
+      truncated: false,
+      side: { queryEmbedded: false, embedError: boom },
+    });
+    const r = await search(fakeDb(log), spec, "q", { limit: 3, embedder: throwing });
+    expect(r.coverage).toEqual({ chunks: 7, embedded: 5, queryEmbedded: false });
+    expect(JSON.stringify(r)).not.toContain("embedError");
+  });
+
   test("vectorLeg answers null without an embedder", async () => {
     const log: Event[] = [];
     expect(await vectorLeg(spec, null).run({ db: fakeDb(log), query: "q" }, 3)).toBeNull();

@@ -111,15 +111,58 @@ describe("runLegs", () => {
     });
   });
 
-  test("a leg rejecting in concurrent order rejects the run with its error", async () => {
-    const log: string[] = [];
-    await expect(
-      runLegs(
-        {},
-        { ok: leg("ok", 1, log), bad: { run: async () => Promise.reject(new Error("bang")) } },
-        { limit: 1, order: "concurrent" },
-      ),
-    ).rejects.toThrow("bang");
+  test("a leg rejecting in concurrent order rejects the run only after every sibling settled", async () => {
+    const events: string[] = [];
+    let releaseSlow = () => {};
+    const slowGate = new Promise<void>((r) => {
+      releaseSlow = r;
+    });
+    const run = runLegs(
+      {},
+      {
+        bad: {
+          run: async () => {
+            events.push("bad:rejects");
+            // The slow sibling is still running when this leg fails.
+            setTimeout(releaseSlow, 5);
+            throw new Error("bang");
+          },
+        },
+        slow: {
+          run: async () => {
+            await slowGate;
+            events.push("slow:done");
+            return { rows: [], side: undefined };
+          },
+        },
+      },
+      { limit: 1, order: "concurrent" },
+    ).catch((e: unknown) => {
+      events.push("run:rejected");
+      throw e;
+    });
+    await expect(run).rejects.toThrow("bang");
+    expect(events).toEqual(["bad:rejects", "slow:done", "run:rejected"]);
+  });
+
+  test("with several failing legs in concurrent order, the first in declared order is thrown", async () => {
+    const first = new Error("first declared");
+    const second = new Error("second declared");
+    const run = runLegs(
+      {},
+      {
+        a: {
+          run: async () => {
+            // Fails last in time, first in declared order.
+            await new Promise((r) => setTimeout(r, 5));
+            throw first;
+          },
+        },
+        b: { run: async () => Promise.reject(second) },
+      },
+      { limit: 1, order: "concurrent" },
+    );
+    await expect(run).rejects.toBe(first);
   });
 
   test("accepts legs with non-object rows and sides, and types each answer precisely", async () => {
@@ -235,5 +278,32 @@ describe("searchPipeline", () => {
     expect(r.truncated).toEqual({ fts: true, trgm: false });
     expect(r.mode).toBe("all");
     expect(r.from).toBe("ctx");
+  });
+
+  test("a pipeline built once keeps each call's step result in that call's ctx", async () => {
+    // The first call's step writes, then waits until the second call's step
+    // has written too: a value kept outside the ctx would reach the first
+    // call's finish as the second call's.
+    let releaseFirst = () => {};
+    const firstGate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    type Ctx = { q: string; counted: string | null };
+    const search = searchPipeline({
+      prepare: async (q: string) => ({ ctx: { q, counted: null } as Ctx, limit: 1 }),
+      legs: {
+        count: {
+          step: async (ctx: Ctx) => {
+            ctx.counted = `count:${ctx.q}`;
+            if (ctx.q === "first") await firstGate;
+            else releaseFirst();
+          },
+        },
+      },
+      finish: async (ctx) => ({ q: ctx.q, counted: ctx.counted }),
+    });
+    const [a, b] = await Promise.all([search("first"), search("second")]);
+    expect(a).toEqual({ q: "first", counted: "count:first" });
+    expect(b).toEqual({ q: "second", counted: "count:second" });
   });
 });
