@@ -28,6 +28,7 @@ import {
 } from "../../src/migrate/index.ts";
 import type { CallRecord } from "../../src/serve/index.ts";
 import { contentHashOf, receiveManifest, receivePush } from "../../src/source/index.ts";
+import { createPushClient } from "../../src/source/push/index.ts";
 import { checkEnvelope, searchTool } from "../../src/tools/index.ts";
 import {
   ACTOR,
@@ -262,6 +263,21 @@ describe("day one", () => {
     // The second corpus day and chat/x-good are absent from the manifest.
     expect(manifest.reconciled).toEqual({ archived: 2, parked: 0, unparked: 0 });
     expect(manifest.stale).toEqual(["chat/new"]);
+
+    // A holder's push client speaks this door's wire: records out as JSON,
+    // the door's answer back. Nothing here changes state: `one` is held at
+    // its hash and the malformed record writes nothing.
+    const holder = createPushClient({
+      baseUrl: "https://app.example",
+      http: async (_url, init) => {
+        const { records: pushed } = JSON.parse(String(init.body));
+        return Response.json(await receivePush(begin, door, pushed));
+      },
+      timeoutSignal: () => undefined,
+    });
+    expect(
+      await holder.pushRecords("chat", [one, { ...one, id: "chat/bad-2", contentHash: "0" }]),
+    ).toMatchObject({ ok: true, counts: { unchanged: 1, error: 1 } });
 
     // A mapping that moves a ref to another entity retires the one it left.
     const renaming = {
