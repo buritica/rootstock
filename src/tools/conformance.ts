@@ -4,12 +4,9 @@
  * envelope (target §7). Every check returns the problems it found; empty is
  * conformant. Nothing here imports a test runner.
  */
-import { type CheckOptions, checkEnvelope, valuesAt } from "./envelope.ts";
+import { type CheckOptions, checkEnvelope, citationKey, isObject, valuesAt } from "./envelope.ts";
 
 export { checkEnvelope } from "./envelope.ts";
-
-const isObject = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
 
 export interface CitationCheckOptions {
   /**
@@ -39,7 +36,7 @@ export function checkCitations(
   const seen = new Set<string>();
   for (const c of citations) {
     if (!isObject(c)) continue;
-    const key = JSON.stringify([c.entityId, c.surface, c.nativeId]);
+    const key = citationKey(c);
     if (seen.has(key)) problems.push(`citation ${key} repeats`);
     seen.add(key);
     if (!named.has(c.entityId as string))
@@ -87,6 +84,38 @@ export interface ConformanceCase {
   readonly expectError?: boolean;
 }
 
+/** The answer object in `content[0]`, or the wire problem that keeps it from being read. */
+function answerOf(r: ToolAnswer): { answer: Record<string, unknown> } | { problem: string } {
+  const first = r.content?.[0];
+  if (first?.type !== "text" || typeof first.text !== "string")
+    return { problem: "content[0] is not text" };
+  let answer: unknown;
+  try {
+    answer = JSON.parse(first.text);
+  } catch {
+    return { problem: "content[0] is not JSON" };
+  }
+  return isObject(answer) ? { answer } : { problem: "content[0] is not a JSON object" };
+}
+
+/** The problems with one case's answer, unprefixed. */
+function checkCase(c: ConformanceCase, r: ToolAnswer): string[] {
+  if (r.isError === true) return c.expectError ? [] : ["answered isError"];
+  if (c.expectError) return ["expected isError"];
+  const read = answerOf(r);
+  if ("problem" in read) return [read.problem];
+  const { answer } = read;
+  const problems: string[] = [];
+  if (
+    r.structuredContent !== undefined &&
+    !Bun.deepEquals(JSON.parse(JSON.stringify(r.structuredContent)), answer, true)
+  )
+    problems.push("structuredContent differs from content[0]");
+  problems.push(...checkEnvelope(answer, c.check));
+  if (c.citations) problems.push(...checkCitations(answer, c.citations));
+  return problems;
+}
+
 /**
  * Calls each case through `call` (an in-memory MCP client, or the tool's
  * plain function wrapped to the same shape) and checks the wire rules:
@@ -100,39 +129,8 @@ export async function runConformance(
 ): Promise<string[]> {
   const problems: string[] = [];
   for (const c of cases) {
-    const say = (p: string) => problems.push(`${c.tool}: ${p}`);
     const r = await call(c.tool, c.args);
-    if (r.isError === true) {
-      if (!c.expectError) say("answered isError");
-      continue;
-    }
-    if (c.expectError) {
-      say("expected isError");
-      continue;
-    }
-    const first = r.content?.[0];
-    if (first?.type !== "text" || typeof first.text !== "string") {
-      say("content[0] is not text");
-      continue;
-    }
-    let answer: unknown;
-    try {
-      answer = JSON.parse(first.text);
-    } catch {
-      say("content[0] is not JSON");
-      continue;
-    }
-    if (!isObject(answer)) {
-      say("content[0] is not a JSON object");
-      continue;
-    }
-    if (
-      r.structuredContent !== undefined &&
-      !Bun.deepEquals(JSON.parse(JSON.stringify(r.structuredContent)), answer, true)
-    )
-      say("structuredContent differs from content[0]");
-    for (const p of checkEnvelope(answer, c.check)) say(p);
-    if (c.citations) for (const p of checkCitations(answer, c.citations)) say(p);
+    problems.push(...checkCase(c, r).map((p) => `${c.tool}: ${p}`));
   }
   return problems;
 }

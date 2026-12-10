@@ -74,7 +74,7 @@ export function shapeCitations<C extends Citation>(
   const byEntity = new Map<string, C[]>();
   const seen = new Set<string>();
   for (const c of citations) {
-    const key = JSON.stringify([c.entityId, c.surface, c.nativeId]);
+    const key = citationKey(c);
     if (seen.has(key)) continue;
     seen.add(key);
     const list = byEntity.get(c.entityId) ?? [];
@@ -122,8 +122,13 @@ export function emptyEnvelope(notice: string = UNTRUSTED_NOTICE): Envelope {
 
 // --- the structural check -----------------------------------------------------
 
-const isObject = (v: unknown): v is Record<string, unknown> =>
+/** A plain object: not null, not an array. */
+export const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** The key a citation is deduped on: (entityId, surface, nativeId). */
+export const citationKey = (c: { entityId?: unknown; surface?: unknown; nativeId?: unknown }) =>
+  JSON.stringify([c.entityId, c.surface, c.nativeId]);
 
 const CITATION_CORE: Readonly<Record<keyof Citation, "string" | "string?">> = {
   entityId: "string",
@@ -137,22 +142,21 @@ const CITATION_CORE: Readonly<Record<keyof Citation, "string" | "string?">> = {
 /** Path grammar: `.` separates keys, `[]` is every array element, `*` any object key. */
 const PATH = /^[A-Za-z_$][\w$]*(\[\])?(\.([A-Za-z_$][\w$]*|\*)(\[\])?)*$/;
 
+/** The values one path segment reaches from one value. */
+function step(v: unknown, key: string, each: boolean): unknown[] {
+  if (!isObject(v)) return [];
+  const vals = key === "*" ? Object.values(v) : Object.hasOwn(v, key) ? [v[key]] : [];
+  if (!each) return vals;
+  return vals.flatMap((x) => (Array.isArray(x) ? x : []));
+}
+
 /** The values a path reaches in `root` (none when it is absent somewhere on the way). */
 export function valuesAt(root: unknown, path: string): unknown[] {
   let cur: unknown[] = [root];
   for (const seg of path.split(".")) {
     const each = seg.endsWith("[]");
     const key = each ? seg.slice(0, -2) : seg;
-    const next: unknown[] = [];
-    for (const v of cur) {
-      if (!isObject(v)) continue;
-      const vals = key === "*" ? Object.values(v) : Object.hasOwn(v, key) ? [v[key]] : [];
-      for (const x of vals) {
-        if (!each) next.push(x);
-        else if (Array.isArray(x)) next.push(...x);
-      }
-    }
-    cur = next;
+    cur = cur.flatMap((v) => step(v, key, each));
   }
   return cur;
 }
@@ -175,71 +179,73 @@ export interface CheckOptions {
   readonly exemptions?: Readonly<Partial<Record<(typeof RESERVED_NAMES)[number], string>>>;
 }
 
+type Answer = Readonly<Record<string, unknown>>;
+
+function checkUntrusted(answer: Answer): string[] {
+  const u = answer.untrusted;
+  if (!isObject(u)) return ["untrusted is missing"];
+  const problems: string[] = [];
+  if (typeof u.notice !== "string" || u.notice.trim() === "")
+    problems.push("untrusted.notice is empty");
+  const fields = u.fields;
+  if (!Array.isArray(fields) || !fields.every((f): f is string => typeof f === "string"))
+    return [...problems, "untrusted.fields is not a list of paths"];
+  for (const f of fields) {
+    if (!PATH.test(f)) problems.push(`untrusted path "${f}" is malformed`);
+    else if (!valuesAt(answer, f).every((v) => textLike(v)))
+      problems.push(`untrusted path "${f}" reaches a value that is not text`);
+  }
+  return problems;
+}
+
+function checkCitation(c: unknown, i: number): string[] {
+  if (!isObject(c)) return [`citations[${i}] is not an object`];
+  return Object.entries(CITATION_CORE)
+    .filter(([k, t]) => !(typeof c[k] === "string" || (t === "string?" && c[k] === null)))
+    .map(
+      ([k, t]) => `citations[${i}].${k} is not ${t === "string" ? "a string" : "a string or null"}`,
+    );
+}
+
+function checkCitationList(answer: Answer): string[] {
+  if (!Array.isArray(answer.citations)) return ["citations is not an array"];
+  return answer.citations.flatMap((c: unknown, i) => checkCitation(c, i));
+}
+
+function checkCoverage(answer: Answer): string[] {
+  if (!Object.hasOwn(answer, "coverage")) return ["coverage is missing (null when not applicable)"];
+  const cov = answer.coverage;
+  if (cov === null) return [];
+  if (!isObject(cov)) return ["coverage is not an object or null"];
+  const bad = Object.values(cov).some(
+    (v) => !(v === null || typeof v === "number" || typeof v === "boolean"),
+  );
+  return bad ? ["coverage holds a value that is not a number, boolean or null"] : [];
+}
+
+function checkTruncated(answer: Answer): string[] {
+  if (!isObject(answer.truncated)) return ["truncated is not an object"];
+  return Object.values(answer.truncated).some((v) => typeof v !== "boolean")
+    ? ["truncated holds a non-boolean"]
+    : [];
+}
+
+/** The full-tier checks, by the envelope field each one owns. */
+const FULL_CHECKS: readonly [(typeof RESERVED_NAMES)[number], (a: Answer) => string[]][] = [
+  ["citations", checkCitationList],
+  ["coverage", checkCoverage],
+  ["truncated", checkTruncated],
+];
+
 /**
  * The envelope rules an answer keeps, core or extended. Returns the problems;
  * empty is conformant. An `isError` answer has no envelope: don't check it.
  */
-export function checkEnvelope(
-  answer: Readonly<Record<string, unknown>>,
-  options: CheckOptions = {},
-): string[] {
-  const tier = options.tier ?? "full";
+export function checkEnvelope(answer: Answer, options: CheckOptions = {}): string[] {
   const skip = (k: string) => Object.hasOwn(options.exemptions ?? {}, k);
-  const problems: string[] = [];
-
-  if (!skip("untrusted")) {
-    const u = answer.untrusted;
-    if (!isObject(u)) problems.push("untrusted is missing");
-    else {
-      if (typeof u.notice !== "string" || u.notice.trim() === "")
-        problems.push("untrusted.notice is empty");
-      if (!Array.isArray(u.fields) || u.fields.some((f) => typeof f !== "string"))
-        problems.push("untrusted.fields is not a list of paths");
-      else
-        for (const f of u.fields as string[]) {
-          if (!PATH.test(f)) problems.push(`untrusted path "${f}" is malformed`);
-          else if (!valuesAt(answer, f).every((v) => textLike(v)))
-            problems.push(`untrusted path "${f}" reaches a value that is not text`);
-        }
-    }
-  }
+  const problems = skip("untrusted") ? [] : checkUntrusted(answer);
   if (answer.app !== undefined && !isObject(answer.app)) problems.push("app is not an object");
-  if (tier === "untrusted") return problems;
-
-  if (!skip("citations")) {
-    if (!Array.isArray(answer.citations)) problems.push("citations is not an array");
-    else
-      answer.citations.forEach((c: unknown, i) => {
-        if (!isObject(c)) {
-          problems.push(`citations[${i}] is not an object`);
-          return;
-        }
-        for (const [k, t] of Object.entries(CITATION_CORE)) {
-          const v = c[k];
-          if (!(typeof v === "string" || (t === "string?" && v === null)))
-            problems.push(
-              `citations[${i}].${k} is not ${t === "string" ? "a string" : "a string or null"}`,
-            );
-        }
-      });
-  }
-  if (!skip("coverage")) {
-    if (!Object.hasOwn(answer, "coverage"))
-      problems.push("coverage is missing (null when not applicable)");
-    else if (answer.coverage !== null) {
-      if (!isObject(answer.coverage)) problems.push("coverage is not an object or null");
-      else if (
-        Object.values(answer.coverage).some(
-          (v) => !(v === null || typeof v === "number" || typeof v === "boolean"),
-        )
-      )
-        problems.push("coverage holds a value that is not a number, boolean or null");
-    }
-  }
-  if (!skip("truncated")) {
-    if (!isObject(answer.truncated)) problems.push("truncated is not an object");
-    else if (Object.values(answer.truncated).some((v) => typeof v !== "boolean"))
-      problems.push("truncated holds a non-boolean");
-  }
+  if ((options.tier ?? "full") === "untrusted") return problems;
+  for (const [field, check] of FULL_CHECKS) if (!skip(field)) problems.push(...check(answer));
   return problems;
 }

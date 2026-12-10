@@ -16,7 +16,7 @@ const answer = {
   citations: [citation],
   untrusted: { fields: ["hits[].name"], notice: "n" },
 };
-const wire = (a: unknown, sc: unknown = a): ToolAnswer => ({
+const wire = (a: object, sc: object = a): ToolAnswer => ({
   content: [{ type: "text", text: JSON.stringify(a) }],
   structuredContent: sc,
 });
@@ -69,6 +69,8 @@ describe("runConformance", () => {
       notJson: { content: [{ type: "text", text: "hello" }] },
       missing: { content: [{ type: "text", text: "x/y not found" }], isError: true },
       bare: wire({ hits: [] }),
+      image: { content: [{ type: "image" }] },
+      list: { content: [{ type: "text", text: "[]" }] },
     };
     const call = async (tool: string) => answers[tool] ?? { isError: true };
     expect(
@@ -79,12 +81,18 @@ describe("runConformance", () => {
         { tool: "missing", args: {}, expectError: true },
         { tool: "good", args: {}, expectError: true },
         { tool: "bare", args: {}, check: { tier: "untrusted" } },
+        { tool: "image", args: {} },
+        { tool: "list", args: {} },
+        { tool: "absent", args: {} },
       ]),
     ).toEqual([
       "drift: structuredContent differs from content[0]",
       "notJson: content[0] is not JSON",
       "good: expected isError",
       "bare: untrusted is missing",
+      "image: content[0] is not text",
+      "list: content[0] is not a JSON object",
+      "absent: answered isError",
     ]);
   });
 });

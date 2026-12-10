@@ -22,6 +22,7 @@ import {
   fuse,
   type Hit,
   history,
+  RESOLVE_CANDIDATES,
   readEntity,
   resolve,
   search,
@@ -331,9 +332,6 @@ export const ENVELOPE_SCHEMA = {
   untrusted: z.object({ fields: z.array(z.string()), notice: z.string().min(1) }),
   app: z.record(z.string(), z.unknown()).optional(),
 };
-
-/** Most resolve candidates an answer lists; more sets `truncated.candidates`. */
-const RESOLVE_CANDIDATES = 5;
 
 /** The field a not-found answer leaves null, per tool. */
 const SUBJECT: Partial<Record<ToolName, string>> = {

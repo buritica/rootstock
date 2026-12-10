@@ -110,6 +110,36 @@ describe("checkEnvelope", () => {
     expect(checkEnvelope(u)).toContain("citations is not an array");
   });
 
+  test("each envelope field reports its own malformation", () => {
+    type Nest = string | { d: Nest };
+    let deep: Nest = "leaf";
+    for (let i = 0; i < 10; i++) deep = { d: deep };
+    expect(
+      checkEnvelope({
+        deep,
+        citations: ["x"],
+        coverage: [],
+        truncated: { body: "yes" },
+        untrusted: { fields: ["deep"], notice: " " },
+        app: [],
+      }),
+    ).toEqual([
+      "untrusted.notice is empty",
+      'untrusted path "deep" reaches a value that is not text',
+      "app is not an object",
+      "citations[0] is not an object",
+      "coverage is not an object or null",
+      "truncated holds a non-boolean",
+    ]);
+    expect(checkEnvelope({ ...base, untrusted: { fields: [1], notice: "n" } })).toEqual([
+      "untrusted.fields is not a list of paths",
+    ]);
+    expect(checkEnvelope({ ...base, untrusted: null })).toEqual(["untrusted is missing"]);
+    expect(
+      checkEnvelope({ ...base, x: undefined, untrusted: { fields: ["x"], notice: "n" } }),
+    ).toEqual(['untrusted path "x" reaches a value that is not text']);
+  });
+
   test("an exempted field keeps its legacy form", () => {
     const legacy = { ...base, truncated: true };
     expect(checkEnvelope(legacy)).toEqual(["truncated is not an object"]);

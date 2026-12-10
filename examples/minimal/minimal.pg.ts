@@ -426,7 +426,7 @@ describe("day one", () => {
     expect(records.map((r) => r.tool)).toEqual(["lib_context_pack", "lib_resolve", "lib_history"]);
 
     // The conformance kit over every pack tool, through serve, as a client sees them.
-    const call = async (tool: string, args: Readonly<Record<string, unknown>>) =>
+    const call: Parameters<typeof runConformance>[0] = async (tool, args) =>
       ((await callTool(service, tool, args)) as { result: ToolAnswer }).result;
     const person = { kind: "person", slug: "tomas-reyes" };
     expect(

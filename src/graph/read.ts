@@ -351,6 +351,9 @@ export interface ResolveResult {
   }[];
 }
 
+/** Most candidates an ambiguous resolve lists; it reads one more row to say the list was cut. */
+export const RESOLVE_CANDIDATES = 5;
+
 /**
  * Exact tiers only, in order: the slug, the name (case-folded), then
  * `attrs.aliases`. An ambiguous tier answers no match with its candidates;
@@ -371,7 +374,7 @@ export async function resolve(
   for (const [method, where, value] of tiers) {
     if (value === "") continue;
     const rows = await sql.unsafe<{ id: string; slug: string; name: string }>(
-      `SELECT id, slug, name FROM ${E} WHERE archived_at IS NULL AND kind = $1 AND ${where} ORDER BY slug LIMIT 6`,
+      `SELECT id, slug, name FROM ${E} WHERE archived_at IS NULL AND kind = $1 AND ${where} ORDER BY slug LIMIT ${RESOLVE_CANDIDATES + 1}`,
       [q.kind, value],
     );
     if (rows.length === 1) {

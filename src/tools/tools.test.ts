@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import type { Sql } from "../db/index.ts";
 import { defineVocabulary, graphSpec } from "../graph/index.ts";
+import type { ToolAnswer } from "./conformance.ts";
 import {
   checkEnvelope,
   type PackDeps,
@@ -43,29 +44,31 @@ describe("checkEnvelope", () => {
   });
 });
 
-describe("registerGraphTools", () => {
-  const spec = graphSpec({
-    schema: "t",
-    vocabulary: defineVocabulary({ kinds: [], edges: [], surfaces: ["notes"] }),
-    languages: [{ code: "en", config: "english" }],
-    dims: 4,
-  });
-  const deps: PackDeps = {
-    sql: {} as Sql,
-    spec,
-    embedder: null,
-    limits: { searchMax: 10, bodyMaxChars: 100, neighborhoodMaxNodes: 10, historyMax: 10 },
-  };
-  const fake = () => {
-    const seen: { name: string; config: Record<string, unknown> }[] = [];
-    const server = {
-      registerTool: (name: string, config: Record<string, unknown>) => {
-        seen.push({ name, config });
-      },
-    } as unknown as McpServer;
-    return { server, seen };
-  };
+type Handler = (args: { kind: string; slug: string }) => Promise<ToolAnswer>;
 
+const spec = graphSpec({
+  schema: "t",
+  vocabulary: defineVocabulary({ kinds: [], edges: [], surfaces: ["notes"] }),
+  languages: [{ code: "en", config: "english" }],
+  dims: 4,
+});
+const deps: PackDeps = {
+  sql: {} as Sql,
+  spec,
+  embedder: null,
+  limits: { searchMax: 10, bodyMaxChars: 100, neighborhoodMaxNodes: 10, historyMax: 10 },
+};
+const fake = () => {
+  const seen: { name: string; config: Record<string, unknown>; handler: Handler }[] = [];
+  const server = {
+    registerTool: (name: string, config: Record<string, unknown>, handler: Handler) => {
+      seen.push({ name, config, handler });
+    },
+  } as unknown as McpServer;
+  return { server, seen };
+};
+
+describe("registerGraphTools", () => {
   test("registers each tool under the prefix, read-only, with an output schema", () => {
     const { server, seen } = fake();
     const r = registerGraphTools(server, { prefix: "lib", tools: TOOL_NAMES, deps });
@@ -112,33 +115,12 @@ describe("registerGraphTools", () => {
 });
 
 describe("registered tools", () => {
-  const spec = graphSpec({
-    schema: "t",
-    vocabulary: defineVocabulary({ kinds: [], edges: [], surfaces: ["notes"] }),
-    languages: [{ code: "en", config: "english" }],
-    dims: 4,
-  });
-  const deps: PackDeps = {
-    sql: {} as Sql,
-    spec,
-    embedder: null,
-    limits: { searchMax: 10, bodyMaxChars: 100, neighborhoodMaxNodes: 10, historyMax: 10 },
-  };
-  type Cb = (args: Record<string, unknown>) => Promise<{
-    isError?: boolean;
-    content: { text: string }[];
-    structuredContent?: unknown;
-  }>;
   const handlerOf = (o: Omit<Parameters<typeof registerGraphTools>[1], "prefix" | "deps">) => {
-    let cb: Cb | undefined;
-    const server = {
-      registerTool: (_n: string, _c: unknown, f: Cb) => {
-        cb = f;
-      },
-    } as unknown as McpServer;
+    const { server, seen } = fake();
     registerGraphTools(server, { prefix: "lib", deps, ...o });
-    if (!cb) throw new Error("no handler");
-    return cb;
+    const h = seen[0]?.handler;
+    if (!h) throw new Error("no handler");
+    return h;
   };
 
   test("a not-found answers isError with no envelope", async () => {
@@ -148,7 +130,7 @@ describe("registered tools", () => {
     });
     const r = await cb({ kind: "person", slug: "nobody" });
     expect(r.isError).toBe(true);
-    expect(r.content[0]?.text).toBe("person/nobody not found");
+    expect(r.content?.[0]?.text).toBe("person/nobody not found");
     expect(r.structuredContent).toBeUndefined();
   });
 
@@ -166,7 +148,7 @@ describe("registered tools", () => {
       },
     })({ kind: "p", slug: "s" });
     expect(r.isError).toBeUndefined();
-    expect(JSON.parse(r.content[0]?.text ?? "")).toEqual({ entity: {} });
+    expect(JSON.parse(r.content?.[0]?.text ?? "")).toEqual({ entity: {} });
     expect(heard[0]?.[0]).toBe("lib_read");
     expect(heard[0]?.[1]).toContain("untrusted is missing");
   });
@@ -183,7 +165,7 @@ describe("registered tools", () => {
       tools: ["read"],
       extend: { read: { replace: async () => answer } },
     })({ kind: "p", slug: "s" });
-    expect(JSON.parse(r.content[0]?.text ?? "")).toEqual(answer);
+    expect(JSON.parse(r.content?.[0]?.text ?? "")).toEqual(answer);
     expect(r.structuredContent).toEqual(answer);
   });
 });
