@@ -79,8 +79,9 @@ jobs:
         run: bun test
 
       # The version's CHANGELOG section is the tag message when the bump
-      # commit has the script (a version with no section fails here, before
-      # any tag exists); the default from release-target.ts otherwise.
+      # commit has the script; the default from release-target.ts otherwise.
+      # A version with no section already failed `bun test` above
+      # (scripts/release-notes.test.ts), before any tag exists.
       - name: Tag message from the changelog
         if: ${{ steps.target.outputs.create == 'true' && hashFiles('scripts/release-notes.ts') != '' }}
         env:
