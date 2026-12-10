@@ -32,8 +32,8 @@ export function changelogSections(changelog: string): ChangelogSection[] {
     });
   };
   let fenced = false;
-  for (const line of changelog.split("\n")) {
-    if (line.startsWith("```")) fenced = !fenced;
+  for (const line of changelog.split(/\r?\n/)) {
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
     if (!fenced && line.startsWith("## ")) {
       close();
       const match = HEADING.exec(line);

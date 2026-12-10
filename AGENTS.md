@@ -78,8 +78,9 @@ are made from that output.
   makes it a real note: one summary line, **Who should upgrade**, and
   `Breaking` and migration notes, each said explicitly even when the answer
   is none. `scripts/release-notes.test.ts` fails CI when `package.json`'s
-  version has no section.
-- The tag's message is that section (the release workflow tags the merge
+  version has no section, and when a section from 0.22.0 on lacks the
+  **Who should upgrade** line or a word on what breaks.
+- The tag's message is that section (the release workflow tags the bump commit
   with it), and the GitHub release takes the same text. A bump tagged by hand
   uses `bun scripts/release-notes.ts X.Y.Z > notes.txt && git tag -a vX.Y.Z
   --cleanup=verbatim -F notes.txt <bump sha>`: git's default cleanup deletes

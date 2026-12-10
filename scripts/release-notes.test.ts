@@ -2,16 +2,8 @@ import { expect, test } from "bun:test";
 import { changelogSections, cli, releaseNotes } from "./release-notes.ts";
 
 const ROOT = `${import.meta.dir}/..`;
-const SEMVER = /^\d+\.\d+\.\d+$/;
-
-const compare = (a: string, b: string): number => {
-  const [x, y] = [a.split(".").map(Number), b.split(".").map(Number)];
-  for (let i = 0; i < 3; i++) {
-    const d = (x[i] ?? 0) - (y[i] ?? 0);
-    if (d !== 0) return d;
-  }
-  return 0;
-};
+// The versions scripts/release-target.ts accepts, prereleases included.
+const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
 const changelog = await Bun.file(`${ROOT}/CHANGELOG.md`).text();
 const { version } = (await Bun.file(`${ROOT}/package.json`).json()) as { version: string };
@@ -26,17 +18,26 @@ test("package.json's version has release notes in CHANGELOG.md", () => {
 test("CHANGELOG.md headings are Unreleased first, then dated versions, newest first", () => {
   const sections = changelogSections(changelog);
   const released = sections.filter((s) => s.version !== "Unreleased");
-  expect(sections.findIndex((s) => s.version === "Unreleased")).toBeLessThanOrEqual(0);
+  const unreleased = sections.flatMap((s, i) => (s.version === "Unreleased" ? [i] : []));
+  expect(unreleased.length <= 1 && (unreleased[0] ?? 0) === 0).toBe(true);
   for (const s of released) {
     expect(s.version).toMatch(SEMVER);
     expect(s.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(s.body.length).toBeGreaterThan(0);
   }
-  for (let i = 1; i < released.length; i++) {
-    const [newer, older] = [released[i - 1], released[i]];
-    if (newer === undefined || older === undefined) continue;
-    expect(compare(newer.version, older.version)).toBeGreaterThan(0);
-  }
+  released.slice(1).forEach((older, i) => {
+    expect(Bun.semver.order(released[i]?.version ?? "", older.version)).toBe(1);
+  });
+});
+
+// AGENTS.md "Docs discipline": from 0.22.0 on, every release says who should
+// upgrade and says what breaks, even when nothing does.
+test("releases from 0.22.0 on say who should upgrade and what breaks", () => {
+  const missing = changelogSections(changelog)
+    .filter((s) => s.version !== "Unreleased" && Bun.semver.order(s.version, "0.22.0") >= 0)
+    .filter((s) => !/\*\*Who should upgrade/i.test(s.body) || !/breaking/i.test(s.body))
+    .map((s) => s.version);
+  expect(missing).toEqual([]);
 });
 
 test("releaseNotes returns a section's body and null for a missing or empty one", () => {
@@ -66,6 +67,12 @@ test("a ## line inside a fenced code block does not start a section", () => {
   const text = "## 1.0.0 (2026-01-01)\n\nFirst.\n\n```md\n## not a heading\n```\n\nAfter.\n";
   expect(releaseNotes(text, "1.0.0")).toBe("First.\n\n```md\n## not a heading\n```\n\nAfter.");
   expect(changelogSections(text)).toHaveLength(1);
+});
+
+test("indented, tilde and CRLF fences are still fences", () => {
+  const text = "## 1.0.0 (2026-01-01)\r\n\r\n- a\r\n  ~~~\r\n  ## not a heading\r\n  ~~~\r\n";
+  expect(changelogSections(text)).toHaveLength(1);
+  expect(releaseNotes(text, "1.0.0")).toBe("- a\n  ~~~\n  ## not a heading\n  ~~~");
 });
 
 test("the script prints the current version's notes", () => {

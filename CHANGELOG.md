@@ -327,7 +327,7 @@ postgresCallLog prunes its table: rows older than keepDays (7 to 3650) are delet
 
 Breaking: usageSlice requires callLog.retention ({ keepDays } or null) and postgresCallLog requires retention (plus clock when not null). null keeps 0.13 behaviour. Printed configs gain usage.callLog.retention. A table you name needs a unique id and an index on created_at.
 
-## 0.13.1 (2026-11-19)
+## 0.13.1 (2026-11-18)
 
 an unreachable auth server is a JWKS failure
 
@@ -656,7 +656,7 @@ Breaking (0.x minor):
 - Wrapper callers can now get ERR_ROOTSTOCK_MIG_ISOLATION (non read-committed
   default isolation).
 
-## 0.4.0 (2026-10-22)
+## 0.4.0 (2026-10-23)
 
 #30 contract follow-ups (0.x minor bump, breaking text/order changes). Slice parsers share one core: unknown keys are refused first, non-objects refuse with 'must be an object', NaN/Infinity print as-is. Transactor: ERR_ROOTSTOCK_* error codes, TransactorHooks (onWait, onRollback), and an unclaimed failed savepoint now fails its scope.
 
@@ -670,7 +670,7 @@ W4 Stage A (db, migrate, concurrency, config). 0.x minor: new subpaths ./db, ./m
 (additive), so consumer goldens can name the data-layer modules before they
 exist.
 
-## 0.2.0 (2026-10-14)
+## 0.2.0 (2026-10-15)
 
 retry and slack (W3)
 
@@ -684,7 +684,7 @@ goldens on the release candidate.
 
 transport.retry and transport.slack capability ids (additive)
 
-## 0.1.0 (2026-10-12)
+## 0.1.0 (2026-10-13)
 
 first shared capabilities
 
