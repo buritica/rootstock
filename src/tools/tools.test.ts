@@ -80,6 +80,17 @@ describe("registerGraphTools", () => {
     }
   });
 
+  test("resolve and history output schemas take the untrusted tier, retrieval tools the full one", () => {
+    const { server, seen } = fake();
+    registerGraphTools(server, { prefix: "lib", tools: ["read", "history"], deps });
+    const schema = (n: string) => seen.find((s) => s.name === n)?.config.outputSchema as z.ZodType;
+    const keysOnly = { entries: [], untrusted: { fields: [], notice: "n" } };
+    expect(schema("lib_history").safeParse(keysOnly).success).toBe(true);
+    expect(
+      schema("lib_read").safeParse({ entity: {}, untrusted: keysOnly.untrusted }).success,
+    ).toBe(false);
+  });
+
   test("a changed description changes the descriptions version", () => {
     const a = registerGraphTools(fake().server, { prefix: "lib", tools: ["search"], deps });
     const b = registerGraphTools(fake().server, {

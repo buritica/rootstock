@@ -344,6 +344,17 @@ const TIER: Partial<Record<ToolName, EnvelopeTier>> = {
   history: "untrusted",
 };
 
+/** The envelope part of a tool's output schema at its tier: the untrusted tier may leave out the retrieval fields. */
+const envelopeSchema = (tier: EnvelopeTier) =>
+  tier === "full"
+    ? ENVELOPE_SCHEMA
+    : {
+        ...ENVELOPE_SCHEMA,
+        citations: ENVELOPE_SCHEMA.citations.optional(),
+        coverage: ENVELOPE_SCHEMA.coverage.optional(),
+        truncated: ENVELOPE_SCHEMA.truncated.optional(),
+      };
+
 /** The field a not-found answer leaves null, per tool. */
 const SUBJECT: Partial<Record<ToolName, string>> = {
   read: "entity",
@@ -410,9 +421,13 @@ export interface PackOptions {
   readonly deps: PackDeps;
   readonly extend?: Partial<Record<ToolName, ToolExtension>>;
   /**
-   * Hears an answer that broke the envelope; the answer is still served. Pass
-   * the app's logger in production. Without it the call fails, which is what
-   * tests want.
+   * Hears an answer that broke the envelope; the handler still returns it.
+   * Pass the app's logger in production. Without it the call fails, which is
+   * what tests want. The MCP SDK then checks the answer against the tool's
+   * output schema, which types the envelope: a broken envelope field
+   * (citations, coverage, truncated, untrusted) still fails the call there,
+   * so only problems that schema cannot see (a malformed untrusted path, say)
+   * are served.
    */
   readonly onEnvelopeViolation?: (tool: string, problems: readonly string[]) => void;
 }
@@ -456,7 +471,7 @@ export function registerGraphTools(
       {
         description,
         inputSchema: z.object({ ...core, ...(ext.inputs ?? {}) }),
-        outputSchema: z.looseObject({ ...OUTPUTS[tool], ...ENVELOPE_SCHEMA }),
+        outputSchema: z.looseObject({ ...OUTPUTS[tool], ...envelopeSchema(TIER[tool] ?? "full") }),
         annotations: {
           readOnlyHint: true,
           destructiveHint: false,

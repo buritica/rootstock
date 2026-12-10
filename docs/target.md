@@ -403,7 +403,11 @@ above, per tier, with named exemptions for an app's legacy fields),
 client). Each check reads the answer as the client gets it, after one JSON
 round trip. Every registered answer is checked at run time too: a broken one
 fails the call, or, when the app passes `onEnvelopeViolation` (production),
-is reported there and still served. Descriptions are hashed:
+is reported there and returned. The output schema types the envelope at the
+tool's tier, so the SDK still fails a call whose envelope fields have the
+wrong shape; what is served is an answer whose problem the schema cannot see
+(a malformed untrusted path, say). `resolve` and `history` are checked, and
+typed, at the untrusted tier. Descriptions are hashed:
 `registerGraphTools` returns `descriptionsVersion`, and the app records it
 with every eval run. Descriptions steer the agent, so a description change
 is measured like a ranking change, and so is any extension that can change

@@ -19,10 +19,15 @@ section becomes a release is in AGENTS.md, "Docs discipline".
   `{"error": "<kind>/<slug> not found"}` (it answered a null subject).
   Breaking for a client that read `entity: null`; the call log and metrics now
   count a not-found as not ok. `resolve` and `history` are checked at the
-  `untrusted` tier, the rest at `full`. `resolve` lists at most 5 candidates
+  `untrusted` tier, the rest at `full`, and their output schemas follow. `resolve` lists at most 5 candidates
   and says so in `truncated.candidates`. `registerGraphTools` takes
-  `onEnvelopeViolation` to report a broken answer and still serve it; without
-  it the call fails, as before. Output schemas type the envelope and leave the
+  `onEnvelopeViolation` to report a broken answer and return it (the output
+  schema still fails a call whose envelope fields have the wrong shape);
+  without it the call fails, as before. Breaking for an extension (`replace`,
+  `appFields`) whose answer has no `coverage` or its own notice text: it now
+  fails the check. Expect consumer goldens over tool answers to change
+  (citations deduped, capped and reordered; `truncated.citations` on every
+  answer). Output schemas type the envelope and leave the
   tool's own fields open.
 - New subpath `tools/conformance`: `checkCitations`, `checkExtension`,
   `runConformance` (and `checkEnvelope`).
