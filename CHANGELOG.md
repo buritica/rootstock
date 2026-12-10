@@ -7,9 +7,19 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+## 0.24.0 (2026-12-10)
+
+The holder's half of the push door (`source/push`), for a process that reads
+a source only it can reach and pushes to an app's push door.
+
+**Who should upgrade:** a holder process that pushes records or listings to
+an app's `receivePush`/`receiveManifest`. Other apps get nothing new.
+
+**Breaking:** none. No migration.
+
 ### Added
 
-- `source/push` (new subpath): the holder's half of the push door.
+- `source/push` (#93) (new subpath): the holder's half of the push door.
   `createPushClient` sends records (`pushRecords`) and the complete listing
   (`pushManifest`, with `emptied` and extra listing fields) to an app's
   `receivePush`/`receiveManifest`, never throws, and answers each failure as
