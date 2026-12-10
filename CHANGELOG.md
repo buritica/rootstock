@@ -7,6 +7,21 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+## 0.26.0 (2026-12-10)
+
+One result envelope for MCP tools, settled for the tools an app owns as well
+as the pack's, and a conformance kit (`tools/conformance`).
+
+**Who should upgrade:** apps adding the envelope to their own tools, and any app
+that registers the pack's tools (`registerGraphTools`). Apps that use neither get nothing new.
+
+**Breaking:** yes, for pack callers: a registered pack tool answers a
+not-found as `isError`; an extension answer without `coverage` now fails the
+check; citations are deduped, capped and reordered, so goldens over tool
+answers change. Type-only: `checkEnvelope` takes any `object`. No migration.
+
+### Changed and added
+
 - `tools`: the envelope (target §7) settled for app-owned tools as well as the
   pack's. Builders `shapeCitations`, `untrusted`, `emptyEnvelope`, and
   `RESERVED_NAMES`, `ENVELOPE_SCHEMA`. Citations are deduped and capped
@@ -24,8 +39,8 @@ section becomes a release is in AGENTS.md, "Docs discipline".
   `onEnvelopeViolation` to report a broken answer and return it (the output
   schema still fails a call whose envelope fields have the wrong shape);
   without it the call fails, as before. Breaking for an extension (`replace`,
-  `appFields`) whose answer has no `coverage` or its own notice text: it now
-  fails the check. Expect consumer goldens over tool answers to change
+  `appFields`) whose answer has no `coverage`, or an empty notice: it now
+  fails the check (the app's own notice text is now allowed). Expect consumer goldens over tool answers to change
   (citations deduped, capped and reordered; `truncated.citations` on every
   answer). Output schemas type the envelope and leave the
   tool's own fields open.
