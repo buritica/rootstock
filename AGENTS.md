@@ -62,6 +62,38 @@ never a moved tag. Consumers exact-pin the npm version and install with
 `--frozen-lockfile`. While on 0.x, a breaking change bumps the minor version
 and says so in the release notes.
 
+### Docs discipline
+
+A PR is not done until its docs are. Reviewers and gates treat a missing doc
+change like a failing test.
+
+`CHANGELOG.md` is the one home for release notes. `bun scripts/release-notes.ts
+X.Y.Z` prints a version's section; the tag message and the GitHub release body
+are made from that output.
+
+- A PR that changes what a consumer sees (a new export or subpath, a
+  behaviour change, a migration, a new peer) adds a line under
+  `## Unreleased`.
+- The version-bump PR renames `## Unreleased` to `## X.Y.Z (YYYY-MM-DD)` and
+  makes it a real note: one summary line, **Who should upgrade**, and
+  `Breaking` and migration notes, each said explicitly even when the answer
+  is none. `scripts/release-notes.test.ts` fails CI when `package.json`'s
+  version has no section, and when a section from 0.22.0 on lacks the
+  **Who should upgrade** line or a word on what breaks.
+- The tag's message is that section (the release workflow tags the bump commit
+  with it), and the GitHub release takes the same text. A bump tagged by hand
+  uses `bun scripts/release-notes.ts X.Y.Z > notes.txt && git tag -a vX.Y.Z
+  --cleanup=verbatim -F notes.txt <bump sha>`: git's default cleanup deletes
+  the `###` headings. Tags up to v0.22.0 predate this rule and carry shorter
+  messages.
+- Any PR that changes a public surface (an export, a subpath, an event or
+  error code, a config key, a migration, a peer range) updates the README
+  (its Capabilities row, `next` until released), this file when a rule
+  changes, and the affected docs (`docs/target.md` for the target layers) in
+  the same PR.
+- When code moves here from an app, that app's adoption PR updates its
+  "Shared code from rootstock" table.
+
 ## Agents
 
 Build agents run review/simplify passes inline, never spawn agents, never

@@ -36,6 +36,7 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      changelog: ${{ steps.filter.outputs.changelog }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
@@ -49,6 +50,10 @@ jobs:
               - '!**/*.md'
               - '!LICENSE'
               - '!.editorconfig'
+            # CHANGELOG.md is read by tests (release notes, hygiene), so a
+            # changelog-only PR still runs `test`.
+            changelog:
+              - 'CHANGELOG.md'
 
   lint:
     needs: changes
@@ -66,7 +71,7 @@ jobs:
 
   test:
     needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: ${{ needs.changes.outputs.code == 'true' || needs.changes.outputs.changelog == 'true' }}
     uses: ./.github/workflows/reusable-setup.yml
     with:
       command: "bun test"
