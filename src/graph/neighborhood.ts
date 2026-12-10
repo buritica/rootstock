@@ -6,13 +6,13 @@
  * takes the autocommit `Sql` (or a transaction's) and runs read-only.
  */
 import type { Sql } from "../db/index.ts";
-import { type Fragment, sql, trusted } from "../retrieval/index.ts";
+import { type Fragment, sql, type Trusted, trusted } from "../retrieval/index.ts";
 import { type Citation, citationsFor, type EntityView } from "./read.ts";
 import { type GraphSpec, graphSpec, table } from "./schema.ts";
 import { iso, parseJson } from "./sql.ts";
 import type { EntityKey } from "./write.ts";
 
-type Attrs = Readonly<Record<string, unknown>>;
+type Attrs = EntityView["attrs"];
 
 export interface NeighborhoodNode {
   readonly id: string;
@@ -52,22 +52,15 @@ export interface NeighborhoodOptions {
   readonly nodeAttrs?: readonly string[];
 }
 
-function ids(values: readonly string[]): string {
-  return JSON.stringify(values);
+/** The ids as a uuid set, bound as one JSON array. */
+function inIds(values: readonly string[]): Fragment {
+  return sql`(SELECT (jsonb_array_elements_text(${JSON.stringify(values)}::text::jsonb))::uuid)`;
 }
 
-const IN_IDS = (param: string) =>
-  `(SELECT (jsonb_array_elements_text(${param}::text::jsonb))::uuid)`;
-
-/** `alias.attrs` narrowed to the keys in the JSON array bound at `param`, as text. */
-function pickedAttrs(alias: string, param: string): string {
-  return `(SELECT coalesce(jsonb_object_agg(k, ${alias}.attrs -> k) FILTER (WHERE ${alias}.attrs ? k), '{}'::jsonb)
-             FROM jsonb_array_elements_text(${param}::text::jsonb) k)::text`;
-}
-
-/** The same narrowing as a fragment, the keys bound as one JSON value. */
-function pickedAttrsFragment(alias: string, keys: string): Fragment {
-  return sql`(SELECT coalesce(jsonb_object_agg(k, ${trusted(alias)}.attrs -> k) FILTER (WHERE ${trusted(alias)}.attrs ? k), '{}'::jsonb)
+/** `alias.attrs` narrowed to the keys in the JSON array `keys`, as text. */
+function pickedAttrs(alias: string, keys: string): Fragment {
+  const a = trusted(alias);
+  return sql`(SELECT coalesce(jsonb_object_agg(k, ${a}.attrs -> k) FILTER (WHERE ${a}.attrs ? k), '{}'::jsonb)
                 FROM jsonb_array_elements_text(${keys}::text::jsonb) k)::text`;
 }
 
@@ -104,13 +97,11 @@ export async function neighborhood(
     throw new Error("neighborhood: maxNodes is a positive integer");
   }
   const keys = checkKeys("neighborhood", opts.nodeAttrs);
-  const E = table(spec, "entities");
-  const R = table(spec, "relationships");
-  const [root] = await db.unsafe<NodeRow>(
-    `SELECT id, kind, slug, name, ${pickedAttrs("e", "$2")} AS attrs
-       FROM ${E} e WHERE e.id = $1::uuid AND e.archived_at IS NULL`,
-    [rootId, keys],
-  );
+  const E = trusted(table(spec, "entities"));
+  const R = trusted(table(spec, "relationships"));
+  const rootQ = sql`SELECT id, kind, slug, name, ${pickedAttrs("e", keys)} AS attrs
+       FROM ${E} e WHERE e.id = ${rootId}::uuid AND e.archived_at IS NULL`;
+  const [root] = await db.unsafe<NodeRow>(rootQ.text, rootQ.params);
   if (!root) return { rootId, nodes: [], edges: [], truncated: false };
   const nodes: NeighborhoodNode[] = [toNode(root, 0)];
   const seen = new Set([root.id]);
@@ -119,17 +110,15 @@ export async function neighborhood(
   for (let d = 1; d <= opts.depth && frontier.length > 0 && !truncated; d++) {
     const room = opts.maxNodes - nodes.length;
     // One past the room left, so "there was more" is read off the rows.
-    const rows = await db.unsafe<NodeRow>(
-      `WITH near AS (
-         SELECT r.target_id AS id FROM ${R} r WHERE r.archived_at IS NULL AND r.source_id IN ${IN_IDS("$1")}
+    const hop = sql`WITH near AS (
+         SELECT r.target_id AS id FROM ${R} r WHERE r.archived_at IS NULL AND r.source_id IN ${inIds(frontier)}
          UNION
-         SELECT r.source_id FROM ${R} r WHERE r.archived_at IS NULL AND r.target_id IN ${IN_IDS("$1")})
-       SELECT e.id, e.kind, e.slug, e.name, ${pickedAttrs("e", "$3")} AS attrs
+         SELECT r.source_id FROM ${R} r WHERE r.archived_at IS NULL AND r.target_id IN ${inIds(frontier)})
+       SELECT e.id, e.kind, e.slug, e.name, ${pickedAttrs("e", keys)} AS attrs
          FROM near JOIN ${E} e ON e.id = near.id AND e.archived_at IS NULL
-        WHERE e.id NOT IN ${IN_IDS("$2")}
-        ORDER BY e.slug, e.id LIMIT $4`,
-      [ids(frontier), ids([...seen]), keys, room + 1],
-    );
+        WHERE e.id NOT IN ${inIds([...seen])}
+        ORDER BY e.slug, e.id LIMIT ${room + 1}`;
+    const rows = await db.unsafe<NodeRow>(hop.text, hop.params);
     if (rows.length > room) truncated = true;
     frontier = [];
     for (const row of rows.slice(0, room)) {
@@ -152,7 +141,10 @@ function toNode(row: NodeRow, distance: number): NeighborhoodNode {
   };
 }
 
-async function edgesAmong(db: Sql, R: string, nodeIds: string[]): Promise<NeighborhoodEdge[]> {
+async function edgesAmong(db: Sql, R: Trusted, nodeIds: string[]): Promise<NeighborhoodEdge[]> {
+  const q = sql`SELECT r.id, r.source_id, r.target_id, r.rel_type, r.role, r.attrs::text AS attrs FROM ${R} r
+      WHERE r.archived_at IS NULL AND r.source_id IN ${inIds(nodeIds)} AND r.target_id IN ${inIds(nodeIds)}
+      ORDER BY r.created_at, r.id`;
   const rows = await db.unsafe<{
     id: string;
     source_id: string;
@@ -160,12 +152,7 @@ async function edgesAmong(db: Sql, R: string, nodeIds: string[]): Promise<Neighb
     rel_type: string;
     role: string | null;
     attrs: string;
-  }>(
-    `SELECT r.id, r.source_id, r.target_id, r.rel_type, r.role, r.attrs::text AS attrs FROM ${R} r
-      WHERE r.archived_at IS NULL AND r.source_id IN ${IN_IDS("$1")} AND r.target_id IN ${IN_IDS("$1")}
-      ORDER BY r.created_at, r.id`,
-    [ids(nodeIds)],
-  );
+  }>(q.text, q.params);
   return rows.map((r) => ({
     id: r.id,
     sourceId: r.source_id,
@@ -255,7 +242,7 @@ export async function incidentEdges(
       SELECT id, rel_type, role, attrs, created_at, n_id, n_kind, n_slug, n_name, n_attrs FROM (
         SELECT r.id, r.rel_type, r.role, r.attrs::text AS attrs, ${trusted(iso("r.created_at"))} AS created_at,
                e.id AS n_id, e.kind AS n_kind, e.slug AS n_slug, e.name AS n_name,
-               ${pickedAttrsFragment("e", keys)} AS n_attrs,
+               ${pickedAttrs("e", keys)} AS n_attrs,
                row_number() OVER (PARTITION BY r.rel_type${partition}
                                   ORDER BY ${order}r.created_at DESC, r.id) AS rn,
                (${cap}) AS cap
