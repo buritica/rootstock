@@ -53,14 +53,22 @@ export function releaseNotes(changelog: string, version: string): string | null 
   return section && section.body.length > 0 ? section.body : null;
 }
 
+export type CliResult = { readonly code: 0 | 1; readonly stdout: string; readonly stderr: string };
+
+/** The CLI: `version` defaults to package.json's. */
+export function cli(changelog: string, version: string): CliResult {
+  const notes = releaseNotes(changelog, version);
+  return notes === null
+    ? { code: 1, stdout: "", stderr: `CHANGELOG.md has no release notes for ${version}\n` }
+    : { code: 0, stdout: `${notes}\n`, stderr: "" };
+}
+
 if (import.meta.main) {
   const root = `${import.meta.dir}/..`;
   const version =
     Bun.argv[2] ?? ((await Bun.file(`${root}/package.json`).json()) as { version: string }).version;
-  const notes = releaseNotes(await Bun.file(`${root}/CHANGELOG.md`).text(), version);
-  if (notes === null) {
-    process.stderr.write(`CHANGELOG.md has no release notes for ${version}\n`);
-    process.exit(1);
-  }
-  process.stdout.write(`${notes}\n`);
+  const result = cli(await Bun.file(`${root}/CHANGELOG.md`).text(), version);
+  process.stdout.write(result.stdout);
+  process.stderr.write(result.stderr);
+  process.exit(result.code);
 }

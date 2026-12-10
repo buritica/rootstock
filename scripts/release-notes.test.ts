@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { changelogSections, releaseNotes } from "./release-notes.ts";
+import { changelogSections, cli, releaseNotes } from "./release-notes.ts";
 
 const ROOT = `${import.meta.dir}/..`;
 const SEMVER = /^\d+\.\d+\.\d+$/;
@@ -45,4 +45,20 @@ test("releaseNotes returns a section's body and null for a missing or empty one"
   expect(releaseNotes(text, "1.0.0")).toBe("First.");
   expect(releaseNotes(text, "Unreleased")).toBeNull();
   expect(releaseNotes(text, "0.9.0")).toBeNull();
+});
+
+test("cli prints the notes and exits 0, or says why on stderr and exits 1", () => {
+  const text = "## 1.0.0 (2026-01-01)\n\nFirst.\n";
+  expect(cli(text, "1.0.0")).toEqual({ code: 0, stdout: "First.\n", stderr: "" });
+  expect(cli(text, "2.0.0")).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: "CHANGELOG.md has no release notes for 2.0.0\n",
+  });
+});
+
+test("the script prints the current version's notes", () => {
+  const run = Bun.spawnSync(["bun", `${import.meta.dir}/release-notes.ts`, version]);
+  expect(run.exitCode).toBe(0);
+  expect(run.stdout.toString()).toBe(`${releaseNotes(changelog, version)}\n`);
 });
