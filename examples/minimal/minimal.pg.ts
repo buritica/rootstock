@@ -141,18 +141,18 @@ describe("day one", () => {
     await expect(
       tx.begin((t: TxSql) =>
         w.apply(t, ACTOR, [
-          { op: "upsertEntity", kind: "org", slug: "tool-library", name: "Tool Library" },
+          { op: "upsertEntity", kind: "person", slug: "dara-lindqvist", name: "Dara Lindqvist" },
           {
             op: "relate",
             source: { kind: "person", slug: "ines-okafor" },
-            target: { kind: "org", slug: "tool-library" },
-            relType: "AFFILIATED_WITH",
+            target: { kind: "person", slug: "dara-lindqvist" },
+            relType: "RELATED_TO",
           },
         ]),
       ),
     ).rejects.toBeInstanceOf(WriteRefusedError);
-    // The refusal is whole: the org in the same call was not written.
-    expect(await count("entities", "slug = 'tool-library'")).toBe(0);
+    // The refusal is whole: the person in the same call was not written.
+    expect(await count("entities", "slug = 'dara-lindqvist'")).toBe(0);
     for (const op of [
       { op: "upsertEntity" as const, kind: "spaceship", slug: "x", name: "X" },
       {

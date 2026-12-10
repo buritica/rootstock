@@ -76,7 +76,7 @@ model; not in v0, where an edge rule does not see the actor):
 | `CHILD_OF` | Contained in; acyclic when the app sets `acyclicRule` | optional | no |
 | `INVOLVES` | A project or event has a person or org as a party (not an attendee) | optional | no |
 | `PARTICIPANT` | A person was present in an event or conversation | optional | yes |
-| `AFFILIATED_WITH` | A person belongs to an org | **required** | no |
+| `AFFILIATED_WITH` | A person belongs to an org; `role` says how when the source states it | optional | no |
 | `OWNED_BY` | Owned by a person or org | optional | no |
 | `IS_PLACE_FOR` | A place hosts X | optional | no |
 | `RELATED_TO` | A generic association no other edge states; never a workflow link | **required between two persons** | no |
@@ -84,7 +84,9 @@ model; not in v0, where an edge rule does not see the actor):
 | `ABOUT` | A record or event is about X; many per source (a single-subject rule is the app's writer policy) | optional | yes |
 | `DERIVED_FROM` | Provenance: extracted from this record. Optional; never means anything else | optional | yes |
 
-The write unit enforces the role rule. Each meaning was chosen from how the
+The write unit enforces the role rule. `AFFILIATED_WITH`'s role is optional
+because sources state affiliations without one (a structured "Company"
+field); a required role would drop those true facts on create. Each meaning was chosen from how the
 code that writes the term uses it in the apps that predate this target.
 
 ## 3. The write unit
@@ -458,3 +460,4 @@ numbered by its line:
 | D155 | The pull runner hands `load`, `tryRepoint` and `planLoad` the savepoint's `Sql` handle (additive, next release) | Yes |
 | D156 | The new layers stayed unexported until this document was signed off; they are subpaths from the first wave 2 release | Yes |
 | D158 | The content hash both doors skip on covers every field a mapping reads (`contentHashOf` over title, body, url, updatedAt and meta), not the body alone; holders compute the same bytes | Yes |
+| D149 (amended 2026-12-10) | `AFFILIATED_WITH`'s role is optional, not required: sources state affiliations without one, and a required role dropped those true facts on create. `RELATED_TO` between two persons still requires one | Yes |
