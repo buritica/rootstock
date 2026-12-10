@@ -110,6 +110,7 @@ export async function neighborhood(
   for (let d = 1; d <= opts.depth && frontier.length > 0 && !truncated; d++) {
     const room = opts.maxNodes - nodes.length;
     // One past the room left, so "there was more" is read off the rows.
+    // ponytail: sorts every neighbor of the frontier (a hub's whole fan-in) to keep the first by slug; bound it if this read passes 100 ms p95 on a hub
     const hop = sql`WITH near AS (
          SELECT r.target_id AS id FROM ${R} r WHERE r.archived_at IS NULL AND r.source_id IN ${inIds(frontier)}
          UNION
