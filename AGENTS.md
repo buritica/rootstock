@@ -45,7 +45,10 @@ a new version, never a moved tag. Consumers exact-pin the npm version and
 install with `--frozen-lockfile`. While on 0.x, a breaking change bumps the
 minor version and says so in the release notes.
 
-### Release notes and docs
+### Docs discipline
+
+A PR is not done until its docs are. Reviewers and gates treat a missing doc
+change like a failing test.
 
 `CHANGELOG.md` is the one home for release notes; the tag message and the
 GitHub release are printed from it (`bun scripts/release-notes.ts X.Y.Z`).
@@ -62,10 +65,13 @@ GitHub release are printed from it (`bun scripts/release-notes.ts X.Y.Z`).
   merge or someone tags by hand (`bun scripts/release-notes.ts X.Y.Z >
   notes.txt && git tag -a vX.Y.Z -F notes.txt <bump sha>`). The GitHub
   release takes the same text.
-- The same PR that adds or changes a subpath updates its row in the README's
-  Capabilities table (`next` until released) and, for the target layers,
-  `docs/target.md`. When code moves here from an app, that app's agent docs
-  say so in its adoption PR.
+- Any PR that changes a public surface (an export, a subpath, an event or
+  error code, a config key, a migration, a peer range) updates the README
+  (its Capabilities row, `next` until released), this file when a rule
+  changes, and the affected docs (`docs/target.md` for the target layers) in
+  the same PR.
+- When code moves here from an app, that app's adoption PR updates its
+  "Shared code from rootstock" table.
 
 ## Agents
 
