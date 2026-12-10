@@ -145,6 +145,27 @@ describe("pushRecords", () => {
     });
   });
 
+  test("a local bug is rejected before any request, never reported as unreachable", async () => {
+    const bad = harness(() => json({ results: [] }), { baseUrl: "not a url" });
+    expect(await bad.client.pushRecords("n", [record("a")])).toMatchObject({
+      ok: false,
+      kind: "rejected",
+    });
+    expect(bad.sent).toHaveLength(0);
+    const { client, sent } = harness(() => json({ results: [] }));
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    expect(await client.pushRecords("n", [{ ...record("a"), meta: cyclic }])).toMatchObject({
+      ok: false,
+      kind: "rejected",
+    });
+    expect(await client.pushRecords("n", [{ ...record("a"), meta: { n: 1n } }])).toMatchObject({
+      ok: false,
+      kind: "rejected",
+    });
+    expect(sent).toHaveLength(0);
+  });
+
   test("a 2xx of the wrong shape is invalid, never read optimistically", async () => {
     const a = harness(() => json({ ok: true }));
     expect(await a.client.pushRecords("n", [record("a")])).toMatchObject({ kind: "invalid" });

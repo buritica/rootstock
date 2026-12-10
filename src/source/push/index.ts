@@ -24,7 +24,8 @@
  *   - `"invalid"`: a 2xx whose body is not the contract's shape. The app is
  *     another service; a wrong shape is a failure, never read optimistically.
  *   - `"rejected"`: refused locally, before any request (a batch over the
- *     ceilings, `emptied` with entries).
+ *     ceilings, `emptied` with entries, a `baseUrl` that does not parse, a
+ *     payload that does not serialize). Sending it again cannot help.
  *
  * BATCHING IS THE CALLER'S. A batch over the ceilings is refused locally
  * rather than spending a round trip to be told 413, but it is not split: only
@@ -97,7 +98,11 @@ export type ManifestOutcome =
     }
   | PushFailure;
 
-/** The verdict words of the contract, counted even when zero. */
+/**
+ * The verdict words of the push contract, counted even when zero.
+ * rootstock's own receiver (`receivePush`) answers four of them, never
+ * `skipped`; `skipped` is for a receiver that declines a record on purpose.
+ */
 export const PUSH_STATUSES = ["indexed", "unchanged", "skipped", "retry", "error"] as const;
 
 export interface PushClientOptions {
@@ -109,7 +114,11 @@ export interface PushClientOptions {
   readonly http: (url: string, init: RequestInit) => Promise<Response>;
   /** A signal that aborts after `ms` (the platform's timeout signal). */
   readonly timeoutSignal: (ms: number) => RequestInit["signal"];
-  /** The app's ceilings, checked before sending. Default 200 records and 8 MiB of bodies. */
+  /**
+   * The app's ceilings, checked before sending. Default 200 records and 8 MiB
+   * of `body` text (UTF-8 bytes). Titles, meta and the JSON envelope are not
+   * counted, so an app whose ceiling is on the whole request needs headroom.
+   */
   readonly limits?: { readonly maxRecords: number; readonly maxBodyBytes: number };
   /**
    * The bound on a records push for `n` records. A push is no fast request:
@@ -242,7 +251,11 @@ function emptyCounts(): Record<string, number> {
   return Object.fromEntries(PUSH_STATUSES.map((s) => [s, 0]));
 }
 
-/** The app's per-record verdicts; an entry without a string id and status is dropped. */
+/**
+ * The app's per-record verdicts. An entry without a string id and status is
+ * dropped and counted nowhere: a caller that must know every record got a
+ * verdict compares the ids it sent with `results`.
+ */
 function readVerdicts(raw: readonly unknown[]): {
   results: RecordVerdict[];
   counts: Record<string, number>;
@@ -300,15 +313,26 @@ export function createPushClient(o: PushClientOptions): PushClient {
     payload: unknown,
     timeoutMs: number,
   ): Promise<{ ok: true; body: unknown } | PushFailure> => {
+    // Built before the request: a bad baseUrl or a payload that will not
+    // serialize (a BigInt or a cycle in `meta`) is the caller's bug, and must
+    // not read as `unreachable`, which a holder retries as an outage.
+    let url: string;
+    let body: string;
+    try {
+      url = urlOf(route);
+      body = JSON.stringify(payload);
+    } catch (err) {
+      return { ok: false, kind: "rejected", reason: messageOf(err) };
+    }
     let res: Response;
     try {
-      res = await o.http(urlOf(route), {
+      res = await o.http(url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           ...(o.token ? { Authorization: `Bearer ${o.token}` } : {}),
         },
-        body: JSON.stringify(payload),
+        body,
         signal: o.timeoutSignal(timeoutMs),
       });
     } catch (err) {
