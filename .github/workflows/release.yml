@@ -152,6 +152,13 @@ jobs:
             echo "dispatched ${TAG} but could not find its run; check the Actions tab."; exit 1
           fi
           echo "publish run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${run_id}"
+          # The dispatch prints the run's URL before the API can read the run
+          # (v0.24.0's watch got a 404 a second after dispatching): wait until
+          # it answers, then watch.
+          for wait in 2 5 10 20 30; do
+            gh run view "${run_id}" --repo "${GITHUB_REPOSITORY}" --json status >/dev/null 2>&1 && break
+            sleep "${wait}"
+          done
           gh run watch "${run_id}" --repo "${GITHUB_REPOSITORY}" --exit-status --interval 30
 
   publish:
