@@ -52,6 +52,23 @@ export interface DriveRecordMeta {
   readonly pageStarts?: PageStarts;
 }
 
+/** A record's `meta`: the file's description, how its body came out, and its anchors. */
+function recordMeta(
+  file: DriveFile,
+  content: DriveRecordMeta["content"],
+  anchors: { headings?: readonly DocHeading[]; pageStarts?: PageStarts | undefined } = {},
+) {
+  const { headings = [], pageStarts } = anchors;
+  return {
+    mimeType: file.mimeType,
+    ...(file.path === undefined ? {} : { path: file.path }),
+    ...(file.owners === undefined ? {} : { owners: file.owners }),
+    content,
+    ...(headings.length > 0 ? { headings } : {}),
+    ...(pageStarts === undefined ? {} : { pageStarts }),
+  } satisfies DriveRecordMeta;
+}
+
 export function driveConnector(o: DriveConnectorOptions): Connector {
   const surface = o.surface ?? "drive";
   if (o.roots.length === 0) throw new Error("drive connector: no roots");
@@ -86,26 +103,22 @@ export function driveConnector(o: DriveConnectorOptions): Connector {
         throw new Error(`drive read: ${ref.externalId} was not in this run's listing`);
       }
       const text = await o.client.getContent(file);
-      const unreadable = text === null && o.client.scanUnreadable(file);
-      const pageStarts = text === null ? undefined : o.client.getPageStarts(file);
-      const headings =
-        text !== null && (o.headings ?? true) && file.mimeType === GOOGLE_DOC_MIME
-          ? await o.client.getHeadings(file)
-          : [];
-      const meta: DriveRecordMeta = {
-        mimeType: file.mimeType,
-        ...(file.path === undefined ? {} : { path: file.path }),
-        ...(file.owners === undefined ? {} : { owners: file.owners }),
-        content: text !== null ? "text" : unreadable ? "unreadable" : "none",
-        ...(headings.length > 0 ? { headings } : {}),
-        ...(pageStarts === undefined ? {} : { pageStarts }),
-      };
+      const meta =
+        text === null
+          ? recordMeta(file, o.client.scanUnreadable(file) ? "unreadable" : "none")
+          : recordMeta(file, "text", {
+              pageStarts: o.client.getPageStarts(file),
+              headings:
+                (o.headings ?? true) && file.mimeType === GOOGLE_DOC_MIME
+                  ? await o.client.getHeadings(file)
+                  : [],
+            });
       const fields = {
         title: file.name,
         body: text ?? "",
         url: file.url,
         updatedAt: file.modifiedTime === "" ? null : file.modifiedTime,
-        meta: meta as unknown as Record<string, unknown>,
+        meta,
       };
       return { nativeId: ref.externalId, contentHash: contentHashOf(fields), ...fields };
     },

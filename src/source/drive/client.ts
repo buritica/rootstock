@@ -227,6 +227,17 @@ function toDriveFile(f: DriveApiFile): DriveFile {
   };
 }
 
+/** One file's resource url. */
+const fileUrl = (id: string) => `${DRIVE_FILES_URL}/${encodeURIComponent(id)}`;
+
+/** Sorts one listing page's entries into the folder page: folders by id and name, the rest as files. */
+function addEntries(page: DriveFolderPage, entries: readonly DriveApiFile[]): void {
+  for (const f of entries) {
+    if (f.mimeType === FOLDER_MIME) page.folders.push({ id: f.id, name: f.name });
+    else page.files.push(toDriveFile(f));
+  }
+}
+
 /** The raw bytes of an `alt=media` response, never string-coerced. */
 function toBytes(data: unknown, fileId: string, name: string): Uint8Array {
   if (data instanceof Uint8Array) return data;
@@ -309,7 +320,7 @@ export function createDriveClient(o: DriveClientOptions): DriveHttpClient {
   async function getById<T>(id: string, fields: string): Promise<T | null> {
     try {
       const res = await request<T>(`files.get ${id}`, {
-        url: `${DRIVE_FILES_URL}/${encodeURIComponent(id)}`,
+        url: fileUrl(id),
         params: { fields, supportsAllDrives: true },
       });
       return res.data;
@@ -344,10 +355,7 @@ export function createDriveClient(o: DriveClientOptions): DriveHttpClient {
           },
         },
       );
-      for (const f of res.data.files ?? []) {
-        if (f.mimeType === FOLDER_MIME) page.folders.push({ id: f.id, name: f.name });
-        else page.files.push(toDriveFile(f));
-      }
+      addEntries(page, res.data.files ?? []);
       const next = res.data.nextPageToken;
       if (next === undefined || next === "") return page;
       if (seenTokens.has(next)) {
@@ -362,7 +370,7 @@ export function createDriveClient(o: DriveClientOptions): DriveHttpClient {
 
   async function downloadBytes(file: DriveFile): Promise<Uint8Array> {
     const res = await request<ArrayBuffer>(`content ${file.id}`, {
-      url: `${DRIVE_FILES_URL}/${encodeURIComponent(file.id)}`,
+      url: fileUrl(file.id),
       params: { alt: "media", supportsAllDrives: true },
       responseType: "arraybuffer",
     });
@@ -389,6 +397,43 @@ export function createDriveClient(o: DriveClientOptions): DriveHttpClient {
   }
 
   /**
+   * Extract one downloaded PDF or OOXML file; a text-less PDF goes to the
+   * model reader. Null on a parse failure (logged, marked unreadable when
+   * permanent).
+   */
+  async function extractOffice(
+    file: DriveFile,
+    office: OfficeExtraction,
+    bytes: Uint8Array,
+  ): Promise<{ text: string; starts: number[] } | null> {
+    // pdf.js transfers (detaches) the buffer it parses, so the model gets a copy.
+    const forModel =
+      o.read !== undefined &&
+      file.mimeType === PDF_MIME &&
+      bytes.byteLength <= limits.maxScanPdfBytes
+        ? bytes.slice()
+        : undefined;
+    try {
+      const extracted = await office.extract(file.mimeType, bytes, {
+        maxUnpackedBytes: limits.maxUnpackedBytes,
+      });
+      if (extracted.text.trim() === "" && forModel !== undefined) {
+        return { text: await readScan(file.id, forModel), starts: [] };
+      }
+      return extracted;
+    } catch (extractErr) {
+      o.log?.logError("drive.content_extract_failed", extractErr, {
+        fileId: file.id,
+        mimeType: file.mimeType,
+      });
+      const permanent =
+        bytes.byteLength === 0 ? file.size === 0 : isPermanentExtractFailure(extractErr);
+      if (permanent) unreadable.add(file.id);
+      return null;
+    }
+  }
+
+  /**
    * PDF and OOXML: download, then extract. A file that will not parse is a
    * permanent property of one file, not a failed run, so it answers null
    * (logged at error level, marked unreadable only when the failure is
@@ -409,34 +454,9 @@ export function createDriveClient(o: DriveClientOptions): DriveHttpClient {
       unreadable.add(file.id);
       return null;
     }
-    const bytes = await downloadBytes(file);
-    let text: string;
-    let starts: number[];
-    // pdf.js transfers (detaches) the buffer it parses, so the model gets a copy.
-    const forModel =
-      o.read !== undefined &&
-      file.mimeType === PDF_MIME &&
-      bytes.byteLength <= limits.maxScanPdfBytes
-        ? bytes.slice()
-        : undefined;
-    try {
-      ({ text, starts } = await office.extract(file.mimeType, bytes, {
-        maxUnpackedBytes: limits.maxUnpackedBytes,
-      }));
-      if (text.trim() === "" && forModel !== undefined) {
-        text = await readScan(file.id, forModel);
-        starts = [];
-      }
-    } catch (extractErr) {
-      o.log?.logError("drive.content_extract_failed", extractErr, {
-        fileId: file.id,
-        mimeType: file.mimeType,
-      });
-      const permanent =
-        bytes.byteLength === 0 ? file.size === 0 : isPermanentExtractFailure(extractErr);
-      if (permanent) unreadable.add(file.id);
-      return null;
-    }
+    const extracted = await extractOffice(file, office, await downloadBytes(file));
+    if (extracted === null) return null;
+    const { text, starts } = extracted;
     if (text.length === 0) {
       o.log?.log("drive.content_extraction_empty", { fileId: file.id, mimeType: file.mimeType });
       return null;
@@ -567,12 +587,12 @@ export function createDriveClient(o: DriveClientOptions): DriveHttpClient {
         `content ${file.id}`,
         exportMime === undefined
           ? {
-              url: `${DRIVE_FILES_URL}/${encodeURIComponent(file.id)}`,
+              url: fileUrl(file.id),
               params: { alt: "media", supportsAllDrives: true },
               responseType: "text",
             }
           : {
-              url: `${DRIVE_FILES_URL}/${encodeURIComponent(file.id)}/export`,
+              url: `${fileUrl(file.id)}/export`,
               params: { mimeType: exportMime, supportsAllDrives: true },
               responseType: "text",
             },
@@ -631,7 +651,7 @@ export function createDriveClient(o: DriveClientOptions): DriveHttpClient {
       for (const folderId of exclude) {
         assertDriveFolderId(folderId, "exclusion");
         const res = await request<{ id?: string; mimeType?: string }>(`files.get ${folderId}`, {
-          url: `${DRIVE_FILES_URL}/${encodeURIComponent(folderId)}`,
+          url: fileUrl(folderId),
           params: { fields: "id,mimeType", supportsAllDrives: true },
         });
         if (res.data.mimeType !== FOLDER_MIME) {

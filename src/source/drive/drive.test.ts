@@ -12,12 +12,14 @@ import {
   driveConnector,
   driveRetryAfterMs,
   fetchTransport,
+  isDriveFileId,
   isInsufficientScopeError,
   isPermanentExtractFailure,
   isRateLimitReason,
   MAX_FOLDER_DEPTH,
   ModelReadLimitError,
   normalizeDriveUrl,
+  retryAfterHeader,
   walkDriveFolders,
 } from "./index.ts";
 
@@ -582,5 +584,166 @@ describe("driveConnector", () => {
     await expect(c.fetch({ externalId: "nope", cursor: null })).rejects.toThrow(
       /not in this run's listing/,
     );
+  });
+});
+
+describe("driveConnector meta", () => {
+  test("a PDF carries its page starts and no headings; an unreadable file says so", async () => {
+    const pdf = file({ id: "p", mimeType: PDF, name: "Deck" });
+    const scan = file({ id: "s", mimeType: PDF, name: "Scan" });
+    let headingCalls = 0;
+    const c = driveConnector({
+      roots: [{ folderId: "r", label: "R" }],
+      headings: false,
+      client: {
+        listFiles: async () => [pdf, scan, file({ id: "d" })],
+        getContent: async (f) => (f.id === "s" ? null : "text"),
+        getHeadings: async () => {
+          headingCalls += 1;
+          return [{ tabId: "t", headingId: "h", text: "x" }];
+        },
+        getPageStarts: (f) => (f.id === "p" ? { unit: "pages", starts: [0] } : undefined),
+        scanUnreadable: (f) => f.id === "s",
+      },
+    });
+    const [p, s, d] = (await c.list(null)).refs;
+    expect((await c.fetch(p as never)).meta).toEqual({
+      mimeType: PDF,
+      content: "text",
+      pageStarts: { unit: "pages", starts: [0] },
+    });
+    expect((await c.fetch(s as never)).meta).toEqual({ mimeType: PDF, content: "unreadable" });
+    expect((await c.fetch(d as never)).meta).toEqual({ mimeType: DOC, content: "text" });
+    expect(headingCalls).toBe(0);
+  });
+});
+
+describe("the edges a happy path never reaches", () => {
+  test("Retry-After is read off Headers, a plain object, and a header array", () => {
+    expect(retryAfterHeader(httpError(429, {}, { "retry-after": "4" }))).toBe("4");
+    expect(retryAfterHeader({ response: { headers: { "retry-after": "5" } } })).toBe("5");
+    expect(retryAfterHeader({ response: { headers: { "retry-after": ["6", "9"] } } })).toBe("6");
+    expect(retryAfterHeader({ response: { headers: { "retry-after": 7 } } })).toBeNull();
+    expect(retryAfterHeader({ response: {} })).toBeNull();
+    expect(retryAfterHeader("boom")).toBeNull();
+  });
+
+  test("a rate-limit reason on the error's own list counts; junk entries are skipped", () => {
+    expect(isRateLimitReason({ errors: [null, "x", { reason: "rateLimitExceeded" }] })).toBe(true);
+    expect(isRateLimitReason({ errors: [{ reason: "notFound" }] })).toBe(false);
+    expect(isRateLimitReason(null)).toBe(false);
+  });
+
+  test("isDriveFileId accepts url-safe base64 only", () => {
+    expect(isDriveFileId("1AbC_d-9")).toBe(true);
+    expect(isDriveFileId("a'b")).toBe(false);
+    expect(isDriveFileId("")).toBe(false);
+  });
+
+  test("a media download that is not binary is refused, never guessed at", async () => {
+    const h = harness(() => "not bytes", {
+      office: { isOfficeMime: () => true, extract: async () => ({ text: "t", starts: [] }) },
+    });
+    await expect(h.client.getContent(file({ mimeType: PDF }))).rejects.toThrow(/non-buffer body/);
+  });
+
+  test("an office file whose text runs over the cap is logged, marked and bodyless", async () => {
+    const h = harness(() => new Uint8Array([1]).buffer, {
+      limits: { maxContentChars: 3 },
+      office: { isOfficeMime: () => true, extract: async () => ({ text: "four", starts: [] }) },
+    });
+    const pdf = file({ mimeType: PDF });
+    expect(await h.client.getContent(pdf)).toBeNull();
+    expect(h.client.scanUnreadable(pdf)).toBe(true);
+    expect(h.logs.map(([event]) => event)).toContain("drive.content_too_long");
+  });
+
+  test("a failed image read is counted; only an output overflow is remembered", async () => {
+    let fail: Error = new Error("503 from the model");
+    const h = harness(() => new Uint8Array([1]).buffer, {
+      read: async () => {
+        throw fail;
+      },
+    });
+    const png = file({ mimeType: "image/png" });
+    expect(await h.client.getContent(png)).toBeNull();
+    expect(h.client.scanUnreadable(png)).toBe(false);
+    fail = new ModelReadLimitError("too long");
+    expect(await h.client.getContent(png)).toBeNull();
+    expect(h.client.scanUnreadable(png)).toBe(true);
+    expect(h.client.takeModelReads()).toEqual({ drive_images_read_failed: 2 });
+  });
+
+  test("listFiles logs folders skipped by name and by exclusion", async () => {
+    const h = harness(
+      (req) =>
+        String(req.params.q).startsWith("'root'")
+          ? {
+              files: [
+                { id: "x", name: "X", mimeType: FOLDER, modifiedTime: "t" },
+                { id: "v", name: ".venv", mimeType: FOLDER, modifiedTime: "t" },
+              ],
+            }
+          : { files: [] },
+      { exclude: new Set(["x"]), skipFolderNames: new Set([".venv"]) },
+    );
+    expect(await h.client.listFiles({ folderId: "root", label: "Root" })).toEqual([]);
+    expect(h.client.unmatchedExclusions()).toEqual([]);
+    expect(h.logs).toContainEqual(["drive.folder_excluded", { folderId: "x", path: "X" }]);
+    expect(h.logs).toContainEqual([
+      "drive.folder_skipped_by_name",
+      { folderId: "v", path: ".venv" },
+    ]);
+  });
+
+  test("an exclusion that resolves to a folder passes and is logged", async () => {
+    const h = harness(() => ({ id: "x", mimeType: FOLDER }), { exclude: new Set(["x"]) });
+    await h.client.assertExclusionsResolve();
+    expect(h.logs).toContainEqual(["drive.exclusion_resolved", { folderId: "x" }]);
+  });
+
+  test("getFolder answers the folder, its parents when known, and null on 404", async () => {
+    const withParents = harness(() => ({ id: "p", name: "P", mimeType: FOLDER, parents: ["g"] }));
+    expect(await withParents.client.getFolder("p")).toEqual({ id: "p", name: "P", parents: ["g"] });
+    const top = harness(() => ({ id: "p", name: "P", mimeType: FOLDER }));
+    expect(await top.client.getFolder("p")).toEqual({ id: "p", name: "P" });
+    const gone = harness(() => {
+      throw httpError(404);
+    });
+    expect(await gone.client.getFolder("p")).toBeNull();
+  });
+
+  test("DriveHttpError takes its detail from a JSON error, a text body, or neither", () => {
+    expect(httpError(500, { error: { message: "boom" } }).message).toBe(
+      "GET /x failed with 500: boom",
+    );
+    expect(httpError(502, "upstream down").message).toBe("GET /x failed with 502: upstream down");
+    expect(httpError(503, 42).message).toBe("GET /x failed with 503");
+  });
+
+  test("fetchTransport keeps a non-JSON error body as text, and reads text and bytes", async () => {
+    const t = fetchTransport({
+      http: async (url) =>
+        url.includes("bad")
+          ? new Response("<html>gateway</html>", { status: 502 })
+          : new Response("body"),
+      token: async () => "tok",
+      timeoutSignal: () => undefined,
+    });
+    const req = { params: {}, timeoutMs: 1 } as const;
+    const err = await t({ ...req, url: "https://x.test/bad", responseType: "json" }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(DriveHttpError);
+    expect((err as DriveHttpError).response.data).toBe("<html>gateway</html>");
+    expect(await t({ ...req, url: "https://x.test/ok", responseType: "text" })).toEqual({
+      data: "body",
+    });
+    const bytes = await t<ArrayBuffer>({
+      ...req,
+      url: "https://x.test/ok",
+      responseType: "arraybuffer",
+    });
+    expect(new TextDecoder().decode(bytes.data)).toBe("body");
   });
 });

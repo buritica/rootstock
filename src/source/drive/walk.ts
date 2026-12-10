@@ -70,6 +70,55 @@ export interface WalkOptions {
   readonly onSkipFile?: (file: { id: string; path: string; extension: string }) => void;
 }
 
+type FolderAt = { id: string; path: string };
+
+/** `name`'s path under `folder`. */
+const pathUnder = (folder: FolderAt, name: string) =>
+  folder.path === "" ? name : `${folder.path}/${name}`;
+
+/** One page's files with their paths set, minus the skipped extensions. */
+function keptFiles(folder: FolderAt, page: DriveFolderPage, options: WalkOptions): DriveFile[] {
+  const kept: DriveFile[] = [];
+  for (const file of page.files) {
+    const path = pathUnder(folder, file.name);
+    const extension = fileExtension(file.name);
+    if (extension !== "" && options.skipFileExtensions?.has(extension)) {
+      options.onSkipFile?.({ id: file.id, path, extension });
+      continue;
+    }
+    kept.push({ ...file, path });
+  }
+  return kept;
+}
+
+/** One page's subfolders still to walk: each checked, visited once, and not skipped. */
+function childFolders(
+  folder: FolderAt,
+  page: DriveFolderPage,
+  visited: Set<string>,
+  exclude: ReadonlySet<string>,
+  options: WalkOptions,
+): FolderAt[] {
+  const next: FolderAt[] = [];
+  for (const child of page.folders) {
+    assertDriveFolderId(child.id, `subfolder of ${folder.id}`);
+    if (visited.has(child.id)) continue;
+    visited.add(child.id);
+    const path = pathUnder(folder, child.name);
+    // After `visited`, so a folder reachable by two paths is reported once.
+    if (exclude.has(child.id)) {
+      options.onSkip?.({ id: child.id, path });
+      continue;
+    }
+    if (options.skipFolderNames?.has(child.name.toLowerCase())) {
+      options.onSkipByName?.({ id: child.id, path });
+      continue;
+    }
+    next.push({ id: child.id, path });
+  }
+  return next;
+}
+
 /**
  * Breadth-first listing under `rootId`: every file beneath it, folders
  * excluded, each file's `path` set to its place under the root.
@@ -98,7 +147,7 @@ export async function walkDriveFolders(
   }
   const files: DriveFile[] = [];
   const visited = new Set<string>([rootId]);
-  let frontier: Array<{ id: string; path: string }> = [{ id: rootId, path: "" }];
+  let frontier: FolderAt[] = [{ id: rootId, path: "" }];
 
   for (let depth = 0; frontier.length > 0; depth++) {
     if (depth >= MAX_FOLDER_DEPTH) {
@@ -111,35 +160,12 @@ export async function walkDriveFolders(
       const slice = frontier.slice(at, at + WALK_CONCURRENCY);
       pages.push(...(await Promise.all(slice.map((folder) => list(folder.id)))));
     }
-    const next: Array<{ id: string; path: string }> = [];
+    const next: FolderAt[] = [];
     for (const [at, page] of pages.entries()) {
-      const folder = frontier[at] as { id: string; path: string };
-      const under = (name: string) => (folder.path === "" ? name : `${folder.path}/${name}`);
-      for (const file of page.files) {
-        const path = under(file.name);
-        const extension = fileExtension(file.name);
-        if (extension !== "" && options.skipFileExtensions?.has(extension)) {
-          options.onSkipFile?.({ id: file.id, path, extension });
-          continue;
-        }
-        files.push({ ...file, path });
-      }
-      for (const child of page.folders) {
-        assertDriveFolderId(child.id, `subfolder of ${folder.id}`);
-        if (visited.has(child.id)) continue;
-        visited.add(child.id);
-        const path = under(child.name);
-        // After `visited`, so a folder reachable by two paths is reported once.
-        if (exclude.has(child.id)) {
-          options.onSkip?.({ id: child.id, path });
-          continue;
-        }
-        if (options.skipFolderNames?.has(child.name.toLowerCase())) {
-          options.onSkipByName?.({ id: child.id, path });
-          continue;
-        }
-        next.push({ id: child.id, path });
-      }
+      const folder = frontier[at] as FolderAt;
+      // A loop, not a spread: one folder may hold a million children.
+      for (const kept of keptFiles(folder, page, options)) files.push(kept);
+      for (const child of childFolders(folder, page, visited, exclude, options)) next.push(child);
     }
     frontier = next;
   }

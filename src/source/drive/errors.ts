@@ -86,15 +86,9 @@ export function isRateLimitReason(err: unknown): boolean {
  */
 export function isInsufficientScopeError(err: unknown): boolean {
   if (typeof err !== "object" || err === null) return false;
-  const e = err as {
-    code?: unknown;
-    status?: unknown;
-    response?: { status?: unknown };
-    message?: unknown;
-  };
-  if (Number(e.status ?? e.response?.status ?? e.code) === 403) return !isRateLimitReason(err);
-  const message = typeof e.message === "string" ? e.message : "";
-  return /insufficient.*(scope|permission)/i.test(message);
+  if (errorStatus(err) === 403) return !isRateLimitReason(err);
+  const message = (err as { message?: unknown }).message;
+  return typeof message === "string" && /insufficient.*(scope|permission)/i.test(message);
 }
 
 /**

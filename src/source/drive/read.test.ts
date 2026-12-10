@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  fetchModelClient,
   MAX_IMAGE_BYTES as MAX_OCR_IMAGE_BYTES,
   MAX_SCAN_PDF_BYTES as MAX_OCR_PDF_BYTES,
   type ModelClient as OcrClient,
@@ -178,5 +179,48 @@ describe("vertexReader", () => {
     await expect(ocrWithFallback(none, "p", ["a"])(new Uint8Array(1))).rejects.toThrow(
       "none of a is available",
     );
+  });
+});
+
+describe("fetchModelClient", () => {
+  test("posts JSON with the bearer token and the timeout, and answers the parsed body", async () => {
+    const seen: { url: string; init: RequestInit }[] = [];
+    const timeouts: number[] = [];
+    const client = fetchModelClient({
+      http: async (url, init) => {
+        seen.push({ url, init });
+        return new Response(JSON.stringify({ ok: 1 }));
+      },
+      token: async () => "tok",
+      timeoutSignal: (ms) => {
+        timeouts.push(ms);
+        return undefined;
+      },
+    });
+    const res = await client.request<{ ok: number }>({
+      url: "https://m.test/x",
+      method: "POST",
+      timeout: 9,
+      data: { a: 1 },
+    });
+    expect(res).toEqual({ data: { ok: 1 } });
+    expect(seen[0]?.url).toBe("https://m.test/x");
+    expect(seen[0]?.init.method).toBe("POST");
+    expect(seen[0]?.init.body).toBe('{"a":1}');
+    const headers = seen[0]?.init.headers as Record<string, string> | undefined;
+    expect(headers?.authorization).toBe("Bearer tok");
+    expect(timeouts).toEqual([9]);
+  });
+
+  test("a non-2xx throws with the status and the start of the body", async () => {
+    const client = fetchModelClient({
+      http: async () => new Response("x".repeat(400), { status: 404 }),
+      token: async () => "tok",
+      timeoutSignal: () => undefined,
+    });
+    const err = await client
+      .request({ url: "https://m.test/x", method: "POST", timeout: 1, data: {} })
+      .catch((e: unknown) => e);
+    expect((err as Error).message).toBe(`model read failed with 404: ${"x".repeat(300)}`);
   });
 });
