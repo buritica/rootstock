@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { PDFDocument } from "pdf-lib";
+import {
+  MODEL_RATE_LIMIT_WAIT_MS,
+  type ModelClient,
+  pacedModelClient,
+  readWithVertex,
+} from "../source/drive/index.ts";
 import { ModelReadLimitError as OcrOutputLimitError } from "../source/drive/read.ts";
 import { chunkedPdfReader as chunkedReader } from "./chunked-reader.ts";
 
@@ -163,5 +169,31 @@ describe("loading", () => {
         eager: false,
       });
     }
+  });
+});
+
+describe("a chunked scan over a paced client", () => {
+  test("a throttled range waits and the document still reads whole", async () => {
+    const pdf = await pdfOf(3);
+    let throttled = false;
+    const sleeps: number[] = [];
+    const client: ModelClient = {
+      async request<T>() {
+        if (!throttled) {
+          throttled = true;
+          throw Object.assign(new Error("model read failed with 429"), { status: 429 });
+        }
+        return { data: { candidates: [{ content: { parts: [{ text: "page" }] } }] } as T };
+      },
+    };
+    const paced = pacedModelClient(client, {
+      limiter: { take: async () => {} },
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    const read = chunkedReader((bytes) => readWithVertex(paced, "p", bytes, "m"), 1, 2);
+    expect(await read(pdf, "application/pdf")).toBe("page\n\npage\n\npage");
+    expect(sleeps).toEqual([MODEL_RATE_LIMIT_WAIT_MS]);
   });
 });

@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { errorStatus, retryAfterHeader } from "./errors.ts";
+import { isModelRateLimit } from "./paced-model.ts";
 import {
   fetchModelClient,
   MAX_IMAGE_BYTES as MAX_OCR_IMAGE_BYTES,
@@ -242,5 +244,19 @@ describe("fetchModelClient", () => {
       .request({ url: "https://m.test/x", method: "POST", timeout: 1, data: {} })
       .catch((e: unknown) => e);
     expect((err as Error).message).toBe(`model read failed with 404: ${"x".repeat(300)}`);
+    expect(errorStatus(err)).toBe(404);
+  });
+
+  test("a throttle carries its status and Retry-After for pacedModelClient", async () => {
+    const client = fetchModelClient({
+      http: async () => new Response("", { status: 429, headers: { "retry-after": "7" } }),
+      token: async () => "tok",
+      timeoutSignal: () => undefined,
+    });
+    const err = await client
+      .request({ url: "https://m.test/x", method: "POST", timeout: 1, data: {} })
+      .catch((e: unknown) => e);
+    expect(isModelRateLimit(err)).toBe(true);
+    expect(retryAfterHeader(err)).toBe("7");
   });
 });

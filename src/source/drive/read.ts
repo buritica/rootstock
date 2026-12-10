@@ -113,7 +113,13 @@ export function fetchModelClient(o: {
       });
       if (!res.ok) {
         const text = await res.text().catch(() => "");
-        throw new Error(`model read failed with ${res.status}: ${text.slice(0, 300)}`);
+        // Status and headers ride on the error (the shape `errorStatus` and
+        // `retryAfterHeader` read), so `pacedModelClient` can tell a throttle
+        // from a refusal.
+        throw Object.assign(
+          new Error(`model read failed with ${res.status}: ${text.slice(0, 300)}`),
+          { status: res.status, response: { status: res.status, headers: res.headers } },
+        );
       }
       return { data: (await res.json()) as T };
     },

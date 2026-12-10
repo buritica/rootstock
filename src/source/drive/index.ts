@@ -42,6 +42,13 @@ export {
   retryAfterHeader,
 } from "./errors.ts";
 export {
+  isModelRateLimit,
+  MODEL_RATE_LIMIT_WAIT_MS,
+  MODEL_READ_BUDGETS,
+  type PacedModelClientOptions,
+  pacedModelClient,
+} from "./paced-model.ts";
+export {
   FIGURE_KINDS,
   fetchModelClient,
   IMAGE_PROMPT,
