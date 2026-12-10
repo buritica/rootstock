@@ -159,6 +159,7 @@ export function rewriteCeiling(slice: EmbedSlice, name: string): Ceiling {
             admitted += 1;
             return true;
           }
+          // ponytail: engaged fires once with deferred: 1; count later deferrals if a consumer alerts on how many writes a pass held back
           if (!closed) {
             closed = true;
             emit({

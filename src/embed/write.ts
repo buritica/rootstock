@@ -42,7 +42,7 @@ export interface WriteResult {
   landed: boolean;
   deleted: number;
   written: number;
-  /** A unique violation (23505) refused the write; never thrown. */
+  /** A unique violation (23505) refused the write; never thrown. A foreign-key violation (23503, the source row deleted mid-write) is a plain refusal. */
   conflict?: boolean;
   /** guardedUpsertRow's update: true when the key has no vector row, false when the guard refused. */
   missing?: boolean;
@@ -154,8 +154,23 @@ function checkKey(call: string, t: VectorTable, key: unknown): readonly Scalar[]
       Array.isArray(key) ? `${key.length} value(s)` : typeof key,
     );
   }
+  t.source.keyTypes.forEach((type, i) => {
+    const v = key[i];
+    if (INTEGER_TYPES.has(type) && typeof v === "number" && !Number.isSafeInteger(v)) {
+      throw refusals.input(
+        call,
+        t.name,
+        `key[${i}]`,
+        `a safe integer or a bigint for key type ${type}`,
+        "a non-integer or unsafe number",
+      );
+    }
+  });
   return key;
 }
+
+/** Key types a number binds to as its decimal text, which must be an integer. */
+const INTEGER_TYPES: ReadonlySet<string> = new Set(["int", "integer", "bigint", "smallint"]);
 
 function checkGuard(call: string, t: VectorTable, guard: unknown, allowPrior: boolean): WriteGuard {
   const kinds = allowPrior ? ["expression", "priorStamp", "exists"] : ["expression", "exists"];
@@ -217,7 +232,8 @@ function checkColumns(
       want.length === 0
         ? "absent or {} (the table declares no columns)"
         : `an object of scalars with exactly the columns ${want.join(", ")}`,
-      names ?? got,
+      // The names only, never a value (contract §8).
+      names ?? typeof got,
     );
   }
   return got as Readonly<Record<string, Scalar>>;
@@ -225,6 +241,33 @@ function checkColumns(
 
 function refusedEvent(emit: Emit, t: VectorTable, guard: WriteGuard, conflict: boolean): void {
   emit({ name: "embed.guard_refused", table: t.name, guard: guard.kind, conflict });
+}
+
+/**
+ * A write error that is the guard's answer, not a failure: a unique violation
+ * (23505) is a conflict; a foreign-key violation (23503) means the source row
+ * a vector row references was deleted after the statement's snapshot (a
+ * concurrent rechunk), so the source moved. Anything else is null.
+ */
+function guardAnswer(err: unknown): "conflict" | "gone" | null {
+  const code = pgCode(err);
+  if (code === "23505") return "conflict";
+  if (code === "23503") return "gone";
+  return null;
+}
+
+/** The refused result for a guard answer, after its event. */
+function answered(
+  emit: Emit,
+  t: VectorTable,
+  guard: WriteGuard,
+  answer: "conflict" | "gone",
+  deleted: number,
+): WriteResult {
+  refusedEvent(emit, t, guard, answer === "conflict");
+  return answer === "conflict"
+    ? { landed: false, deleted, written: 0, conflict: true }
+    : { landed: false, deleted, written: 0 };
 }
 
 // --- guardedReplaceSet ----------------------------------------------------------
@@ -442,10 +485,8 @@ async function replaceAtomic(
       refusedEvent(emit, table, guard, false);
       return { landed: false, deleted: 0, written: 0 };
     }
-    if (!afterStarted && pgCode(err) === "23505") {
-      refusedEvent(emit, table, guard, true);
-      return { landed: false, deleted: 0, written: 0, conflict: true };
-    }
+    const answer = afterStarted ? null : guardAnswer(err);
+    if (answer !== null) return answered(emit, table, guard, answer, 0);
     throw err;
   }
 }
@@ -469,9 +510,9 @@ async function replaceAutocommit(
   try {
     written = (await t.sql.unsafe(ins.text, ins.params)).length;
   } catch (err) {
-    if (pgCode(err) !== "23505") throw err;
-    refusedEvent(emit, table, guard, true);
-    return { landed: false, deleted, written: 0, conflict: true };
+    const answer = guardAnswer(err);
+    if (answer === null) throw err;
+    return answered(emit, table, guard, answer, deleted);
   }
   if (written === 0) {
     refusedEvent(emit, table, guard, false);
@@ -581,9 +622,9 @@ export async function guardedUpsertRow(
   try {
     written = (await t.sql.unsafe(text, s.params)).length;
   } catch (err) {
-    if (pgCode(err) !== "23505") throw err;
-    refusedEvent(emit, table, guard, true);
-    return { landed: false, deleted: 0, written: 0, conflict: true };
+    const answer = guardAnswer(err);
+    if (answer === null) throw err;
+    return answered(emit, table, guard, answer, 0);
   }
   if (written > 0) return { landed: true, deleted: 0, written };
   if (onMissing === "insert") {

@@ -200,6 +200,14 @@ describe("guardedUpsertRow refuses before any statement", () => {
         'guardedUpsertRow(rows): onMissing must be "insert" or "update" — got "upsert"',
       ],
       [
+        { key: [1.5] },
+        'guardedUpsertRow(rows): key[0] must be a safe integer or a bigint for key type int — got "a non-integer or unsafe number"',
+      ],
+      [
+        { columns: "secret" },
+        'guardedUpsertRow(rows): columns must be absent or {} (the table declares no columns) — got "string"',
+      ],
+      [
         { key: [1n, 2] },
         'guardedUpsertRow(rows): key must be an array of 1 scalar value(s), one per key column (doc_n) — got "2 value(s)"',
       ],
@@ -213,6 +221,47 @@ describe("guardedUpsertRow refuses before any statement", () => {
     expect(set.detail).toBe(
       'guardedUpsertRow(parts): name must be a single-row table — got "parts"',
     );
+  });
+});
+
+describe("a write error that is the guard's answer", () => {
+  /** A transactor whose every statement fails with Postgres error `code`. */
+  const failing = (code: string): Transactor => {
+    const fail = async () => {
+      throw Object.assign(new Error(`pg ${code}`), { code });
+    };
+    const q = Object.assign(fail, { unsafe: fail }) as unknown as Sql;
+    return { ...t, sql: q, begin: async (fn) => fn(q as unknown as TxSql, undefined) };
+  };
+  const upsert = (tr: Transactor, events: string[]) =>
+    guardedUpsertRow(
+      tr,
+      slice,
+      "rows",
+      { key: [1], guard: { kind: "exists", hash: "h" }, vector: vec(), onMissing: "insert" },
+      { onEvent: (e) => events.push(`${e.name}:${"conflict" in e ? e.conflict : ""}`) },
+    );
+
+  test("23503 (the source row deleted mid-write) is a plain refusal, 23505 a conflict", async () => {
+    const events: string[] = [];
+    expect(await upsert(failing("23503"), events)).toEqual({
+      landed: false,
+      deleted: 0,
+      written: 0,
+    });
+    expect(await upsert(failing("23505"), events)).toEqual({
+      landed: false,
+      deleted: 0,
+      written: 0,
+      conflict: true,
+    });
+    expect(events).toEqual(["embed.guard_refused:false", "embed.guard_refused:true"]);
+    await expect(upsert(failing("57014"), [])).rejects.toThrow("pg 57014");
+  });
+
+  test("an atomic set write answers 23503 the same way", async () => {
+    const r = await guardedReplaceSet(failing("23503"), slice, "chunks", chunks());
+    expect(r).toEqual({ landed: false, deleted: 0, written: 0 });
   });
 });
 

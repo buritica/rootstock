@@ -19,6 +19,8 @@ export function defaultEmbedTable(
     stamps: { model: "model", hash: "embedded_hash" },
     columns: { dims: "int" },
     conflict: ["entity_id", "idx", "model"],
+    // As embedChunks does: a rewritten vector's created_at is when it was made.
+    refreshOnWrite: ["created_at"],
     vector: { column: "embedding", type: "halfvec", dims: s.dims },
     source: {
       from: `${table(s, "chunks")} c JOIN ${table(s, "entities")} e ON e.id = c.entity_id`,
