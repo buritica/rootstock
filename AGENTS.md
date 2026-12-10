@@ -42,7 +42,8 @@ Do not push tags by hand. `release.yml` (job `tag`) finds the commit on main
 that raised the version (`scripts/release-target.ts`; never the pushed head,
 so a PR landing right after the bump does not move the release), runs lint,
 typecheck and test there, creates the annotated tag `vX.Y.Z` on that commit
-and dispatches itself on the tag. The `publish` job then publishes to npm as
+and dispatches itself on the tag, then watches that run, so a failed publish
+turns the merge's own run red. The `publish` job then publishes to npm as
 `@buritica/rootstock` through npm trusted publishing (no tokens), refusing a
 tag that does not match `package.json` or is not on main; `github-release`
 then creates the GitHub release with the tag message as its notes. The tag

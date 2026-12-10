@@ -7,6 +7,8 @@
 # creates the annotated tag on that commit and dispatches this workflow on the
 # tag. A tag created with GITHUB_TOKEN starts no push run, so the dispatch is
 # what publishes; the `publish` job then runs exactly as for a hand-pushed tag.
+# The `tag` job watches that run and fails with it, so the merge's own run
+# goes red when the publish does.
 # A hand-pushed tag still works. Re-running a failed `tag` run is safe: a tag
 # already on the bump commit is reused and npm skips a published version.
 #
@@ -38,7 +40,7 @@ jobs:
   tag:
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45 # includes watching the publish run
     permissions:
       contents: write # create the tag
       actions: write # dispatch this workflow on it
@@ -117,13 +119,39 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.target.outputs.tag }}
         # Retried: the tag exists from here on, so a lost dispatch would
-        # leave it unpublished until someone re-runs this job.
+        # leave it unpublished until someone re-runs this job. Then watched:
+        # the dispatched run is the bot's, so its failure would notify nobody;
+        # failing here turns the merger's own run red instead.
         run: |
+          start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          dispatched=""
           for wait in 0 10 30; do
             sleep "${wait}"
-            if gh workflow run release.yml --repo "${GITHUB_REPOSITORY}" --ref "${TAG}"; then exit 0; fi
+            if out="$(gh workflow run release.yml --repo "${GITHUB_REPOSITORY}" --ref "${TAG}" 2>&1)"; then
+              dispatched=1; break
+            fi
+            echo "${out}"
           done
-          echo "could not dispatch the publish run for ${TAG}; re-run this job."; exit 1
+          if [ -z "${dispatched}" ]; then
+            echo "could not dispatch the publish run for ${TAG}; re-run this job."; exit 1
+          fi
+          echo "${out}"
+          run_id="$(printf '%s\n' "${out}" | grep -oE 'actions/runs/[0-9]+' | head -n1 | cut -d/ -f3 || true)"
+          # A gh that does not print the run URL: find this dispatch's run,
+          # created after `start`, so a re-run never watches an older one.
+          for wait in 5 10 15 30; do
+            [ -n "${run_id}" ] && break
+            sleep "${wait}"
+            run_id="$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow release.yml \
+              --event workflow_dispatch --branch "${TAG}" --limit 5 \
+              --json databaseId,createdAt \
+              -q "[.[] | select(.createdAt >= \"${start}\")][0].databaseId // empty")"
+          done
+          if [ -z "${run_id}" ]; then
+            echo "dispatched ${TAG} but could not find its run; check the Actions tab."; exit 1
+          fi
+          echo "publish run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${run_id}"
+          gh run watch "${run_id}" --repo "${GITHUB_REPOSITORY}" --exit-status --interval 30
 
   publish:
     if: ${{ github.ref_type == 'tag' }}
