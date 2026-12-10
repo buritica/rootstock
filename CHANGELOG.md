@@ -39,8 +39,8 @@ answers change. Type-only: `checkEnvelope` takes any `object`. No migration.
   `onEnvelopeViolation` to report a broken answer and return it (the output
   schema still fails a call whose envelope fields have the wrong shape);
   without it the call fails, as before. Breaking for an extension (`replace`,
-  `appFields`) whose answer has no `coverage` or its own notice text: it now
-  fails the check. Expect consumer goldens over tool answers to change
+  `appFields`) whose answer has no `coverage`, or an empty notice: it now
+  fails the check (the app's own notice text is now allowed). Expect consumer goldens over tool answers to change
   (citations deduped, capped and reordered; `truncated.citations` on every
   answer). Output schemas type the envelope and leave the
   tool's own fields open.
