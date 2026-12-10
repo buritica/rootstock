@@ -52,6 +52,7 @@ describe("isModelRateLimit", () => {
   test("a 429 status, or a quota message with no status", () => {
     expect(isModelRateLimit(httpError(429))).toBe(true);
     expect(isModelRateLimit(new Error("8: RESOURCE_EXHAUSTED quota"))).toBe(true);
+    expect(isModelRateLimit(new Error("upstream said Too Many Requests"))).toBe(true);
     expect(isModelRateLimit(httpError(500))).toBe(false);
     expect(isModelRateLimit("nope")).toBe(false);
   });

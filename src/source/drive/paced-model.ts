@@ -73,6 +73,7 @@ export function pacedModelClient(client: ModelClient, o: PacedModelClientOptions
             return { kind: "rate_limited", waitMs };
           }
           const status = errorStatus(err);
+          // ponytail: a full-length timeout retries like a reset (up to 3 x the read timeout, each maybe billed); stop retrying timeouts if model-read logs show ranges failing after repeated timeouts
           if (status === null || status >= 500) return { kind: "transient", error: err, status };
           return { kind: "fatal", error: err };
         },
