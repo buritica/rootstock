@@ -531,11 +531,13 @@ be read late and a missing one can throw), so rootstock never imports the SDK.
   the clamped `level` and its label), `noul` or `error`. One unusable answer,
   including one the SDK's own validation rejected, costs that question; the
   others stand. `model` is the id that answered; `usage` has tokens, latency
-  and the gateway's `marketCost` (null when not reported, never 0).
+  and the gateway's `marketCost` (null when not reported, never 0); a call
+  recovered from the SDK's validation error reports 0 tokens, since that
+  error carries no usage.
 - **Retries are yours or the SDK's.** Give `retry` (a `RetryPolicy`;
   `isStatusRetryable` retries 429 and 5xx) and the SDK is told `maxRetries: 0`.
-  Leave it out and a call's `maxRetries` goes to the SDK. A failed call
-  rethrows the SDK's own error.
+  Leave it out and a call's `maxRetries` goes to the SDK (and `onRetry`
+  never fires). A failed call rethrows the SDK's own error.
 - **Hooks.** `timeoutMs` aborts one `evaluate` call unless the call passes its
   own `abortSignal`; `providerOptions` is sent when set; `around(request,
   call)` wraps the call (record and replay key on the serialized state);

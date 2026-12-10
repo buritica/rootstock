@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { httpStatusOf } from "./call.ts";
+import { classifyFailure, httpStatusOf } from "./call.ts";
 import {
   choice,
   isInvalidResponseDataError,
@@ -167,6 +167,14 @@ test("recoverPartialResponse takes a validation error that names one of our ques
   expect(recoverPartialResponse(new Error('Question "a" bad'), sdk)).toBeNull();
 });
 
+test("classifyFailure reads Retry-After from the AI SDK's responseHeaders", () => {
+  const err = Object.assign(new Error("rate limited"), {
+    statusCode: 429,
+    responseHeaders: { "retry-after": "7" },
+  });
+  expect(classifyFailure(err)).toEqual({ kind: "status", status: 429, retryAfterMs: 7000 });
+});
+
 test("httpStatusOf reads the AI SDK's statusCode", () => {
   expect(httpStatusOf(apiCallError(503))).toBe(503);
   expect(isStatusRetryable({ kind: "status", status: 429, retryAfterMs: undefined })).toBe(true);
@@ -234,9 +242,11 @@ describe("jevClient", () => {
     expect(tries).toBe(1);
 
     const refused = new JevError("not configured");
+    let resolves = 0;
     const noKey = jevClient({
       model: "m",
       resolveModel: () => {
+        resolves++;
         throw refused;
       },
       evaluate: async () => ok,
@@ -245,6 +255,7 @@ describe("jevClient", () => {
     });
     // Retryable says yes, so the refusal is tried maxRetries+1 times and the same error comes back.
     await expect(noKey.evaluate({}, { q: noul("i") })).rejects.toBe(refused);
+    expect(resolves).toBe(4);
   });
 
   test("SDK retry: hands maxRetries through only when given, and sends providerOptions when set", async () => {

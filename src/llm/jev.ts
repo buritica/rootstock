@@ -114,6 +114,11 @@ export type JevAnswer = JevChoiceAnswer | JevScoreAnswer | JevNoulAnswer | JevEr
 
 export interface JevUsage {
   latencyMs: number;
+  /**
+   * Token counts, 0 when the response carried none. A call recovered from the
+   * SDK's answer validation error always reads 0 here: that error carries no
+   * usage, though the provider billed the call.
+   */
   inputTokens: number;
   outputTokens: number;
   /** The gateway's `marketCost` in USD, or null when it reported none (never 0 for "not stated"). */
@@ -210,7 +215,11 @@ export interface JevClientOptions {
   readonly around?:
     | ((request: JevRequest, call: () => Promise<JevRawResponse>) => Promise<JevRawResponse>)
     | undefined;
-  /** Called once per successful call, after the answers are normalized. Not caught. */
+  /**
+   * Called once per successful call, after the answers are normalized. Not
+   * caught. Token counts read 0 for a call recovered from an SDK validation
+   * error (see `JevUsage`).
+   */
   readonly onUsage?:
     | ((usage: JevUsage & { purpose: string | undefined; model: string }) => void)
     | undefined;
@@ -228,6 +237,7 @@ export interface JevCallOptions {
   readonly abortSignal?: AbortSignal | undefined;
   /** With a client `retry`, overrides its `maxRetries`; without one, handed to the SDK. */
   readonly maxRetries?: number | undefined;
+  /** Called before each retry of the client's own `retry` loop. Without a client `retry` the SDK retries and this never fires. */
   readonly onRetry?: ((info: RetryInfo) => void) | undefined;
 }
 

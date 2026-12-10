@@ -15,8 +15,9 @@ export type Failure =
 /**
  * The HTTP status behind a thrown error, wherever a client put it: `status`,
  * `statusCode` (the AI SDK's `APICallError`), `response.status`, or `code`
- * (older clients put it there, sometimes as a string). Only 100-599 counts, so a DOMException's legacy numeric `code`
- * (a timeout is 23) is not read as a status.
+ * (older clients put it there, sometimes as a string). Only 100-599 counts,
+ * so a DOMException's legacy numeric `code` (a timeout is 23) is not read as
+ * a status.
  */
 export function httpStatusOf(err: unknown): number | undefined {
   if (typeof err !== "object" || err === null) return undefined;
@@ -66,10 +67,12 @@ export function classifyFailure(err: unknown): Failure {
   if (isTimeoutLike(err)) return { kind: "transport", timeout: true };
   const status = httpStatusOf(err);
   if (status !== undefined) {
-    const raw = headerOf(
-      (err as { response?: { headers?: unknown } }).response?.headers,
-      "retry-after",
-    );
+    // `response.headers` for fetch-style clients, `responseHeaders` for the AI SDK's `APICallError`.
+    const { response, responseHeaders } = err as {
+      response?: { headers?: unknown };
+      responseHeaders?: unknown;
+    };
+    const raw = headerOf(response?.headers ?? responseHeaders, "retry-after");
     const seconds =
       raw !== null && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) * 1000 : undefined;
     return { kind: "status", status, retryAfterMs: seconds };
