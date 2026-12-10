@@ -7,6 +7,36 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+## 0.25.0 (2026-12-10)
+
+Model reads that wait out throttles: `source/drive`'s `pacedModelClient`.
+
+**Who should upgrade:** apps that read text-less scans or figures with a
+model (`vertexReader`, `readWithVertex`, `chunkedPdfReader`). A long scan is
+read in page ranges, several at once, and one 429 used to fail the whole
+document and waste the ranges already paid for. Other apps get nothing new.
+
+**Breaking:** none. No migration. Nothing changes until an app wraps its
+model client in `pacedModelClient`.
+
+### Added
+
+- `pacedModelClient(client, { limiter, sleep, ... })` (`source/drive`): wraps
+  a `ModelClient` so every call (each range, each halving, each fallback
+  model) spends a token from one bucket, waits out a throttle (429 or
+  `RESOURCE_EXHAUSTED`; `Retry-After` when sent, else 15 s, at most 60 s)
+  without spending an attempt, and retries a 5xx, a timeout or a reset with
+  backoff. A 400, 403 or 404 is rethrown on the first try, so `vertexReader`
+  still moves past a missing model. Budgets default to `MODEL_READ_BUDGETS`
+  (3 attempts, 8 throttle waits); `onRateLimit` and `onTransient` feed the
+  app's log. Also `isModelRateLimit` and `MODEL_RATE_LIMIT_WAIT_MS`.
+
+### Changed
+
+- `fetchModelClient`'s non-2xx error now carries `status` and
+  `response.{status,headers}` (same message), so `errorStatus`,
+  `retryAfterHeader` and `pacedModelClient` can read it.
+
 ## 0.24.0 (2026-12-10)
 
 The holder's half of the push door (`source/push`), for a process that reads

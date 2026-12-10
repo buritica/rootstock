@@ -1,3 +1,10 @@
 {
-  "test_patterns": ["*.pg.ts"]
+  "test_patterns": ["*.pg.ts"],
+  "debt": [
+    {
+      "path": "src/source/drive/paced-model.ts",
+      "metric": "any_unknown",
+      "reason": "isModelRateLimit and the onTransient hook take a caught value, which TypeScript types as unknown (pacedRetry's classifyError and onTransient pass it as unknown); there is no narrower honest type for a thrown value."
+    }
+  ]
 }

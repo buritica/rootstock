@@ -25,7 +25,9 @@ const joinTexts = (texts: string[]) => texts.filter((t) => t.trim() !== "").join
  * is halved and read again, down to one page. ALL OR NOTHING: if any range
  * fails the whole document throws, because a transcript missing a middle
  * range is silent data loss. An image, or a PDF pdf-lib cannot open, goes
- * to `read` whole.
+ * to `read` whole. `read` paces and retries its own calls (wrap its model
+ * client in `source/drive`'s `pacedModelClient`): a range that still fails
+ * after that fails the document.
  */
 export function chunkedPdfReader(
   read: PageReader,
@@ -79,7 +81,8 @@ export function chunkedPdfReader(
         }
       }
     };
-    // ponytail: no pacing or backoff on model calls, so a Vertex 429 fails the whole scan and its paid ranges; add a shared limiter and 429 retry if drive_scans_read_failed shows 429s on chunked scans
+    // Pacing and 429 waits belong to the reader's model client, shared by
+    // every range and halving: see `source/drive`'s `pacedModelClient`.
     await Promise.all(Array.from({ length: Math.min(concurrency, ranges.length) }, worker));
     return joinTexts(texts);
   };
