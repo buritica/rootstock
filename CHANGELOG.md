@@ -7,6 +7,8 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+### Added
+
 - `source/push` (new subpath): the holder's half of the push door.
   `createPushClient` sends records (`pushRecords`) and the complete listing
   (`pushManifest`, with `emptied` and extra listing fields) to an app's
@@ -14,9 +16,26 @@ section becomes a release is in AGENTS.md, "Docs discipline".
   `unknown`, `unreachable`, `refused`, `invalid` or `rejected`.
   `batchRecords` splits a list inside the ceilings. Additive; nothing to
   migrate.
+
+## 0.23.0 (2026-12-10)
+
+`AFFILIATED_WITH`'s role is optional in the core vocabulary (D149 amended).
+
+**Who should upgrade:** apps that write affiliations through the write unit
+from sources that state no role (a structured "Company" field, model
+extraction). Other apps get no change.
+
+**Breaking:** none for a caller. Behaviour change: a `relate` of an
+`AFFILIATED_WITH` with no role used to be refused with "needs a role" and
+now writes the edge. An app that relied on that refusal to drop role-less
+affiliations must drop them itself. No migration.
+
+### Changed
+
 - `graph`: `AFFILIATED_WITH`'s `role` is optional, so the write unit
   accepts an affiliation a source states without a role (#87).
-  `RELATED_TO` between two persons still requires one.
+  `RELATED_TO` between two persons still requires one, and a stated blank
+  role is still refused there.
 
 ## 0.22.0 (2026-12-10)
 
