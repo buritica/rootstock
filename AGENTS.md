@@ -37,13 +37,30 @@ before starting a wave.
 
 ## Releases
 
-Bump `version` in `package.json` on main, then tag `vX.Y.Z` on that commit.
-`release.yml` publishes the tag to npm as `@buritica/rootstock` through npm
-trusted publishing (no tokens); it refuses a tag that does not match
-`package.json`. Tags are immutable (repo ruleset), so a bad release is fixed by
-a new version, never a moved tag. Consumers exact-pin the npm version and
-install with `--frozen-lockfile`. While on 0.x, a breaking change bumps the
-minor version and says so in the tag message.
+Merge a PR that bumps `version` in `package.json`; that merge is the release.
+Do not push tags by hand. `release.yml` (job `tag`) finds the commit on main
+that raised the version (`scripts/release-target.ts`; never the pushed head,
+so a PR landing right after the bump does not move the release), runs lint,
+typecheck and test there, creates the annotated tag `vX.Y.Z` on that commit
+and dispatches itself on the tag, then watches that run, so a failed publish
+turns the merge's own run red. The `publish` job then publishes to npm as
+`@buritica/rootstock` through npm trusted publishing (no tokens), refusing a
+tag that does not match `package.json` or is not on main; `github-release`
+then creates the GitHub release with the tag message as its notes. The tag
+message is the version's CHANGELOG section when the bump commit has
+`scripts/release-notes.ts` (no section for the version fails the run before
+any tag exists; the bump commit can't be fixed, so tag it by hand with a
+message), else `@buritica/rootstock X.Y.Z` and the bump commit's subject. One
+bump per push: a push carrying two bumps fails the run and both are tagged by
+hand. A failed run is re-run from the Actions tab (or `gh workflow run
+release.yml --ref main` for the head commit): a tag already on the bump commit
+is reused and npm skips a published version. A hand-pushed `vX.Y.Z` tag still
+publishes, as before.
+
+Tags are immutable (repo ruleset), so a bad release is fixed by a new version,
+never a moved tag. Consumers exact-pin the npm version and install with
+`--frozen-lockfile`. While on 0.x, a breaking change bumps the minor version
+and says so in the release notes.
 
 ## Agents
 

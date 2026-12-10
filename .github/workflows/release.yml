@@ -1,6 +1,17 @@
 # Publishes @buritica/rootstock to npm when a v* tag is pushed. Tags are
 # immutable (repo ruleset), so a published version can never drift from its tag.
 #
+# Nobody needs to push the tag: when a merge to main raises the package.json
+# version, the `tag` job finds the commit that raised it (never the pushed
+# head; scripts/release-target.ts), runs lint, typecheck and test there,
+# creates the annotated tag on that commit and dispatches this workflow on the
+# tag. A tag created with GITHUB_TOKEN starts no push run, so the dispatch is
+# what publishes; the `publish` job then runs exactly as for a hand-pushed tag.
+# The `tag` job watches that run and fails with it, so the merge's own run
+# goes red when the publish does.
+# A hand-pushed tag still works. Re-running a failed `tag` run is safe: a tag
+# already on the bump commit is reused and npm skips a published version.
+#
 # Auth is npm trusted publishing: GitHub's OIDC token proves this workflow in
 # this repo is the publisher. No npm token exists anywhere, and the package is
 # set to disallow token publishes. Provenance is attached automatically.
@@ -9,16 +20,141 @@ name: Release
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    # Branch pushes only; GitHub does not apply path filters to tag pushes.
+    paths: [package.json]
+  # On a tag: publish it (what the `tag` job uses). On main: look at the head
+  # commit for a bump, to retry by hand.
+  workflow_dispatch:
 
 concurrency:
-  group: release-${{ github.ref }}
+  # One run per tag; one per main commit, so a burst of merges never cancels
+  # a pending bump run.
+  group: release-${{ github.ref_type == 'tag' && github.ref || github.sha }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  tag:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45 # includes watching the publish run
+    permissions:
+      contents: write # create the tag
+      actions: write # dispatch this workflow on it
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          # No token left in .git/config for the install and test steps.
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.4"
+
+      - name: Find the version bump in this push
+        id: target
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          cp scripts/release-target.ts "${RUNNER_TEMP}/release-target.ts"
+          bun "${RUNNER_TEMP}/release-target.ts" --sha "${GITHUB_SHA}" --before "${BEFORE}" \
+            --message-file "${RUNNER_TEMP}/tag-message.md"
+
+      - name: Check out the bump commit
+        if: ${{ steps.target.outputs.release == 'true' }}
+        env:
+          SHA: ${{ steps.target.outputs.sha }}
+        run: git checkout --detach "${SHA}"
+      - if: ${{ steps.target.outputs.create == 'true' }}
+        run: bun install --frozen-lockfile
+      # The tag is immutable: never cut it from a tree CI would reject.
+      - if: ${{ steps.target.outputs.create == 'true' }}
+        run: bun run lint
+      - if: ${{ steps.target.outputs.create == 'true' }}
+        run: bun run typecheck
+      - if: ${{ steps.target.outputs.create == 'true' }}
+        run: bun test
+
+      # The version's CHANGELOG section is the tag message when the bump
+      # commit has the script (a version with no section fails here, before
+      # any tag exists); the default from release-target.ts otherwise.
+      - name: Tag message from the changelog
+        if: ${{ steps.target.outputs.create == 'true' && hashFiles('scripts/release-notes.ts') != '' }}
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+        run: bun scripts/release-notes.ts "${TAG#v}" > "${RUNNER_TEMP}/tag-message.md"
+
+      - name: Create the annotated tag on the bump commit
+        if: ${{ steps.target.outputs.create == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.target.outputs.tag }}
+          SHA: ${{ steps.target.outputs.sha }}
+        run: |
+          object="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags" \
+            -f tag="${TAG}" -F message=@"${RUNNER_TEMP}/tag-message.md" \
+            -f object="${SHA}" -f type=commit \
+            -f 'tagger[name]=github-actions[bot]' \
+            -f 'tagger[email]=41898282+github-actions[bot]@users.noreply.github.com' \
+            -q .sha)"
+          if gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${TAG}" -f sha="${object}" >/dev/null; then
+            echo "created ${TAG} at ${SHA}"; exit 0
+          fi
+          # The ref exists after all (another run won): fine only if it is the
+          # bump commit. Any other failure surfaces as a missing remote tag.
+          echo "creating refs/tags/${TAG} failed (gh's error above); checking whether it already exists"
+          git fetch --quiet origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          at="$(git rev-parse "refs/tags/${TAG}^{commit}")"
+          if [ "${at}" != "${SHA}" ]; then
+            echo "${TAG} exists at ${at}, not at the bump commit ${SHA}"; exit 1
+          fi
+          echo "${TAG} already at ${SHA}"
+
+      - name: Publish the tag
+        if: ${{ steps.target.outputs.release == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.target.outputs.tag }}
+        # Retried: the tag exists from here on, so a lost dispatch would
+        # leave it unpublished until someone re-runs this job. Then watched:
+        # the dispatched run is the bot's, so its failure would notify nobody;
+        # failing here turns the merger's own run red instead.
+        run: |
+          start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          dispatched=""
+          for wait in 0 10 30; do
+            sleep "${wait}"
+            if out="$(gh workflow run release.yml --repo "${GITHUB_REPOSITORY}" --ref "${TAG}" 2>&1)"; then
+              dispatched=1; break
+            fi
+            echo "${out}"
+          done
+          if [ -z "${dispatched}" ]; then
+            echo "could not dispatch the publish run for ${TAG}; re-run this job."; exit 1
+          fi
+          echo "${out}"
+          run_id="$(printf '%s\n' "${out}" | grep -oE 'actions/runs/[0-9]+' | head -n1 | cut -d/ -f3 || true)"
+          # A gh that does not print the run URL: find this dispatch's run,
+          # created after `start`, so a re-run never watches an older one.
+          for wait in 5 10 15 30; do
+            [ -n "${run_id}" ] && break
+            sleep "${wait}"
+            run_id="$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow release.yml \
+              --event workflow_dispatch --branch "${TAG}" --limit 5 \
+              --json databaseId,createdAt \
+              -q "[.[] | select(.createdAt >= \"${start}\")][0].databaseId // empty")"
+          done
+          if [ -z "${run_id}" ]; then
+            echo "dispatched ${TAG} but could not find its run; check the Actions tab."; exit 1
+          fi
+          echo "publish run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${run_id}"
+          gh run watch "${run_id}" --repo "${GITHUB_REPOSITORY}" --exit-status --interval 30
+
   publish:
+    if: ${{ github.ref_type == 'tag' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -29,6 +165,7 @@ jobs:
         with:
           # Full history, so the tagged commit can be checked against main.
           fetch-depth: 0
+          persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: "1.4.4"
@@ -70,6 +207,7 @@ jobs:
       # count the version showing up as success. Any other failure (auth,
       # provenance, network) fails at once: a concurrent run's publish must
       # not mask this run's own breakage.
+      # ponytail: npm moves `latest` to whichever publish finishes last; pass --tag by semver if two bumps ever publish within one run of each other
       - name: Publish unless already published
         shell: bash
         run: |
@@ -99,3 +237,29 @@ jobs:
             fi
           done
           echo "publish conflicted but ${pkg} never appeared on the registry"; exit 1
+
+  # The GitHub release carries the tag message (the version's CHANGELOG
+  # section). Its own job, so write access never reaches the install and test
+  # steps above; only after npm has the version; skipped when it exists.
+  github-release:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "release ${GITHUB_REF_NAME} exists; nothing to do."; exit 0
+          fi
+          # Re-fetch the tag itself: a checkout can leave a lightweight copy.
+          git fetch --quiet --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          git for-each-ref --format='%(contents)' "refs/tags/${GITHUB_REF_NAME}" > "${RUNNER_TEMP}/notes.md"
+          gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" \
+            --verify-tag --notes-file "${RUNNER_TEMP}/notes.md" --title "${GITHUB_REF_NAME}"
