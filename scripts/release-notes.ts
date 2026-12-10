@@ -1,10 +1,11 @@
 /**
  * Prints one version's release notes: the body of its `## X.Y.Z (date)`
- * section in CHANGELOG.md. The release flow uses the output as the annotated
- * tag's message and the GitHub release body, so a tag never says less than
- * the changelog.
+ * section in CHANGELOG.md, to use as the annotated tag's message and the
+ * GitHub release body (AGENTS.md, "Docs discipline", has the commands).
  *
  *   bun scripts/release-notes.ts [version]   # default: package.json's version
+ *
+ * The version may carry a leading `v` (a tag name).
  *
  * Exits 1, printing nothing to stdout, when the version has no section or its
  * section is empty.
@@ -30,8 +31,10 @@ export function changelogSections(changelog: string): ChangelogSection[] {
       body: current.lines.join("\n").trim(),
     });
   };
+  let fenced = false;
   for (const line of changelog.split("\n")) {
-    if (line.startsWith("## ")) {
+    if (line.startsWith("```")) fenced = !fenced;
+    if (!fenced && line.startsWith("## ")) {
       close();
       const match = HEADING.exec(line);
       current = {
@@ -47,15 +50,19 @@ export function changelogSections(changelog: string): ChangelogSection[] {
   return sections;
 }
 
-/** The body of `version`'s section, or null when there is none or it is empty. */
+/**
+ * The body of `version`'s section (a leading `v` is ignored), or null when
+ * there is none or it is empty.
+ */
 export function releaseNotes(changelog: string, version: string): string | null {
-  const section = changelogSections(changelog).find((s) => s.version === version);
+  const wanted = version.replace(/^v(?=\d)/, "");
+  const section = changelogSections(changelog).find((s) => s.version === wanted);
   return section && section.body.length > 0 ? section.body : null;
 }
 
 export type CliResult = { readonly code: 0 | 1; readonly stdout: string; readonly stderr: string };
 
-/** The CLI: `version` defaults to package.json's. */
+/** The CLI's result for one version; the caller resolves the default version. */
 export function cli(changelog: string, version: string): CliResult {
   const notes = releaseNotes(changelog, version);
   return notes === null
@@ -66,7 +73,7 @@ export function cli(changelog: string, version: string): CliResult {
 if (import.meta.main) {
   const root = `${import.meta.dir}/..`;
   const version =
-    Bun.argv[2] ?? ((await Bun.file(`${root}/package.json`).json()) as { version: string }).version;
+    Bun.argv[2] || ((await Bun.file(`${root}/package.json`).json()) as { version: string }).version;
   const result = cli(await Bun.file(`${root}/CHANGELOG.md`).text(), version);
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);

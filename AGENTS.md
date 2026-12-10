@@ -50,8 +50,9 @@ minor version and says so in the release notes.
 A PR is not done until its docs are. Reviewers and gates treat a missing doc
 change like a failing test.
 
-`CHANGELOG.md` is the one home for release notes; the tag message and the
-GitHub release are printed from it (`bun scripts/release-notes.ts X.Y.Z`).
+`CHANGELOG.md` is the one home for release notes. `bun scripts/release-notes.ts
+X.Y.Z` prints a version's section; the tag message and the GitHub release body
+are made from that output.
 
 - A PR that changes what a consumer sees (a new export or subpath, a
   behaviour change, a migration, a new peer) adds a line under
@@ -61,10 +62,13 @@ GitHub release are printed from it (`bun scripts/release-notes.ts X.Y.Z`).
   `Breaking` and migration notes, each said explicitly even when the answer
   is none. `scripts/release-notes.test.ts` fails CI when `package.json`'s
   version has no section.
-- The tag's message is that section, whether the release workflow tags the
-  merge or someone tags by hand (`bun scripts/release-notes.ts X.Y.Z >
-  notes.txt && git tag -a vX.Y.Z -F notes.txt <bump sha>`). The GitHub
-  release takes the same text.
+- The tag's message is that section: `bun scripts/release-notes.ts X.Y.Z >
+  notes.txt && git tag -a vX.Y.Z --cleanup=verbatim -F notes.txt <bump sha>`
+  (git's default cleanup deletes the `###` headings). Once the tag is
+  published, `gh release create vX.Y.Z --verify-tag --title vX.Y.Z
+  --notes-file notes.txt` makes the GitHub release from the same text. No
+  workflow does either step yet. Tags up to v0.22.0 predate this rule and
+  carry their own shorter messages.
 - Any PR that changes a public surface (an export, a subpath, an event or
   error code, a config key, a migration, a peer range) updates the README
   (its Capabilities row, `next` until released), this file when a rule

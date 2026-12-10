@@ -2,13 +2,8 @@
 
 Every published version of `@buritica/rootstock`, newest first. Each section
 says what changed, who should upgrade, and what breaks or needs a migration.
-The release tag's message and the GitHub release are this section's text
-(`bun scripts/release-notes.ts <version>` prints it). While on 0.x a breaking
-change bumps the minor version.
-
-Changes merged to main but not yet released go under `## Unreleased`. The
-version-bump PR renames that heading to the new version and date; CI fails a
-`package.json` version with no section here.
+Changes merged to main but not yet released go under `## Unreleased`. How a
+section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
@@ -119,7 +114,7 @@ skip this version.
 
 Additive. No breaking changes, no migrations.
 
-## 0.19.0 (2026-12-09)
+## 0.19.0 (2026-12-10)
 
 `embed` and `embed/conformance` (#78): the embedding bookkeeping layer
 (Stage E). Also source-door fixes (#77).

@@ -22,6 +22,7 @@ test("package.json's version has release notes in CHANGELOG.md", () => {
   expect(releaseNotes(changelog, version)).not.toBeNull();
 });
 
+// ponytail: sections are not checked against git tags (CI checks out shallow, no tags); add a tag check if a released section ever goes missing
 test("CHANGELOG.md headings are Unreleased first, then dated versions, newest first", () => {
   const sections = changelogSections(changelog);
   const released = sections.filter((s) => s.version !== "Unreleased");
@@ -57,8 +58,22 @@ test("cli prints the notes and exits 0, or says why on stderr and exits 1", () =
   });
 });
 
+test("a v-prefixed version is the same version", () => {
+  expect(releaseNotes("## 1.0.0 (2026-01-01)\n\nFirst.\n", "v1.0.0")).toBe("First.");
+});
+
+test("a ## line inside a fenced code block does not start a section", () => {
+  const text = "## 1.0.0 (2026-01-01)\n\nFirst.\n\n```md\n## not a heading\n```\n\nAfter.\n";
+  expect(releaseNotes(text, "1.0.0")).toBe("First.\n\n```md\n## not a heading\n```\n\nAfter.");
+  expect(changelogSections(text)).toHaveLength(1);
+});
+
 test("the script prints the current version's notes", () => {
-  const run = Bun.spawnSync(["bun", `${import.meta.dir}/release-notes.ts`, version]);
+  const run = Bun.spawnSync([
+    process.execPath,
+    `${import.meta.dir}/release-notes.ts`,
+    `v${version}`,
+  ]);
   expect(run.exitCode).toBe(0);
   expect(run.stdout.toString()).toBe(`${releaseNotes(changelog, version)}\n`);
 });

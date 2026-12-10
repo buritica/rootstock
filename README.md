@@ -40,8 +40,8 @@ main that are not released yet. `CHANGELOG.md` has what each release changed.
 
 | Subpath | Status | What it does |
 |---|---|---|
-| `golden` | v0.0.1 | Golden snapshots that prove a refactor or extraction changed nothing: canonical JSON, capture/check, a recording `fetch`, seeded vectors and throwaway Postgres |
-| `golden/bun-test` | v0.0.1 | Registers golden suites as `bun test` cases |
+| `golden` | v0.12.0 | Golden snapshots that prove a refactor or extraction changed nothing: canonical JSON, capture/check, a recording `fetch`, seeded vectors and throwaway Postgres |
+| `golden/bun-test` | v0.1.0 | Registers golden suites as `bun test` cases |
 | `hash` | v0.1.0 | `sha256Hex`, the one content hash |
 | `chunking-version` | v0.1.0 | `chunkingParamFingerprint`: a stable fingerprint of chunking parameters, so a corpus can tell which regime made its chunks |
 | `normalize` | v0.1.0 | Text normalization as named profiles |
