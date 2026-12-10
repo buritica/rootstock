@@ -76,8 +76,9 @@ jobs:
       - if: ${{ steps.target.outputs.create == 'true' }}
         run: bun test
 
-      # The version's CHANGELOG section is the tag message, when the bump
-      # commit can print one; the default from release-target.ts otherwise.
+      # The version's CHANGELOG section is the tag message when the bump
+      # commit has the script (a version with no section fails here, before
+      # any tag exists); the default from release-target.ts otherwise.
       - name: Tag message from the changelog
         if: ${{ steps.target.outputs.create == 'true' && hashFiles('scripts/release-notes.ts') != '' }}
         env:
@@ -101,7 +102,8 @@ jobs:
             echo "created ${TAG} at ${SHA}"; exit 0
           fi
           # The ref exists after all (another run won): fine only if it is the
-          # bump commit.
+          # bump commit. Any other failure surfaces as a missing remote tag.
+          echo "creating refs/tags/${TAG} failed (gh's error above); checking whether it already exists"
           git fetch --quiet origin "refs/tags/${TAG}:refs/tags/${TAG}"
           at="$(git rev-parse "refs/tags/${TAG}^{commit}")"
           if [ "${at}" != "${SHA}" ]; then
@@ -114,14 +116,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.target.outputs.tag }}
-        run: gh workflow run release.yml --repo "${GITHUB_REPOSITORY}" --ref "${TAG}"
+        # Retried: the tag exists from here on, so a lost dispatch would
+        # leave it unpublished until someone re-runs this job.
+        run: |
+          for wait in 0 10 30; do
+            sleep "${wait}"
+            if gh workflow run release.yml --repo "${GITHUB_REPOSITORY}" --ref "${TAG}"; then exit 0; fi
+          done
+          echo "could not dispatch the publish run for ${TAG}; re-run this job."; exit 1
 
   publish:
     if: ${{ github.ref_type == 'tag' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write # the GitHub release
+      contents: read
       id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -200,8 +209,19 @@ jobs:
           done
           echo "publish conflicted but ${pkg} never appeared on the registry"; exit 1
 
-      # The GitHub release carries the tag message (the version's CHANGELOG
-      # section). Only after npm has the version; skipped when it exists.
+  # The GitHub release carries the tag message (the version's CHANGELOG
+  # section). Its own job, so write access never reaches the install and test
+  # steps above; only after npm has the version; skipped when it exists.
+  github-release:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
