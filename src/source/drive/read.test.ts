@@ -162,6 +162,26 @@ describe("vertexReader", () => {
     expect(seen).toEqual(["good", "good"]);
   });
 
+  test("concurrent reads that all hear not-found move on one model, not one per read", async () => {
+    const tried: string[] = [];
+    const client: OcrClient = {
+      async request<T>(opts: OcrRequest) {
+        const model = (opts.url.split("/models/")[1] ?? "").split(":")[0] ?? "";
+        tried.push(model);
+        await Promise.resolve();
+        if (model === "bad") throw notFound;
+        return { data: ok as T };
+      },
+    };
+    const ocr = ocrWithFallback(client, "p", ["bad", "good", "last"]);
+    expect(await Promise.all([1, 2, 3].map(() => ocr(new Uint8Array(1))))).toEqual([
+      "hi",
+      "hi",
+      "hi",
+    ]);
+    expect(tried.filter((m) => m === "last")).toEqual([]);
+  });
+
   test("a non-model error propagates, and exhausting the list throws", async () => {
     const boom: OcrClient = {
       async request() {

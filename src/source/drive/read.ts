@@ -218,7 +218,9 @@ export function vertexReader(
         return text;
       } catch (err) {
         if (!isModelNotFound(err)) throw err;
-        index += 1;
+        // Concurrent reads (a chunked scan) can all hear not-found from the
+        // same model: only the first moves on, so the next model is tried.
+        if (models[index] === model) index += 1;
       }
     }
   };

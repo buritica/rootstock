@@ -29,6 +29,7 @@ export function isDriveFileId(id: string): boolean {
 export function assertDriveFolderId(folderId: string, where: string): void {
   if (!DRIVE_ID_SHAPE.test(folderId)) {
     throw new Error(
+      // ponytail: walk errors say drive-adapter: while the client says its name (production's wording, kept for the swap); unify once the consumer no longer pins these messages
       `drive-adapter: malformed folder id ${JSON.stringify(folderId)} at ${where} — Drive ids are url-safe base64 characters only`,
     );
   }

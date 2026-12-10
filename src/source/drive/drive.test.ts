@@ -11,6 +11,7 @@ import {
   type DriveTransport,
   driveConnector,
   driveRetryAfterMs,
+  errorStatus,
   fetchTransport,
   isDriveFileId,
   isInsufficientScopeError,
@@ -632,6 +633,29 @@ describe("the edges a happy path never reaches", () => {
     expect(isRateLimitReason({ errors: [null, "x", { reason: "rateLimitExceeded" }] })).toBe(true);
     expect(isRateLimitReason({ errors: [{ reason: "notFound" }] })).toBe(false);
     expect(isRateLimitReason(null)).toBe(false);
+  });
+
+  test("a fetch timeout or abort has no status, so it is transient, not a refusal", async () => {
+    const timeout = new DOMException("The operation timed out.", "TimeoutError");
+    const abort = new DOMException("aborted", "AbortError");
+    expect(errorStatus(timeout)).toBeNull();
+    expect(errorStatus(abort)).toBeNull();
+    expect(errorStatus({ code: 0 })).toBeNull();
+    expect(errorStatus({ code: "403" })).toBe(403);
+    let calls = 0;
+    const h = harness(() => {
+      calls += 1;
+      if (calls === 1) throw timeout;
+      return "body";
+    });
+    expect(await h.client.getContent(file())).toBe("body");
+    expect(h.logs.map(([event]) => event)).toContain("drive.transient_error");
+  });
+
+  test("listFolder refuses an id that could change its query", async () => {
+    const h = harness(() => ({ files: [] }));
+    await expect(h.client.listFolder("a' or '1'='1")).rejects.toThrow(/malformed folder id/);
+    expect(h.requests).toEqual([]);
   });
 
   test("isDriveFileId accepts url-safe base64 only", () => {

@@ -113,6 +113,7 @@ export function driveConnector(o: DriveConnectorOptions): Connector {
                   ? await o.client.getHeadings(file)
                   : [],
             });
+      // ponytail: a failed headings read stores no headings, so a flapping Docs API flips the content hash; keep the last headings if drive.headings_failed passes a few per run
       const fields = {
         title: file.name,
         body: text ?? "",

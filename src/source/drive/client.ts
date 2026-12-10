@@ -331,6 +331,8 @@ export function createDriveClient(o: DriveClientOptions): DriveHttpClient {
   }
 
   async function listFolder(folderId: string): Promise<DriveFolderPage> {
+    // Public, and the id lands inside a query expression.
+    assertDriveFolderId(folderId, "listFolder");
     const page: DriveFolderPage = { files: [], folders: [] };
     const seenTokens = new Set<string>();
     let pageToken: string | undefined;
@@ -454,9 +456,11 @@ export function createDriveClient(o: DriveClientOptions): DriveHttpClient {
       unreadable.add(file.id);
       return null;
     }
+    // ponytail: an office file with no listed size has no byte ceiling after download; re-check bytes.byteLength like the image path if Drive ever lists an upload without size
     const extracted = await extractOffice(file, office, await downloadBytes(file));
     if (extracted === null) return null;
     const { text, starts } = extracted;
+    // ponytail: a text-less PDF with no reader, or over maxScanPdfBytes, is not marked unreadable and is re-downloaded every run; mark it once drive.content_extraction_empty repeats for one fileId across runs
     if (text.length === 0) {
       o.log?.log("drive.content_extraction_empty", { fileId: file.id, mimeType: file.mimeType });
       return null;

@@ -14,10 +14,11 @@ export function errorStatus(err: unknown): number | null {
   if (typeof err !== "object" || err === null) return null;
   const e = err as { code?: unknown; status?: unknown; response?: { status?: unknown } };
   const status = Number(e.status ?? e.response?.status ?? e.code);
-  // `> 0`: some network failures carry `code: 0`, and a 0 that reached the
-  // classifier would read as "a status under 500", the one classification a
-  // connection reset must never get.
-  return Number.isFinite(status) && status > 0 ? status : null;
+  // HTTP's range only: a DOMException carries a legacy numeric `code` (a
+  // fetch timeout is 23, an abort 20) and some network failures `code: 0`.
+  // Any of those that reached the classifier would read as "a status under
+  // 500", the one classification a timeout or a reset must never get.
+  return Number.isInteger(status) && status >= 100 && status <= 599 ? status : null;
 }
 
 /** `Retry-After` off a thrown error, whichever container it used. */
@@ -39,6 +40,7 @@ const DEFAULT_RETRY_MS = 5_000;
 const MAX_RETRY_MS = 60_000;
 
 /** The wait a throttle asks for, in ms. Drive sends `Retry-After` on some throttles and nothing on others. */
+// ponytail: an HTTP-date Retry-After reads as NaN and waits the 5s default (production's behaviour); parse dates if drive.rate_limited shows waitMs 5000 with a date header
 export function driveRetryAfterMs(header: string | null | undefined): number {
   const seconds = Number(header);
   if (!Number.isFinite(seconds) || seconds <= 0) return DEFAULT_RETRY_MS;
