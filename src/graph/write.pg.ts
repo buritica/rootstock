@@ -384,6 +384,7 @@ describe("edges", () => {
     expect(created.change).toBe("created");
     expect(await one(edge)).toEqual({ op: "relate", id: created.id, change: "unchanged" });
     expect((await one({ ...edge, role: "founder" })).change).toBe("updated");
+    // ponytail: a blank AFFILIATED_WITH role is now stored verbatim, as on every optional edge; pin or refuse it when an app mapping first writes an empty role
     // A role the op does not state keeps the stored one.
     const { role: _role, ...roleless } = edge;
     expect((await one({ ...roleless, attrs: { since: 2020 } })).change).toBe("updated");
