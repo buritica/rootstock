@@ -185,6 +185,37 @@ describe("apiKeyTransport", () => {
     expect(err).toBeInstanceOf(LlmResponseError);
     expect(err.reason).toBe("unreadable");
   });
+
+  test("a body that fails mid-read is unreadable, scrubbed; an aborted read is a transport timeout", async () => {
+    const failing = (name: string) =>
+      ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        text: async () => {
+          const e = new Error(`read broke near ${KEY}`);
+          e.name = name;
+          throw e;
+        },
+      }) as unknown as Response;
+    const send = (name: string) =>
+      apiKeyTransport({
+        apiKey: KEY,
+        fetch: (async () => failing(name)) as unknown as typeof fetch,
+      })
+        .send({ model: "m", method: "generateContent", body: {}, timeoutMs: 1000 })
+        .catch((e: unknown) => e);
+
+    const broken = (await send("Error")) as LlmResponseError;
+    expect(broken).toBeInstanceOf(LlmResponseError);
+    expect(broken.reason).toBe("unreadable");
+    expect(broken.message).not.toContain(KEY);
+
+    const aborted = (await send("TimeoutError")) as LlmTransportError;
+    expect(aborted).toBeInstanceOf(LlmTransportError);
+    expect(aborted.timeout).toBe(true);
+    expect(aborted.message).not.toContain(KEY);
+  });
 });
 
 describe("vertexTransport", () => {
@@ -361,6 +392,26 @@ describe("geminiClient", () => {
       requireText: false,
     });
     expect(r.text).toBeUndefined();
+    expect(usages).toHaveLength(1);
+  });
+
+  test("missing embedding values fail the attempt unless requireValues is false", async () => {
+    const usages: LlmUsage[] = [];
+    const a = fakeFetch(() => json({ embedding: {} }));
+    const err = (await clientWith(a.fetch, never, { onUsage: (u) => usages.push(u) })
+      .embed({ model: "e", text: "t" })
+      .catch((e: unknown) => e)) as LlmResponseError;
+    expect(err).toBeInstanceOf(LlmResponseError);
+    expect(err.reason).toBe("missing");
+    expect(usages).toHaveLength(0);
+
+    const b = fakeFetch(() => json({ embedding: {} }));
+    const r = await clientWith(b.fetch, never, { onUsage: (u) => usages.push(u) }).embed({
+      model: "e",
+      text: "t",
+      requireValues: false,
+    });
+    expect(r.values).toBeUndefined();
     expect(usages).toHaveLength(1);
   });
 
