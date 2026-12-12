@@ -71,22 +71,6 @@ export interface SearchResult {
   };
 }
 
-/**
- * `body` cut to `max` characters (code points, as Postgres `left()` counts
- * them, so an astral character is never split), and whether it was cut.
- */
-export function truncateBody(
-  body: string | null,
-  max: number,
-): { body: string | null; cut: boolean } {
-  // Fewer UTF-16 units than `max` means fewer code points too: skip the split.
-  if (body === null || body.length <= max) return { body, cut: false };
-  const points = Array.from(body);
-  return points.length > max
-    ? { body: points.slice(0, max).join(""), cut: true }
-    : { body, cut: false };
-}
-
 /** Chunks and embedded chunks of live entities: the corpus-wide coverage a search reports. */
 async function corpusCoverage(db: Sql, spec: GraphSpec, model: string) {
   const E = table(spec, "entities");
@@ -201,13 +185,37 @@ export interface EntityView {
   readonly updatedAt: string;
 }
 
+export interface ReadEntityOptions {
+  /**
+   * Read only this window of the body (characters as Postgres counts them,
+   * from 0), and the body's whole length as `bodyLength`. Default: the whole body.
+   */
+  readonly bodyWindow?: { readonly offset: number; readonly maxChars: number };
+}
+
 export async function readEntity(
   sql: Sql,
   input: GraphSpec,
   key: EntityKey | { id: string },
-): Promise<EntityView | null> {
+  opts: ReadEntityOptions = {},
+): Promise<(EntityView & { readonly bodyLength?: number }) | null> {
   const spec = graphSpec(input);
   const E = table(spec, "entities");
+  const w = opts.bodyWindow;
+  if (
+    w &&
+    !(
+      Number.isInteger(w.offset) &&
+      w.offset >= 0 &&
+      Number.isInteger(w.maxChars) &&
+      w.maxChars >= 1
+    )
+  )
+    throw new Error(`readEntity: bad bodyWindow ${JSON.stringify(w)}`);
+  // The window is two integers checked above, spliced as numbers.
+  const body = w
+    ? `substr(body, ${w.offset + 1}, ${w.maxChars}) AS body, length(body)::int AS body_length`
+    : "body, NULL::int AS body_length";
   const [row] = await sql.unsafe<{
     id: string;
     kind: string;
@@ -215,10 +223,11 @@ export async function readEntity(
     name: string;
     description: string | null;
     body: string | null;
+    body_length: number | null;
     attrs: string;
     updated_at: string;
   }>(
-    `SELECT id, kind, slug, name, description, body, attrs::text AS attrs, ${iso("updated_at")} AS updated_at
+    `SELECT id, kind, slug, name, description, ${body}, attrs::text AS attrs, ${iso("updated_at")} AS updated_at
        FROM ${E} WHERE archived_at IS NULL AND ${"id" in key ? "id = $1::uuid AND $2::text IS NULL" : "kind = $2 AND slug = $1"}`,
     "id" in key ? [key.id, null] : [key.slug, key.kind],
   );
@@ -232,6 +241,7 @@ export async function readEntity(
     body: row.body,
     attrs: parseJson(row.attrs),
     updatedAt: row.updated_at,
+    ...(w ? { bodyLength: Number(row.body_length ?? 0) } : {}),
   };
 }
 

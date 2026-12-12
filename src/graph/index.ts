@@ -40,6 +40,7 @@ export {
   type Hit,
   history,
   type Passage,
+  type ReadEntityOptions,
   type ResolveResult,
   readEntity,
   resolve,

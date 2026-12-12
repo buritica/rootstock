@@ -26,10 +26,19 @@ import {
   readEntity,
   resolve,
   search,
-  truncateBody,
 } from "../graph/read.ts";
-import type { GraphSpec } from "../graph/schema.ts";
+import { type GraphSpec, table } from "../graph/schema.ts";
 import { sha256Hex } from "../hash/index.ts";
+import {
+  checkDocumentPolicy,
+  type DocumentPolicy,
+  type DocumentTextRow,
+  documentText,
+  pageOf,
+  pickDocuments,
+  sql,
+  trusted,
+} from "../retrieval/index.ts";
 import {
   type CitationLimits,
   checkEnvelope,
@@ -75,13 +84,17 @@ export type ToolName = (typeof TOOL_NAMES)[number];
 export const DESCRIPTIONS: Readonly<Record<ToolName, string>> = Object.freeze({
   search:
     "Find records and entities by words or a question. Returns one ranked list per leg (`legs`), a fused list (`fused`), `lexicalMode` (any = no record matched every word, a weaker signal) and `coverage` (how much of the corpus has vectors).",
-  read: "Read one entity by kind and slug: its name, description, body and sources.",
+  read: "Read one entity by kind and slug: its name, description, body and sources. A long body comes in pages: pass `page.nextOffset` as `offset` to read on, and start over if `entity.updatedAt` changed between pages.",
   neighborhood: "The entities one or two edges from an entity, and the edges between them.",
   context_pack: "One entity with its body (cut to a limit), its direct neighbors and its sources.",
   resolve:
     "Is this name a known entity? Exact matches only (slug, name, alias); an ambiguous name returns candidates and no match.",
   history: "What changed on an entity, newest first: who, what and when.",
 });
+
+/** Added to search's description when the pack hands back whole documents (`PackDeps.documents`). */
+export const DOCUMENTS_NOTE =
+  " `documents` holds the text of short results and of the top results, in rank order: read it there before calling read. One with `whole` false is cut: pass its `nextOffset` as read's `offset` to read on.";
 
 /** The hash of a set of descriptions, logged with every eval run so a description change shows. */
 export function descriptionsVersion(d: Readonly<Record<string, string>>): string {
@@ -105,6 +118,17 @@ export interface PackDeps {
   readonly citations?: CitationLimits;
   /** The app's untrusted-content notice (default rootstock's). */
   readonly notice?: string;
+  /**
+   * Whole documents in search answers (off by default): a fused hit whose
+   * body is at most `wholeBelowChars` comes back whole in `documents`, the
+   * first `fullTopN` fused hits come back too (a long body as its first
+   * `limits.bodyMaxChars`, with the `nextOffset` to read on), all within
+   * `budgetChars`. Set the budget: without one an answer can hold every hit's
+   * text. `wholeBelowChars` cannot exceed `limits.bodyMaxChars`. Search's
+   * default description gains {@link DOCUMENTS_NOTE}; an app with its own
+   * description adds it itself.
+   */
+  readonly documents?: DocumentPolicy;
 }
 
 /** Pipeline strategies for search: the open steps. Order: rewrite, legs, filter, fuse, rerank. */
@@ -180,6 +204,9 @@ export async function searchTool(
     // Each leg gets a key in `truncated`, where `citations` is the citation cut's.
     if (k === "citations")
       throw new Error('search: extra leg "citations" would collide with truncated.citations');
+    // `truncated` has one key per list, and the whole documents take this one.
+    if (d.documents && k === "documents")
+      throw new Error(`search: extra leg "documents" is taken while PackDeps.documents is set`);
   }
   const legs: Record<string, readonly Hit[]> = { ...r.legs, ...extra };
   if (strategies.filter) {
@@ -188,15 +215,18 @@ export async function searchTool(
   }
   let fused: readonly Hit[] = fuse(legs, limit);
   if (strategies.rerank) fused = (await strategies.rerank(query, fused)).slice(0, limit);
+  const docs = d.documents ? await documentsFor(d, d.documents, fused) : null;
   // Fused hits are cited first, so a citation cap falls on the legs' tail.
   const ids = [...new Set([...fused, ...Object.values(legs).flat()].map((h) => h.entityId))];
   const truncated: Record<string, boolean> = { ...r.truncated };
   for (const k of Object.keys(extra)) truncated[k] ??= false;
+  if (docs) truncated.documents = docs.cut;
   return {
     query,
     legs,
     fused,
     lexicalMode: r.lexicalMode,
+    ...(docs ? { documents: docs.documents } : {}),
     ...env(
       d,
       await citationsFor(d.sql, d.spec, ids),
@@ -209,6 +239,7 @@ export async function searchTool(
         "fused[].name",
         "fused[].slug",
         "fused[].passage.text",
+        ...(docs ? ["documents[].name", "documents[].slug", "documents[].text"] : []),
         "citations[].nativeId",
         "citations[].url",
       ],
@@ -217,19 +248,57 @@ export async function searchTool(
   };
 }
 
-export async function readTool(d: PackDeps, input: { kind: string; slug: string }) {
-  const e = await readEntity(d.sql, d.spec, input);
-  if (!e) return { entity: null, ...notFound(d) };
-  const { body, cut } = truncateBody(e.body, d.limits.bodyMaxChars);
+/** A search's fused hits as whole documents, by the pack's policy (`PackDeps.documents`). */
+async function documentsFor(d: PackDeps, policy: DocumentPolicy, fused: readonly Hit[]) {
+  const maxChars = d.limits.bodyMaxChars;
+  checkDocumentPolicy(policy, maxChars);
+  if (fused.length === 0) return { documents: [], cut: false };
+  const statement = documentText({
+    from: sql`${trusted(table(d.spec, "entities"))} e`,
+    key: sql`e.id`,
+    keyType: "uuid",
+    body: sql`e.body`,
+    where: sql`e.archived_at IS NULL`,
+    keys: fused.map((h) => h.entityId),
+    maxChars,
+    only: { firstN: policy.fullTopN ?? 0, wholeBelowChars: policy.wholeBelowChars },
+  });
+  const rows = await d.sql.unsafe<DocumentTextRow>(statement.text, [...statement.params]);
+  const picked = pickDocuments(
+    rows.map((r) => ({ key: String(r.key), length: Number(r.length), text: r.text })),
+    policy,
+  );
+  const hit = new Map(fused.map((h) => [h.entityId, h]));
   return {
-    entity: { ...e, body },
-    ...env(d, await citationsFor(d.sql, d.spec, [e.id]), [e.id], { body: cut }, [
-      "entity.slug",
-      "entity.name",
-      "entity.description",
-      "entity.body",
-      "entity.attrs",
-    ]),
+    cut: picked.cut,
+    documents: picked.documents.map(({ key, ...doc }) => {
+      const h = hit.get(key) as Hit;
+      return { entityId: key, kind: h.kind, slug: h.slug, name: h.name, ...doc };
+    }),
+  };
+}
+
+export async function readTool(
+  d: PackDeps,
+  input: { kind: string; slug: string; offset?: number },
+) {
+  const offset = input.offset ?? 0;
+  const found = await readEntity(d.sql, d.spec, input, {
+    bodyWindow: { offset, maxChars: d.limits.bodyMaxChars },
+  });
+  if (!found) return { entity: null, ...notFound(d) };
+  const { bodyLength, ...e } = found;
+  const page = pageOf({ length: bodyLength ?? 0, text: e.body }, offset);
+  return {
+    entity: e,
+    page,
+    ...env(
+      d,
+      await citationsFor(d.sql, d.spec, [e.id]),
+      [e.id],
+      { body: offset > 0 || page.nextOffset !== null },
+      ["entity.slug", "entity.name", "entity.description", "entity.body", "entity.attrs"],
+    ),
   };
 }
 
@@ -374,7 +443,7 @@ const INPUTS: Record<ToolName, Record<string, z.ZodType>> = {
     kinds: z.array(z.string()).max(20).optional(),
     limit: z.number().int().positive().max(50).optional(),
   },
-  read: ENTITY_KEY,
+  read: { ...ENTITY_KEY, offset: z.number().int().min(0).max(100_000_000).optional() },
   neighborhood: { ...ENTITY_KEY, depth: z.union([z.literal(1), z.literal(2)]).optional() },
   context_pack: ENTITY_KEY,
   resolve: {
@@ -391,8 +460,32 @@ const OUTPUTS: Record<ToolName, Record<string, z.ZodType>> = {
     legs: z.record(z.string(), z.array(z.unknown())),
     fused: z.array(z.unknown()),
     lexicalMode: z.record(z.string(), z.string()),
+    documents: z
+      .array(
+        z.looseObject({
+          entityId: z.string(),
+          kind: z.string(),
+          slug: z.string(),
+          name: z.string(),
+          text: z.string(),
+          length: z.number(),
+          whole: z.boolean(),
+          nextOffset: z.number().nullable(),
+        }),
+      )
+      .optional(),
   },
-  read: { entity: z.unknown() },
+  read: {
+    entity: z.unknown(),
+    page: z
+      .object({
+        offset: z.number(),
+        chars: z.number(),
+        length: z.number(),
+        nextOffset: z.number().nullable(),
+      })
+      .optional(),
+  },
   neighborhood: { neighborhood: z.unknown() },
   context_pack: { pack: z.unknown() },
   resolve: { match: z.unknown(), method: z.string().nullable(), candidates: z.array(z.unknown()) },
@@ -456,6 +549,8 @@ export function registerGraphTools(
 ): { names: string[]; descriptionsVersion: string } {
   if (!/^[a-z][a-z0-9]{0,19}$/.test(o.prefix))
     throw new Error(`registerGraphTools: bad prefix "${o.prefix}"`);
+  // A bad document policy fails at registration, not on the first search.
+  if (o.deps.documents) checkDocumentPolicy(o.deps.documents, o.deps.limits.bodyMaxChars);
   const reg = server as unknown as Registrar;
   const names: string[] = [];
   const descriptions: Record<string, string> = {};
@@ -469,7 +564,11 @@ export function registerGraphTools(
         throw new Error(`registerGraphTools: ${tool} input "${k}" is a core input`);
     }
     const name = `${o.prefix}_${tool}`;
-    const description = ext.description ?? DESCRIPTIONS[tool];
+    const description =
+      ext.description ??
+      (tool === "search" && o.deps.documents
+        ? DESCRIPTIONS.search + DOCUMENTS_NOTE
+        : DESCRIPTIONS[tool]);
     descriptions[name] = description;
     reg.registerTool(
       name,
