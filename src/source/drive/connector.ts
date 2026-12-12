@@ -20,26 +20,56 @@
  * also carries its headings and a PDF or PPTX its page or slide starts, for
  * section links and page citations (`anchoredPartUrls`, `partPageRanges`).
  *
- * KNOWN COST: the source contract has no pre-fetch version stamp, so every
- * listed file is fetched every run and skipped after the fetch when its hash
- * is unchanged. A large corpus wants the changes feed (`listChanges`) or
- * that stamp on the contract.
+ * VERSION STAMPS (opt-in, `stamps`). Without them every listed file is
+ * fetched every run and skipped after the fetch when its hash is unchanged.
+ * With a store, the listing reads each file's last stamp (the listing's
+ * facts about the file, `modifiedTime` and `md5Checksum` among them, and the
+ * content hash its fetch produced) and, when the file lists the same, puts
+ * that hash on the ref: the runner's skip before fetch compares it with the
+ * stored hash, so an unchanged file counts `unchanged` without a download,
+ * and a stamp the database does not hold (a load that failed) is fetched as
+ * before. The store is only a hint; the stored hash decides. A fetch writes
+ * a stamp only when fetching the same version again cannot change its
+ * record: text, `unreadable`, or a PDF with no text layer and no reader for
+ * it (`scanTextless`). A Google Doc that came back with no headings is not
+ * stamped, since a failed Docs read looks the same. The stamp covers the
+ * file, not the client's configuration: after adding a model reader or
+ * raising a limit, clear the store so settled files are fetched once more.
  */
 import { type Connector, type ConnectorRef, contentHashOf, type SourceRecord } from "../index.ts";
 import { type DocHeading, GOOGLE_DOC_MIME } from "./anchors.ts";
 import type { DriveHttpClient } from "./client.ts";
 import type { DriveFile, DriveListRoot, PageStarts } from "./types.ts";
 
+/** What a stamp store keeps per file id. */
+export interface DriveStamp {
+  /** The listing's facts about the file, hashed; opaque to the store. */
+  readonly version: string;
+  /** The content hash the fetch of that version produced. */
+  readonly contentHash: string;
+}
+
+/** Where `driveConnector` keeps its version stamps between runs: the app's storage. */
+export interface DriveStampStore {
+  /** The stamps held for these file ids (absent: none). Called once per listing; a throw fails the listing. */
+  read(ids: readonly string[]): Promise<ReadonlyMap<string, DriveStamp>>;
+  /** Called after each fetch whose outcome a refetch of the same version cannot change; a throw fails that fetch. */
+  write(id: string, stamp: DriveStamp): Promise<void>;
+}
+
 export interface DriveConnectorOptions {
   readonly client: Pick<
     DriveHttpClient,
     "listFiles" | "getContent" | "getHeadings" | "getPageStarts" | "scanUnreadable"
-  >;
+  > &
+    Partial<Pick<DriveHttpClient, "scanTextless">>;
   readonly roots: readonly DriveListRoot[];
   /** Default `"drive"`. */
   readonly surface?: string;
   /** Ask the Docs API for a Google Doc's headings. Default true. */
   readonly headings?: boolean;
+  /** Version stamps: skip the fetch of a file that lists as it did when last fetched. Default none (every file is fetched). */
+  readonly stamps?: DriveStampStore;
 }
 
 /** What a Drive record's `meta` carries for the mapping. */
@@ -70,10 +100,27 @@ function recordMeta(
   } satisfies DriveRecordMeta;
 }
 
+/** The file as listed, and the option that changes what its fetch reads, hashed (sorted-key JSON, sha256). */
+const versionOf = (file: DriveFile, headings: boolean) =>
+  contentHashOf({ body: "", meta: { file, headings } });
+
 export function driveConnector(o: DriveConnectorOptions): Connector {
   const surface = o.surface ?? "drive";
+  const headings = o.headings ?? true;
   if (o.roots.length === 0) throw new Error("drive connector: no roots");
   const listed = new Map<string, DriveFile>();
+
+  /** The last fetch's hash on each ref whose file lists as it did then. */
+  async function stamped(refs: ConnectorRef[], stamps: DriveStampStore): Promise<ConnectorRef[]> {
+    const held = await stamps.read(refs.map((r) => r.externalId));
+    return refs.map((ref) => {
+      const stamp = held.get(ref.externalId);
+      const file = listed.get(ref.externalId) as DriveFile;
+      return stamp !== undefined && stamp.version === versionOf(file, headings)
+        ? { ...ref, contentHash: stamp.contentHash }
+        : ref;
+    });
+  }
 
   return {
     surface,
@@ -93,7 +140,7 @@ export function driveConnector(o: DriveConnectorOptions): Connector {
         }
       }
       return {
-        refs,
+        refs: o.stamps === undefined ? refs : await stamped(refs, o.stamps),
         ...(empty > 0 ? { excluded: [{ reason: "root listed no files", count: empty }] } : {}),
       };
     },
@@ -104,15 +151,16 @@ export function driveConnector(o: DriveConnectorOptions): Connector {
         throw new Error(`drive read: ${ref.externalId} was not in this run's listing`);
       }
       const text = await o.client.getContent(file);
+      // Both marks are read once, so both are always taken.
+      const unreadable = text === null && o.client.scanUnreadable(file);
+      const textless = text === null && (o.client.scanTextless?.(file) ?? false);
+      const isDoc = headings && file.mimeType === GOOGLE_DOC_MIME;
       const meta =
         text === null
-          ? recordMeta(file, o.client.scanUnreadable(file) ? "unreadable" : "none")
+          ? recordMeta(file, unreadable ? "unreadable" : "none")
           : recordMeta(file, "text", {
               pageStarts: o.client.getPageStarts(file),
-              headings:
-                (o.headings ?? true) && file.mimeType === GOOGLE_DOC_MIME
-                  ? await o.client.getHeadings(file)
-                  : [],
+              headings: isDoc ? await o.client.getHeadings(file) : [],
             });
       // ponytail: a failed headings read stores no headings, so a flapping Docs API flips the content hash; keep the last headings if drive.headings_failed passes a few per run
       const fields = {
@@ -122,7 +170,13 @@ export function driveConnector(o: DriveConnectorOptions): Connector {
         updatedAt: file.modifiedTime === "" ? null : file.modifiedTime,
         meta,
       };
-      return { nativeId: ref.externalId, contentHash: contentHashOf(fields), ...fields };
+      const contentHash = contentHashOf(fields);
+      const settled =
+        text === null ? unreadable || textless : !isDoc || meta.headings !== undefined;
+      if (o.stamps !== undefined && settled) {
+        await o.stamps.write(ref.externalId, { version: versionOf(file, headings), contentHash });
+      }
+      return { nativeId: ref.externalId, contentHash, ...fields };
     },
   };
 }

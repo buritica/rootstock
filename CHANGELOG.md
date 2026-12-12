@@ -7,6 +7,36 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+**Who should upgrade:** apps that pull a large Drive corpus with
+`driveConnector` and pay to download, extract or model-read every file every
+run. Apps that do not pass `stamps` see the same records and hashes.
+
+**Breaking:** no. A hand-written `DriveHttpClient` implementation (not a
+`driveConnector` client fake, where it is optional) must add `scanTextless`.
+No migration.
+
+### Added
+
+- `source/drive`: `driveConnector({ stamps })`, opt-in version stamps through
+  a `DriveStampStore` (`read(ids)`, `write(id, stamp)`) the app keeps. The
+  listing puts a file's last fetched content hash on its ref when the file
+  lists as it did then (every listed field, `modifiedTime` and the new
+  `md5Checksum` among them, and the `headings` option), so the runner's skip
+  before fetch counts it `unchanged` without downloading it; the stored hash
+  still decides. A stamp is written only for an outcome a refetch of the same
+  version cannot change: text (except a Google Doc with no headings, which a
+  failed Docs read looks like), `unreadable`, or a text-less scan. Off by
+  default because it needs the app's storage and lowers the run's `fetched`
+  count and model reads. The stamp does not cover the client's
+  configuration: clear the store after adding a reader or raising a limit.
+- `source/drive`: `scanTextless(file)` on the client, true once after a PDF
+  with no text layer and no model reader for it (none, or over
+  `maxScanPdfBytes`) answered null. Its record's `meta.content` stays
+  `"none"`, so hashes do not change; with stamps it is no longer downloaded
+  every run.
+- `source/drive`: listings ask Drive for `md5Checksum` and `DriveFile` carries
+  it when Drive reports one. It is not in a record's fields or hash.
+
 ## 0.27.0 (2026-12-10)
 
 Search as a pipeline of strategies: rootstock runs the legs, apps supply them.

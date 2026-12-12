@@ -240,7 +240,11 @@ skip. A holder in another language must produce the same bytes.
   every file under its folder roots (a complete listing, so absence means
   removal, except that a root listing nothing makes the run's listing
   incomplete) and fetches each file's text, with Doc headings and PDF or
-  slide page starts in meta.
+  slide page starts in meta. With `stamps` (opt-in, a store the app keeps)
+  it puts a file's last fetched hash on its ref when the file lists as it did
+  then, so the runner's skip before fetch (`PullRef.contentHash` against the
+  stored hash) counts it `unchanged` without a download; the stored hash
+  still decides, so a stale stamp costs a fetch, never a skip.
   `@buritica/rootstock/source/slack` ships Slack's pieces before its
   connector: the Web API client, the message filter, the channel-day
   composer, the canvas renderer, the file reader and the Events API reader
