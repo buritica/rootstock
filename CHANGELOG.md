@@ -9,13 +9,13 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ### Changed
 
-- `graph`: `vectorLeg` (and so `search`) takes the nearest `candidates(take)`
-  vectors (default `take * 4`) from `chunk_embeddings` alone, then filters, so
-  an HNSW index can serve it (719k vectors: about 30 ms, was 5 s). **A narrow
-  kind filter, or many archived or stale rows, can now leave the list short,
-  index or not:** the side's `incomplete` and `truncated.vector` say so. Raise
-  `candidates` (on the leg, `SearchOptions` or `PackDeps`) and
-  `hnsw.ef_search`. `perDocument` believes such a side. No migration.
+- `graph`: `vectorLeg`, `search`'s vector leg, takes the nearest
+  `candidates(take, kinds)` vectors (default `take * 4`), then filters, so an
+  HNSW index the app adds (`halfvec_cosine_ops`) can serve it: the leg took
+  about 30 ms, was 5 s, on 719k vectors. **A narrow kind filter, or many
+  archived or stale rows, can now leave the list short, index or not:** the
+  side's `incomplete` and `truncated.vector` say so. Raise `candidates` (leg,
+  `SearchOptions`, `PackDeps`) and `hnsw.ef_search`. No migration.
 
 ### Added
 
@@ -26,7 +26,7 @@ section becomes a release is in AGENTS.md, "Docs discipline".
   `{ inner, incomplete, asked, returned }`, `incomplete` when the over-fetch was full and fewer
   than `take` rows survived. A leg with a lower cap of its own (an HNSW scan
   stops at `hnsw.ef_search`, 40 by default) must be given it as `cap` for
-  `incomplete` to see it; a leg that filters after such a scan can still come
+  `incomplete` to see it, unless its side says so (`vectorLeg`); a leg that filters after such a scan can still come
   back short unseen, so turn on iterative scans or raise the setting. `fuseByDocument(lists, { doc, k?, weights?,
   limit?, perDocument?, row? })` fuses named lists by document with reciprocal
   rank fusion; a document's rank in a list counts documents, not rows, and each

@@ -49,9 +49,9 @@ interface FakeOptions {
   readonly rows?: Partial<Record<"entities" | "passages" | "vector", number>>;
   /** Legs whose `all` form answers nothing, so `all-then-any` falls back. */
   readonly emptyAll?: readonly ("entities" | "passages")[];
-  /** What the vector statement says it looked at, and an HNSW scan's ceiling. */
-  readonly nearest?: number;
-  readonly scanCap?: number;
+  /** What the vector statement says it looked at, and whether the table holds more. */
+  readonly returned?: number;
+  readonly more?: boolean;
 }
 
 function fakeDb(log: Event[], o: FakeOptions = {}): Sql {
@@ -62,7 +62,7 @@ function fakeDb(log: Event[], o: FakeOptions = {}): Sql {
     if (kind === "coverage") return [{ chunks: 7, embedded: 5 }];
     if (form === "all" && o.emptyAll?.includes(kind as "entities" | "passages")) return [];
     const n = o.rows?.[kind] ?? 1;
-    const counts = { nearest: o.nearest ?? n, scan_cap: o.scanCap ?? null };
+    const counts = { returned: o.returned ?? n, more: o.more ?? false };
     if (kind === "vector" && n === 0) return [{ entity_id: null, ...counts }];
     return Array.from({ length: n }, (_, i) => ({
       entity_id: `${kind}-${i}`,
@@ -328,10 +328,6 @@ test("graphPoolLeg refuses a spec the graph does not have, when it is built", ()
 });
 
 describe("vectorLeg: statement shape", () => {
-  const incomplete = async (take: number, o: FakeOptions) => {
-    const out = await vectorLeg(spec, embedderOf([])).run({ db: fakeDb([], o), query: "q" }, take);
-    return out?.side.incomplete;
-  };
   const sent = async (take: number, options?: VectorLegOptions) => {
     const log: Event[] = [];
     const leg = vectorLeg(spec, embedderOf(log), undefined, options);
@@ -369,26 +365,34 @@ describe("vectorLeg: statement shape", () => {
     expect(log).toEqual([]); // refused before the paid embed
   });
 
-  test("incomplete: the list is short and the nearest vectors ran out", async () => {
-    const rows = { vector: 2 };
-    expect(await incomplete(5, { rows, nearest: 20 })).toBe(true);
-    expect(await incomplete(5, { rows, nearest: 19 })).toBe(false);
-    expect(await incomplete(2, { rows, nearest: 8 })).toBe(false);
-    expect(await incomplete(5, { rows: { vector: 0 }, nearest: 20 })).toBe(true);
-    // An HNSW scan stopped at its own ceiling, below what was asked.
-    expect(await incomplete(11, { rows, nearest: 40, scanCap: 40 })).toBe(true);
-    expect(await incomplete(11, { rows, nearest: 40 })).toBe(false);
+  test("the side carries the counts, also for an empty list", async () => {
+    const db = fakeDb([], { rows: { vector: 0 }, returned: 19, more: true });
+    const out = await vectorLeg(spec, embedderOf([])).run({ db, query: "q" }, 5);
+    expect(out?.rows).toEqual([]);
+    expect(out?.side).toEqual({ queryEmbedded: true, incomplete: true, asked: 20, returned: 19 });
+  });
+
+  test("candidates is told the run's kinds", async () => {
+    const log: Event[] = [];
+    const candidates = (take: number, kinds?: readonly string[]) => take * (kinds ? 50 : 4);
+    const leg = vectorLeg(spec, embedderOf(log), undefined, { candidates });
+    const plain = await leg.run({ db: fakeDb(log), query: "q" }, 5);
+    const narrow = await leg.run({ db: fakeDb(log), query: "q", kinds: ["event"] }, 5);
+    expect([plain?.side.asked, narrow?.side.asked]).toEqual([20, 250]);
   });
 
   test("search says truncated.vector when the nearest vectors ran out, and takes candidates", async () => {
     const log: Event[] = [];
-    const db = fakeDb(log, { rows: { vector: 0 }, nearest: 99 });
+    const db = fakeDb(log, { rows: { vector: 0 }, more: true });
     const embedder = embedderOf(log);
     const r = await search(db, spec, "q", { limit: 3, embedder, candidates: () => 99 });
     expect(r.legs.vector).toEqual([]);
     expect(r.truncated.vector).toBe(true);
     expect(statements(log).at(-1)?.params[3]).toBe(99);
-    const enough = await search(db, spec, "q", { limit: 3, embedder, candidates: () => 100 });
-    expect(enough.truncated.vector).toBe(false);
+    const whole = await search(fakeDb(log, { rows: { vector: 0 } }), spec, "q", {
+      limit: 3,
+      embedder,
+    });
+    expect(whole.truncated.vector).toBe(false);
   });
 });

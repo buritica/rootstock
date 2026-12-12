@@ -38,8 +38,9 @@ export interface PerDocumentOptions<Row> {
    */
   readonly fetch?: (take: number) => number;
   /**
-   * The most rows the leg can return, when it has a ceiling of its own: a
-   * vector leg on an HNSW index stops at its scan's candidate setting
+   * The most rows the leg can return, when it has a ceiling of its own and
+   * its side does not say so (`vectorLeg` does: leave `cap` out there). A
+   * plain vector statement on an HNSW index stops at its scan's candidate setting
    * (`hnsw.ef_search`, 40 unless raised), which a `limit` of 10 already passes
    * (44). The leg is never asked for more, and filling the cap counts as a
    * full over-fetch, so `incomplete` can tell. It may be below `take`.
@@ -65,8 +66,8 @@ function documentOf<Row>(caller: string, doc: (row: Row) => string): (row: Row) 
   };
 }
 
-/** A leg that drops rows after a cut of its own (`vectorLeg`) returns fewer than asked and says so. */
-const saysIncomplete = <S>(side: S): boolean =>
+/** Whether a leg's side says rows may be missing (`vectorLeg`, `perDocument`). */
+export const saysIncomplete = <S>(side: S): boolean =>
   typeof side === "object" && side !== null && "incomplete" in side && side.incomplete === true;
 
 /**

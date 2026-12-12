@@ -128,8 +128,12 @@ describe("vectorLeg", () => {
       expect(await run(10)).toEqual(["near", "event", "mid", "far"]);
       await q("SET hnsw.ef_search = 3");
       expect(await run(10, ["event"])).toEqual([]);
-      // Another model's nearer vector took one of the 3 places, which the side cannot see.
-      expect(await incomplete(10, ["event"])).toBe(false);
+      // Another model's nearer vector took one of the 3 places: 2 of 40 came back.
+      expect((await answer(10, ["event"]))?.side).toMatchObject({
+        incomplete: true,
+        asked: 40,
+        returned: 2,
+      });
       await q(`DELETE FROM ${T("chunk_embeddings")} WHERE model = 'other'`);
       await q(`REINDEX INDEX "${sc}".ce_hnsw`);
       expect(await run(10, ["event"])).toEqual([]);

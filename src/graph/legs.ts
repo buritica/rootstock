@@ -47,8 +47,8 @@ type HitRow = {
 
 /** A vector hit beside the counts every row repeats; null hit columns when nothing matched. */
 type VectorRow = (HitRow | { entity_id: null }) & {
-  nearest?: number;
-  scan_cap?: number | null;
+  returned?: number;
+  more?: boolean;
 };
 
 function toHit(r: HitRow): Hit {
@@ -161,13 +161,18 @@ export interface VectorSide {
   readonly queryEmbedded: boolean;
   readonly embedError?: unknown;
   /**
-   * True when the list came back short because the nearest vectors ran out,
-   * not the matches: the leg took all it asked for (or all an HNSW scan may
-   * return, `hnsw.ef_search`) and the filters left fewer than the rows wanted.
-   * Absent when the query was not embedded. It cannot see an index scan that
-   * spent its budget on another model's vectors.
+   * True when the list is short and the table holds more of the model's
+   * vectors than the leg looked at, so matches may be missing: the cut
+   * (`candidates`) or the index scan (`hnsw.ef_search`, dead entries, another
+   * model's vectors, an iterative scan's budget) ran out before the filters.
+   * `returned` below `asked` points at the scan, equal to it at `candidates`.
+   * All three are absent when the query was not embedded.
    */
   readonly incomplete?: boolean;
+  /** Nearest vectors asked for before the filters: what `candidates` answered. */
+  readonly asked?: number;
+  /** Nearest vectors the scan gave. */
+  readonly returned?: number;
 }
 
 export interface VectorLegOptions {
@@ -180,9 +185,10 @@ export interface VectorLegOptions {
    * returns at most `hnsw.ef_search` rows (40 unless raised, 1,000 at most),
    * and the model filter runs on those: set it at least this high for the
    * leg's role or database, turn on pgvector's iterative scan to go past it,
-   * and give a table that holds two models an index per model.
+   * and give a table that holds two models an index per model. `kinds` is the
+   * run's kind filter, so only filtered searches need to pay for a larger cut.
    */
-  readonly candidates?: (take: number) => number;
+  readonly candidates?: (take: number, kinds?: readonly string[]) => number;
 }
 
 /**
@@ -215,7 +221,7 @@ export function vectorLeg(
         );
       }
       // Before the embed call, which costs money.
-      const want = candidates(take);
+      const want = candidates(take, ctx.kinds);
       if (!Number.isInteger(want) || want < take) {
         throw new RangeError(
           `vectorLeg: candidates(${take}) must be an integer of at least ${take}, got ${want}`,
@@ -247,7 +253,8 @@ export function vectorLeg(
         limit: want,
       });
       // One row always comes back, so a list with no hits still says how many
-      // vectors it looked at, and how many an HNSW scan could have returned.
+      // vectors it looked at. `more` is asked of the table, only for a short
+      // list: no setting says what an index scan skipped.
       // Ordered by distance, not by score: a zero vector's NaN stays last.
       const f = sql`WITH n AS MATERIALIZED (${nearest}), hits AS (
   SELECT e.id AS entity_id, e.kind, e.slug, e.name, c.idx, c.text, c.char_start, c.char_end,
@@ -259,16 +266,18 @@ export function vectorLeg(
    ORDER BY n.distance, e.id, c.idx
    LIMIT ${take}
 )
-SELECT h.*, (SELECT count(*) FROM n)::int AS nearest,
-       CASE WHEN current_setting('hnsw.iterative_scan', true) IN ('relaxed_order', 'strict_order') THEN NULL
-            ELSE nullif(current_setting('hnsw.ef_search', true), '')::int END AS scan_cap
-  FROM (SELECT 1) one LEFT JOIN hits h ON true
+SELECT h.*, l.returned,
+       CASE WHEN l.kept < ${take} THEN l.returned < (SELECT count(*) FROM (
+         SELECT 1 FROM ${trusted(V)} v WHERE v.model = ${embedder.model} LIMIT ${want + 1}) held)
+            ELSE false END AS more
+  FROM (SELECT (SELECT count(*) FROM n)::int AS returned, (SELECT count(*) FROM hits) AS kept) l
+  LEFT JOIN hits h ON true
  ORDER BY h.distance, h.entity_id, h.idx`;
       const answer = await ctx.db.unsafe<VectorRow>(f.text, f.params);
       const rows = answer.filter((r): r is VectorRow & HitRow => r.entity_id !== null);
-      const { nearest: looked = 0, scan_cap: cap = null } = answer[0] ?? {};
-      const incomplete = rows.length < take && looked >= Math.min(want, cap ?? want);
-      return { rows: rows.map(toHit), side: { queryEmbedded: true, incomplete } };
+      const { returned = 0, more = false } = answer[0] ?? {};
+      const side = { queryEmbedded: true, incomplete: more, asked: want, returned };
+      return { rows: rows.map(toHit), side };
     },
   };
 }

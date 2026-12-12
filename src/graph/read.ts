@@ -61,8 +61,9 @@ export interface SearchOptions {
   readonly onEmbedError?: (error: unknown) => void;
   /**
    * How many nearest vectors the vector leg takes before its filters
-   * (`VectorLegOptions.candidates`). Raise it when `truncated.vector` is true
-   * on a list shorter than `limit`.
+   * (`VectorLegOptions.candidates`), given `limit` + 1 and the kinds. Raise it
+   * when `truncated.vector` is true on a list shorter than `limit`; on an HNSW
+   * index raise `hnsw.ef_search` (40 by default) with it, or nothing changes.
    */
   readonly candidates?: VectorLegOptions["candidates"];
 }
