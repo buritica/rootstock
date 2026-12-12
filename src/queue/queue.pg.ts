@@ -997,6 +997,21 @@ describe("QF3: the version", () => {
     ).toBe("released");
     expect(await q.row("alpha:v")).toMatchObject({ claimed: false, payload: { n: 2 } });
   });
+
+  test("an untouched row acks as deleted even when updated_at is after claimed_at", async () => {
+    const q = await fresh();
+    await q.put("alpha:s");
+    const [taken] = await claim(sql, q.s, { source: "alpha", limit: 1, worker: W });
+    // The clock stepped back between the enqueue and the claim: no wall-clock
+    // reading decides the ack, only the version.
+    await sql.unsafe(
+      `UPDATE ${q.T} SET updated_at = claimed_at + interval '1 minute' WHERE key = 'alpha:s'`,
+    );
+    expect(
+      await ack(main.transactor, q.s, { key: "alpha:s", worker: W, claim: taken?.claim as Claim }),
+    ).toBe("deleted");
+    expect(await q.row("alpha:s")).toBeUndefined();
+  });
 });
 
 describe("QF4: ack and fail behind a row lock", () => {
