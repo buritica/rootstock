@@ -6,10 +6,17 @@
 import type { Sql } from "../db/index.ts";
 import {
   allThenAny,
+  entityPoolLeg,
   type Fragment,
+  join,
   type LegStrategy,
   type LexicalForm,
   lexicalRanked,
+  type Pooled,
+  type PoolLimits,
+  type PoolLink,
+  type PoolSide,
+  pooledLinks,
   sql,
   trusted,
   tsquery,
@@ -201,4 +208,131 @@ export function vectorLeg(
       return { rows: rows.map(toHit), side: { queryEmbedded: true } };
     },
   };
+}
+
+/** Edges that link a page to its documents: the type, and which end is the page. */
+export interface GraphPoolLink {
+  readonly relType: string;
+  readonly pageIs: "source" | "target";
+}
+
+export interface GraphPoolLegOptions {
+  /** The kinds that act as pages (`person`, `project`). Entities of these kinds are never rows. */
+  readonly pageKinds: readonly string[];
+  readonly links: readonly GraphPoolLink[];
+  /**
+   * The lexical form for both matches: the pages' names and the pooled
+   * passages. By default, when no page holds every word of the query, a page
+   * that holds any one of them is opened; `all` turns that off for both.
+   */
+  readonly lexical?: SearchOptions["lexical"];
+  readonly limits?: PoolLimits;
+}
+
+const idsIn = (ids: readonly string[]) =>
+  sql`(SELECT value::uuid FROM jsonb_array_elements_text(${JSON.stringify(ids)}::text::jsonb))`;
+
+/** Every chunk of the pool may be ranked before the best one per document is kept. */
+const ALL_CHUNKS = 2_147_483_647;
+
+/**
+ * Built-in leg, opt-in: the documents linked to the entities the query names
+ * (target tables). Pages are entities of `pageKinds` matched by name and
+ * description; their active edges of the given types pool the live entities
+ * at the other end, newest edge first; the pool is ranked by its best passage
+ * for the query, and linked documents that do not match follow without a
+ * passage and with score 0. The run's `kinds` filters the documents, never
+ * the pages. Kinds and edge types are checked when the leg is built.
+ */
+export function graphPoolLeg(
+  input: GraphSpec,
+  o: GraphPoolLegOptions,
+): LegStrategy<GraphLegInput, Pooled<Hit>, PoolSide> {
+  const spec = graphSpec(input);
+  const { pageKinds, links } = o;
+  if (pageKinds.length === 0) throw new Error("graphPoolLeg: at least one page kind");
+  if (links.length === 0) throw new Error("graphPoolLeg: at least one link");
+  for (const k of pageKinds)
+    if (!spec.vocabulary.kinds.includes(k)) throw new Error(`graphPoolLeg: unknown kind "${k}"`);
+  for (const l of links)
+    if (!spec.vocabulary.edges.includes(l.relType))
+      throw new Error(`graphPoolLeg: unknown edge type "${l.relType}"`);
+
+  const E = trusted(table(spec, "entities"));
+  const C = trusted(table(spec, "chunks"));
+  const R = trusted(table(spec, "relationships"));
+  const matchPages = entityLexicalLeg(spec, o.lexical);
+  const pageKindList = JSON.stringify(pageKinds);
+  const liveDocument = (ctx: GraphLegInput) =>
+    sql`e.archived_at IS NULL AND ${kindFilterOf(ctx.kinds)}
+      AND e.kind NOT IN (SELECT jsonb_array_elements_text(${pageKindList}::text::jsonb))`;
+  const ends = {
+    source: { page: trusted("source_id"), doc: trusted("target_id") },
+    target: { page: trusted("target_id"), doc: trusted("source_id") },
+  };
+  // One row per page and document, so two edges between a pair spend one place under the cap.
+  const pairs = (pageIds: readonly string[]) =>
+    sql`(SELECT page_id, doc_id, max(created_at) AS linked_at FROM (${join(
+      links.map(
+        (
+          l,
+        ) => sql`SELECT ${ends[l.pageIs].page} AS page_id, ${ends[l.pageIs].doc} AS doc_id, created_at
+             FROM ${R}
+            WHERE archived_at IS NULL AND rel_type = ${l.relType}
+              AND ${ends[l.pageIs].page} IN ${idsIn(pageIds)}`,
+      ),
+      " UNION ALL ",
+    )}) r GROUP BY page_id, doc_id) l JOIN ${E} e ON e.id = l.doc_id`;
+
+  return entityPoolLeg<GraphLegInput, Hit>({
+    pages: async (ctx, take) => {
+      const found = await matchPages.run({ ...ctx, kinds: pageKinds }, take);
+      return (found?.rows ?? []).map((h) => h.entityId);
+    },
+    links: async (ctx, pageIds, perPage) => {
+      const f = pooledLinks({
+        links: [
+          {
+            table: pairs(pageIds),
+            pageColumn: sql`l.page_id`,
+            docColumn: sql`l.doc_id`,
+            where: liveDocument(ctx),
+            orderBy: sql`l.linked_at DESC, l.doc_id`,
+          },
+        ],
+        pageIds,
+        perPage,
+        keyType: "uuid",
+      });
+      return ctx.db.unsafe<PoolLink>(f.text, f.params);
+    },
+    score: async (ctx, docIds, take) => {
+      const run = await allThenAny(
+        (form) => {
+          const ranked = lexicalRanked({
+            select: sql`e.id AS entity_id, e.kind, e.slug, e.name, c.idx, c.text, c.char_start, c.char_end`,
+            from: sql`${C} c JOIN ${E} e ON e.id = c.entity_id`,
+            documents: documents(spec, "c", form, ctx.query),
+            where: sql`e.archived_at IS NULL AND e.id IN ${idsIn(docIds)}`,
+            rankAs: "score",
+            limit: ALL_CHUNKS,
+          });
+          const f = sql`SELECT * FROM (
+  SELECT DISTINCT ON (entity_id) * FROM (${ranked}) c ORDER BY entity_id, score DESC, idx
+) best ORDER BY score DESC, entity_id LIMIT ${take}`;
+          return ctx.db.unsafe<HitRow>(f.text, f.params);
+        },
+        { prefer: o.lexical },
+      );
+      return run.items.map(toHit);
+    },
+    // ponytail: fusion ranks these like any hit, make them optional if an eval shows one displacing a core hit in the fused top 3
+    unmatched: async (ctx, docIds) => {
+      const f = sql`SELECT e.id AS entity_id, e.kind, e.slug, e.name, 0 AS score
+  FROM ${E} e WHERE e.archived_at IS NULL AND e.id IN ${idsIn(docIds)}`;
+      return (await ctx.db.unsafe<HitRow>(f.text, f.params)).map(toHit);
+    },
+    docId: (hit) => hit.entityId,
+    ...(o.limits ? { limits: o.limits } : {}),
+  });
 }

@@ -2,13 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import type { Sql } from "../db/index.ts";
-import { defineVocabulary, graphSpec } from "../graph/index.ts";
+import { defineVocabulary, type GraphLegInput, graphSpec, type Hit } from "../graph/index.ts";
 import { connectPeer } from "../serve/rpc.test-support.ts";
 import type { ToolAnswer } from "./conformance.ts";
 import {
   checkEnvelope,
   DOCUMENTS_NOTE,
   type PackDeps,
+  poolExtraLeg,
   registerGraphTools,
   searchTool,
   TOOL_NAMES,
@@ -268,5 +269,82 @@ describe("registered tools", () => {
     } finally {
       await peer.close();
     }
+  });
+});
+
+describe("poolExtraLeg", () => {
+  const hit = (id: string): Hit => ({
+    entityId: id,
+    kind: "artifact",
+    slug: id,
+    name: id,
+    score: 0,
+  });
+  // Core legs, coverage and citations all answer no rows: the extra leg is the only source.
+  const db: Sql = Object.assign(async () => [], { unsafe: async () => [] });
+  const legOf = (rows: readonly Hit[] | null) => {
+    const seen: GraphLegInput[] = [];
+    const run = async (ctx: GraphLegInput, take: number) => {
+      seen.push(ctx);
+      return rows && { rows: rows.slice(0, take), side: null };
+    };
+    return { leg: { run }, seen };
+  };
+
+  test("the list is served under its name, cut to the limit, and the cut is reported", async () => {
+    const { leg, seen } = legOf([hit("a"), hit("b"), hit("c")]);
+    const extraLegs = poolExtraLeg(db, leg, { limit: 2 });
+    const r = await searchTool(
+      { ...deps, sql: db },
+      { query: "q", kinds: ["artifact"] },
+      { extraLegs },
+    );
+    expect(r.legs.entity_pool?.map((h) => h.entityId)).toEqual(["a", "b"]);
+    expect(r.truncated.entity_pool).toBe(true);
+    expect(r.fused.map((h) => h.entityId)).toEqual(["a", "b"]);
+    expect(checkEnvelope(r)).toEqual([]);
+    // The pack's database and the call's query and kind filter reach the leg.
+    expect(seen).toEqual([{ db, query: "q", kinds: ["artifact"] }]);
+  });
+
+  test("an uncut list reports false, under the app's name; a leg that did not run adds none", async () => {
+    const search = (rows: readonly Hit[] | null) =>
+      searchTool(
+        { ...deps, sql: db },
+        { query: "q" },
+        { extraLegs: poolExtraLeg(db, legOf(rows).leg, { name: "people", limit: 2 }) },
+      );
+    expect((await search([hit("a"), hit("b")])).truncated.people).toBe(false);
+    const none = await search(null);
+    expect(none.legs).not.toHaveProperty("people");
+    expect(none.truncated).not.toHaveProperty("people");
+  });
+
+  test("a plain list from an app's own extraLegs still reports false", async () => {
+    const r = await searchTool(
+      { ...deps, sql: db },
+      { query: "q" },
+      { extraLegs: async () => ({ mine: [hit("a")] }) },
+    );
+    expect(r.legs.mine).toHaveLength(1);
+    expect(r.truncated.mine).toBe(false);
+  });
+
+  test("search refuses an extra leg that takes a core leg's name", async () => {
+    await expect(
+      searchTool(
+        { ...deps, sql: db },
+        { query: "q" },
+        { extraLegs: async () => ({ passages: [hit("a")] }) },
+      ),
+    ).rejects.toThrow(/extra leg "passages" would replace a core leg/);
+  });
+
+  test("a core leg's name, a bad name and a bad limit are refused when it is built", () => {
+    const { leg } = legOf([]);
+    expect(() => poolExtraLeg(db, leg, { name: "passages", limit: 2 })).toThrow(/core leg/);
+    expect(() => poolExtraLeg(db, leg, { name: "citations", limit: 2 })).toThrow(/citation cut/);
+    expect(() => poolExtraLeg(db, leg, { name: "7", limit: 2 })).toThrow(/bad name "7"/);
+    expect(() => poolExtraLeg(db, leg, { limit: 0 })).toThrow(/positive integer/);
   });
 });

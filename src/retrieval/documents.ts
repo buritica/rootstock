@@ -12,7 +12,7 @@
  * Offsets and lengths count characters as Postgres `length()` and `substr()`
  * do (code points), never UTF-16 units, so a window never splits a character.
  */
-import { type Fragment, sql, trusted } from "./fragment.ts";
+import { type Fragment, sql, type Trusted, trusted } from "./fragment.ts";
 
 export interface DocumentTextInput {
   /** What follows `FROM`, joins included, such as sql`${ident("g.entities")} e`. */
@@ -51,6 +51,13 @@ export interface DocumentTextRow {
 
 const KEY_TYPE = /^[a-z][a-z0-9_]*( [a-z][a-z0-9_]*)?$/;
 
+/** A key column's type as cast text, after a shape check. */
+export function checkKeyType(keyType: string): Trusted {
+  if (!KEY_TYPE.test(keyType))
+    throw new Error(`rootstock retrieval: keyType ${JSON.stringify(keyType)}`);
+  return trusted(keyType);
+}
+
 const count = (name: string, n: number, min: number) => {
   if (!Number.isInteger(n) || n < min)
     throw new Error(`rootstock documents: ${name} must be an integer >= ${min}, got ${n}`);
@@ -62,8 +69,7 @@ const count = (name: string, n: number, min: number) => {
  * (and `where`), with a window of `maxChars` characters from `offset`.
  */
 export function documentText(input: DocumentTextInput): Fragment {
-  if (!KEY_TYPE.test(input.keyType))
-    throw new Error(`rootstock documents: keyType ${JSON.stringify(input.keyType)}`);
+  const cast = checkKeyType(input.keyType);
   const offset = input.offset ?? 0;
   count("offset", offset, 0);
   count("maxChars", input.maxChars, 1);
@@ -83,7 +89,7 @@ export function documentText(input: DocumentTextInput): Fragment {
 )
 SELECT k.key, ${len}::int AS length, ${text} AS text
   FROM ${input.from}
-  JOIN k ON ${input.key} = k.key::${trusted(input.keyType)}${where}
+  JOIN k ON ${input.key} = k.key::${cast}${where}
  ORDER BY k.ord`;
 }
 

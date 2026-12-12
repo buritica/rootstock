@@ -349,6 +349,17 @@ reaches `prepare`, the legs and `finish`. Fusion is the default
 pack's choice, not the pipeline's: apps that answer lists side by side keep
 them unfused.
 
+**The entity pooling leg is an opt-in strategy.** No default search runs it.
+`entityPoolLeg` (`retrieval`) takes a page spec (which pages match the query,
+best first) and a link spec (which documents each page links), pools the
+linked documents and ranks the pool: documents that match the query first,
+then the linked ones that do not. Its rows are documents only: pages take no
+fused slots, and each row names the pages that led to it (`pooledFrom`).
+`pooledLinks` builds the link read over an app's own link tables, and
+`graphPoolLeg` (`graph`) is the leg over the target tables, with page kinds
+and edge types as its two specs. A mention link is derived data: an app keeps
+it in its own table or reads it from its existing edges.
+
 **Rerank** (`@buritica/rootstock/rerank`, opt-in, not wired into the pack
 yet). `rerank(items, { query, scorer, candidate, depth, timeoutMs, combine,
 timers })` reorders the first `depth` items (default 100) of any ranked list
@@ -494,7 +505,8 @@ the client.
    (reorder the fused list, capped back to the limit, and cited). The fixed
    steps are input validation, the core legs over the core tables, fusion,
    and envelope assembly. Order: rewrite, legs, filter, fuse, rerank,
-   envelope. Strategies on any tool but search are refused.
+   envelope. Strategies on any tool but search are refused. `poolExtraLeg`
+   serves the pooling leg (§6) as an extra leg, `entity_pool` by default.
 5. **Wrap or replace:** every tool is a plain function (`searchTool`,
    `readTool`, ...); `replace` swaps the core function for the app's.
 

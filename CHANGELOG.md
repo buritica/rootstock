@@ -35,6 +35,15 @@ section becomes a release is in AGENTS.md, "Docs discipline".
   Either one stops its remaining requests when one fails. Give the Jev client
   a `retry`: its `timeoutMs` does not apply here, and the AI SDK's default
   retries wait longer than the default deadline.
+- `retrieval`, `graph`, `tools`: an opt-in entity pooling leg. `entityPoolLeg`
+  matches pages to the query, pools the documents they link and ranks the
+  pool, over reads the app injects; `pooledLinks` builds the link read.
+  `graphPoolLeg` is the leg over the target tables, and `poolExtraLeg` serves
+  it from the pack's `search` as `entity_pool`. Nothing runs it by default.
+  For it, an `extraLegs` strategy may answer a `Leg` (`{ items, truncated }`)
+  that reports its own cut, and takes a third argument with the call's
+  `kinds`; plain lists behave as before. Breaking only for code that calls an
+  `extraLegs` strategy itself: pass the third argument. No migration.
 
 ## 0.29.0 (2026-12-12)
 

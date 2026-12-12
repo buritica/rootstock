@@ -9,6 +9,7 @@ import { type ConformanceFixture, embedConformanceCases } from "../../src/embed/
 import { assertVectorColumn, census, type Scalar } from "../../src/embed/index.ts";
 import {
   embedChunks,
+  graphPoolLeg,
   WriteContentionError,
   WriteRefusedError,
   writeUnit,
@@ -29,8 +30,14 @@ import {
 import type { CallRecord } from "../../src/serve/index.ts";
 import { contentHashOf, receiveManifest, receivePush } from "../../src/source/index.ts";
 import { createPushClient } from "../../src/source/push/index.ts";
-import { runConformance, type ToolAnswer } from "../../src/tools/conformance.ts";
-import { checkEnvelope, type PackDeps, readTool, searchTool } from "../../src/tools/index.ts";
+import { checkCitations, runConformance, type ToolAnswer } from "../../src/tools/conformance.ts";
+import {
+  checkEnvelope,
+  type PackDeps,
+  poolExtraLeg,
+  readTool,
+  searchTool,
+} from "../../src/tools/index.ts";
 import {
   ACTOR,
   archivalPolicy,
@@ -423,6 +430,30 @@ describe("day one", () => {
     const past = await read(small, { ...key, offset: 10_000 });
     expect(past.entity.body).toBe("");
     expect(past.page.nextOffset).toBeNull();
+  });
+
+  test("9c. an opted-in pooling leg adds the documents linked to the people a query names", async () => {
+    const leg = graphPoolLeg(c.spec, {
+      pageKinds: ["person"],
+      links: [
+        { relType: "ABOUT", pageIs: "target" },
+        { relType: "PARTICIPANT", pageIs: "target" },
+      ],
+    });
+    const r = await searchTool(
+      packDeps(tx, c),
+      { query: "Ines Okafor safety walkthrough" },
+      { extraLegs: poolExtraLeg(tx.sql, leg, { limit: 5 }) },
+    );
+    const pool = r.legs.entity_pool ?? [];
+    expect(pool[0]?.slug).toBe("notes-lending-rules-md");
+    expect(pool.map((h) => h.slug)).toContain("notes-repair-cafe-md");
+    expect(pool.every((h) => h.kind === "artifact")).toBe(true);
+    expect(r.truncated.entity_pool).toBe(false);
+    expect(checkEnvelope(r)).toEqual([]);
+    expect(checkCitations(r, { idPaths: ["fused[].entityId", "legs.*[].entityId"] })).toEqual([]);
+    const cited = new Set(r.citations.map((x) => x.entityId));
+    expect(pool.every((h) => cited.has(h.entityId))).toBe(true);
   });
 
   test("10. the pack is served through serve: structured content, read-only, every call logged", async () => {
