@@ -543,7 +543,9 @@ every core leg and handed to `extraLegs` as `filters`. `surfaceFilter` and
 newest `sourceDateOf` comes first, undated records last. Dates are compared in
 SQL, which needs Postgres 16. In the vector leg a filter runs after the
 nearest cut, as `kinds` does, so an app with narrow filters raises
-`candidates`, whose third argument says whether the search has one.
+`candidates`, whose third argument says whether the search has one. Paging on
+an HNSW index needs `hnsw.ef_search` at 4 × (`maxDepth` + 1), 804 by default:
+at pgvector's 40 the vector leg finds 40 rows however deep search reads.
 
 With paging on, `search` writes `guidance` itself, from numbers and fixed
 words: "47 match (every word); 20 shown; pass offset 20 to read on." The app's

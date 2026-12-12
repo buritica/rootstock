@@ -15,8 +15,8 @@ export interface PagingOptions {
    * reads on every search: 200 by default, at least `limits.searchMax`. Each
    * page also embeds the query again: cache it in the app's embedder. The
    * vector leg takes four times as many nearest vectors (`candidates`), and an
-   * HNSW index gives at most `hnsw.ef_search` (40 unless raised): a list that
-   * ran short for it says so in `truncated.vector`.
+   * HNSW index gives at most `hnsw.ef_search` (40 unless raised; 804 covers the
+   * default depth): a list that ran short says so in `truncated.vector`.
    */
   readonly maxDepth?: number;
   /** The most matches `count` reports, 200 by default. The database still finds every match first. */
