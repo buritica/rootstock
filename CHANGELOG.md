@@ -14,10 +14,14 @@ section becomes a release is in AGENTS.md, "Docs discipline".
   its list: it asks the leg for `fetch(take)` rows (default `take * 4`) and
   keeps each document's first rows in the leg's order. Its side is
   `{ inner, incomplete }`, `incomplete` when the over-fetch was full and fewer
-  than `take` rows survived. `fuseByDocument(lists, { doc, k?, weights?,
-  limit?, perDocument? })` fuses named lists by document with reciprocal rank
+  than `take` rows survived. A leg with a lower cap of its own (an HNSW scan
+  stops at `hnsw.ef_search`, 40 by default) must return that cap from `fetch`
+  for `incomplete` to see it. `fuseByDocument(lists, { doc, k?, weights?,
+  limit?, perDocument?, row? })` fuses named lists by document with reciprocal rank
   fusion; a document's rank in a list counts documents, not rows, and each
-  fused document carries its best rows across the lists. Neither changes
+  fused document carries its best rows across the lists (above one, `row`
+  names a chunk so two legs' copies count once). Pass `undefined` for a leg
+  that did not run. Neither changes
   `search` or the tool pack; the bench measures them first (plan item Q1b).
 - `rerank` (new subpath): `rerank(items, { query, scorer, candidate, depth?,
   timeoutMs?, combine?, timers, now?, signal? })` reorders the first `depth`

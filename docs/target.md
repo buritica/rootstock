@@ -350,7 +350,11 @@ pack's choice, not the pipeline's: apps that answer lists side by side keep
 them unfused.
 `perDocument(leg, { doc })` caps any leg at one row (or `perDocument` rows)
 per document, so a long document cannot fill a list, and `fuseByDocument`
-fuses named lists by document, ranking documents rather than rows. Both are
+fuses named lists by document, ranking documents rather than rows. Under
+`perDocument`, `truncated: false` can also mean the over-fetch ran out: read
+`side.incomplete` with it, and the wrapped leg's own side at `side.inner`. A
+leg with a lower cap of its own (`hnsw.ef_search`, 40 by default) must give it
+as `fetch`, or a short list reads as a full one. Both are
 opt-in pieces for an app's own pipeline; neither changes `search`.
 
 **The entity pooling leg is an opt-in strategy.** No default search runs it.

@@ -93,7 +93,8 @@ export interface RunLegsOptions {
 /** A per-stage wrapper (`RunLegsOptions.around`). */
 export type StageWrapper = <T>(stage: string, fn: () => Promise<T>) => Promise<T>;
 
-const INTEGER_KEY = /^(0|[1-9]\d*)$/;
+/** A name JavaScript would move ahead of the others in a record, losing declared order. */
+export const INTEGER_KEY = /^(0|[1-9]\d*)$/;
 
 const isStep = <Ctx>(s: Stage<Ctx>): s is StepStrategy<Ctx> => "step" in s;
 
