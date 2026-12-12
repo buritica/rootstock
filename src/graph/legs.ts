@@ -220,7 +220,11 @@ export interface GraphPoolLegOptions {
   /** The kinds that act as pages (`person`, `project`). Entities of these kinds are never rows. */
   readonly pageKinds: readonly string[];
   readonly links: readonly GraphPoolLink[];
-  /** The lexical form for both matches: the pages' names and the pooled passages. */
+  /**
+   * The lexical form for both matches: the pages' names and the pooled
+   * passages. By default, when no page holds every word of the query, a page
+   * that holds any one of them is opened; `all` turns that off for both.
+   */
   readonly lexical?: SearchOptions["lexical"];
   readonly limits?: PoolLimits;
 }
