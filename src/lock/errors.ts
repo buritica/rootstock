@@ -22,7 +22,11 @@ const CODE_SET: ReadonlySet<LockErrorCode> = new Set(CODES);
 export type LockErrorDetails =
   | { readonly code: "ERR_ROOTSTOCK_LOCK_HELD"; readonly waitedMs?: number }
   | { readonly code: "ERR_ROOTSTOCK_LOCK_ABANDONED"; readonly waitedMs: number }
-  | { readonly code: "ERR_ROOTSTOCK_LOCK_MALFUNCTION"; readonly answer: unknown }
+  | {
+      readonly code: "ERR_ROOTSTOCK_LOCK_MALFUNCTION";
+      readonly answer: unknown;
+      readonly answerField: MalfunctionField;
+    }
   | {
       readonly code: "ERR_ROOTSTOCK_LOCK_CONN";
       readonly expectedPid: number;
@@ -45,7 +49,11 @@ function detailsOf(code: LockErrorCode, extras: Extras): LockErrorDetails {
     case "ERR_ROOTSTOCK_LOCK_ABANDONED":
       return Object.freeze({ code, waitedMs: extras.waitedMs as number });
     case "ERR_ROOTSTOCK_LOCK_MALFUNCTION":
-      return Object.freeze({ code, answer: extras.answer });
+      return Object.freeze({
+        code,
+        answer: extras.answer,
+        answerField: extras.answerField ?? "locked",
+      });
     case "ERR_ROOTSTOCK_LOCK_CONN":
       return Object.freeze({
         code,
@@ -60,10 +68,18 @@ function detailsOf(code: LockErrorCode, extras: Extras): LockErrorDetails {
 interface Extras {
   readonly waitedMs?: number;
   readonly answer?: unknown;
+  readonly answerField?: MalfunctionField;
   readonly expectedPid?: number;
   readonly actualPid?: number | null;
   readonly cause?: unknown;
 }
+
+/**
+ * Which column of the lock statement's answer a MALFUNCTION is about:
+ * `locked`, not a boolean; or `pid`, unreadable on a lock that did answer
+ * true (the lock was taken, then given back with the session).
+ */
+export type MalfunctionField = "locked" | "pid";
 
 /** A lock refusal. Branch on `code`, never on the text. */
 export class RootstockLockError extends Error {
@@ -74,8 +90,10 @@ export class RootstockLockError extends Error {
   readonly stopsRun: boolean;
   /** HELD after a wait, ABANDONED. */
   readonly waitedMs?: number;
-  /** MALFUNCTION: the raw `locked` value. */
+  /** MALFUNCTION: the raw value of the column `answerField` names. */
   readonly answer?: unknown;
+  /** MALFUNCTION: `locked` (not a boolean) or `pid` (unreadable after `locked` was true). */
+  readonly answerField?: MalfunctionField;
   /** CONN. */
   readonly expectedPid?: number;
   /** CONN; null when the fence returned no row. */
@@ -91,6 +109,8 @@ export class RootstockLockError extends Error {
       code === "ERR_ROOTSTOCK_LOCK_LOST" || code === "ERR_ROOTSTOCK_LOCK_UNVERIFIABLE";
     if ("waitedMs" in extras) this.waitedMs = extras.waitedMs;
     if ("answer" in extras) this.answer = extras.answer;
+    if (code === "ERR_ROOTSTOCK_LOCK_MALFUNCTION")
+      this.answerField = extras.answerField ?? "locked";
     if ("expectedPid" in extras) this.expectedPid = extras.expectedPid;
     if ("actualPid" in extras) this.actualPid = extras.actualPid;
     this.details = detailsOf(code, extras);
@@ -140,13 +160,22 @@ export const refusals = {
       "ERR_ROOTSTOCK_LOCK_MALFUNCTION",
       name,
       `rootstock lock: pg_try_advisory_lock for ${name} answered neither true nor false (got ${answer === undefined ? "undefined" : q(answer)}) — a malfunction, not a busy lock; nothing was run`,
-      { answer },
+      { answer, answerField: "locked" },
+    ),
+  malfunctionPid: (name: string, pid: unknown) =>
+    new RootstockLockError(
+      "ERR_ROOTSTOCK_LOCK_MALFUNCTION",
+      name,
+      `rootstock lock: the lock statement for ${name} answered true but named no readable backend pid (got ${pid === undefined ? "undefined" : q(pid)}) — a malfunction, not a busy lock; the lock was given back with the session and nothing was run`,
+      { answer: pid, answerField: "pid" },
     ),
   conn: (name: string, expectedPid: number, actualPid: number | null) =>
     new RootstockLockError(
       "ERR_ROOTSTOCK_LOCK_CONN",
       name,
-      `rootstock lock: the fence for ${name} did not land on the session that holds the lock (pid ${expectedPid}, fence pid ${actualPid ?? "none"}) — a pool was passed as the lock session, or the session was severed between the two statements; re-run, and check the lock profile if it repeats`,
+      actualPid === expectedPid
+        ? `rootstock lock: the fence for ${name} ran on the backend that took the lock (pid ${expectedPid}), which no longer held it, so nothing was written — re-run`
+        : `rootstock lock: the fence for ${name} did not land on the session that holds the lock (pid ${expectedPid}, fence pid ${actualPid ?? "none"}) — a pool was passed as the lock session, or the session was severed between the two statements; re-run, and check the lock profile if it repeats`,
       { expectedPid, actualPid },
     ),
   unfenced: (slice: LockSlice, name: string, cause: unknown) =>

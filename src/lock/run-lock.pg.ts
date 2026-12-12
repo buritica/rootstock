@@ -326,12 +326,15 @@ describe("acquire against a real server", () => {
         base.sql(strings, ...values);
       return { sql: Object.assign(tag, { unsafe }) as unknown as Sql, close: base.close };
     };
+    const before = await row("alpha-sync");
     try {
       const err = await refusal(acquireRunLock(pooled, s, "alpha-sync", harness().deps));
       expect(err.code).toBe("ERR_ROOTSTOCK_LOCK_CONN");
       expect(err.expectedPid).toBe(l1Pid as number);
       expect(typeof err.actualPid).toBe("number");
       expect(err.actualPid).not.toBe(l1Pid as number);
+      // That backend never held the key, so its fence wrote nothing (#41).
+      expect(await row("alpha-sync")).toEqual(before);
     } finally {
       // L1's backend is still inside pg_sleep after the bounded close, so the
       // server keeps its lock until it notices; reap it rather than wait.
@@ -409,6 +412,76 @@ describe("acquire against a real server", () => {
       expect(now?.holder).not.toBe(stale);
       await lock.release();
     }
+  });
+});
+
+describe("#41 item 3: the fence writes only on a backend holding the key", () => {
+  /** A name no other case or concurrent run uses, and the slice that admits it. */
+  function unique(): { name: string; s: LockSlice } {
+    const name = `fence-guard-${crypto.randomUUID().slice(0, 8)}`;
+    return { name, s: slice({ names: [name] }) };
+  }
+
+  test("F1: a raw fence from a session without the key writes nothing: no insert, no overwrite", async () => {
+    const { name } = unique();
+    const fence = tableStatements({ schema: fenced, name: "run_locks" }).fence;
+    const stray = openRaw();
+    try {
+      const [none] = await stray.sql.unsafe(fence, [name, crypto.randomUUID()]);
+      expect(none?.fenced).toBe(false);
+      expect(typeof none?.pid).toBe("number");
+      expect(await row(name)).toBeUndefined();
+
+      const holder = openRaw();
+      try {
+        const [l1] = await holder.sql.unsafe(L1, [name]);
+        expect(l1?.locked).toBe(true);
+        const real = crypto.randomUUID();
+        const [mine] = await holder.sql.unsafe(fence, [name, real]);
+        expect(mine?.fenced).toBe(true);
+        expect(Number(mine?.pid)).toBe(Number(l1?.pid));
+        const [lost] = await stray.sql.unsafe(fence, [name, crypto.randomUUID()]);
+        expect(lost?.fenced).toBe(false);
+        expect((await row(name))?.holder).toBe(real);
+      } finally {
+        await holder.end();
+      }
+    } finally {
+      await stray.end();
+    }
+  });
+
+  test("F2: a session that lost the key between L1 and L2 refuses CONN and leaves the new holder's row", async () => {
+    const { name, s } = unique();
+    let rival: RunLock | undefined;
+    // Between this session's L1 and its fence, it gives the key back and
+    // another run takes the lock and fences: the gap the issue describes.
+    const losing = (): LockSession => {
+      const base = open(s)();
+      const unsafe = async (q: string, p?: readonly unknown[]) => {
+        const rows = await base.sql.unsafe(q, p);
+        if (q === L1 && rival === undefined) {
+          await base.sql.unsafe("SELECT pg_advisory_unlock(hashtext($1))", [name]);
+          rival = await take(name, s);
+        }
+        return rows;
+      };
+      const tag = (strings: TemplateStringsArray, ...values: unknown[]) =>
+        base.sql(strings, ...values);
+      return { sql: Object.assign(tag, { unsafe }) as unknown as Sql, close: base.close };
+    };
+    const h = harness();
+    const err = await refusal(acquireRunLock(losing, s, name, h.deps));
+    expect(err.code).toBe("ERR_ROOTSTOCK_LOCK_CONN");
+    expect(err.actualPid).toBe(err.expectedPid as number);
+    expect(h.events.map((e) => e.type)).not.toContain("lock.acquired");
+    if (rival === undefined) throw new Error("the rival never took the lock");
+    expect((await row(name))?.holder).toBe(rival.holder);
+    // The rival's next gate still reads its own row: nothing displaced it.
+    await rival.ensureExclusive();
+    expect(await held(name)).toBe(true);
+    await rival.release();
+    expect(await held(name)).toBe(false);
   });
 });
 

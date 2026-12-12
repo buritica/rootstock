@@ -39,6 +39,22 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 - Peer range: `unpdf` is `^1.8.1 || ^2.0.0` (the calls `office-extract` makes,
   `getDocumentProxy` and `extractText`, pass its tests on unpdf 2.1.0 and
   2.2.3).
+- `lock`: the fence (L2) writes the fencing row only while its backend holds
+  the advisory key (`pg_locks` for `pg_backend_pid()`), so a session that
+  lost the key between its try-lock and its fence no longer overwrites the
+  row of the run that took the lock in that gap (#41). L2 now always answers
+  one row, `pid` and `fenced`; the acquire refuses `CONN` when the fence ran
+  on another backend (as before, now without writing) or wrote nothing on
+  its own (new message, `actualPid` equal to `expectedPid`). The statement
+  text changes: goldens over the fence statement change. No migration.
+- `lock`: `ERR_ROOTSTOCK_LOCK_MALFUNCTION` carries `answerField`
+  (`"locked" | "pid"`, also in `details`; type `MalfunctionField`) so a
+  non-boolean `locked` and an unreadable pid after `locked === true` can be
+  told apart (#41). `answer` still holds the raw value of that column. The
+  pid case has its own message.
+
+- `lock` tests: `stall.pg.ts` S3 waits (bounded) for the other backend to
+  free the lock after its close instead of reading `pg_locks` once (#97).
 
 ## 0.27.0 (2026-12-10)
 
@@ -414,8 +430,6 @@ changes.
 **Who should upgrade:** every app that serves MCP over the transport entry
 and wants clients on the 2026-07-28 protocol. Before this, those requests got
 `400 Unsupported protocol version`.
-
-### Fixed
 
 - A request the SDK does not treat as 2025-era, and that claims a later
   revision (in the body envelope or the `MCP-Protocol-Version` header), goes

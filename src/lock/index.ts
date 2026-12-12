@@ -2,6 +2,7 @@ export {
   type LockErrorCode,
   type LockErrorDetails,
   lockErrorCode,
+  type MalfunctionField,
   RootstockLockError,
 } from "./errors.ts";
 export type { LockEvent } from "./events.ts";
