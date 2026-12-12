@@ -9,6 +9,17 @@ export {
   decideBm25,
 } from "./bm25-scoped.ts";
 export {
+  charLength,
+  checkDocumentPolicy,
+  type DocumentPolicy,
+  type DocumentTextInput,
+  type DocumentTextRow,
+  documentText,
+  type PickedDocument,
+  pageOf,
+  pickDocuments,
+} from "./documents.ts";
+export {
   empty,
   type Fragment,
   fragment,
