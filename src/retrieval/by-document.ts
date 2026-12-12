@@ -14,10 +14,15 @@ export interface PerDocumentSide<S> {
    * True when the wrapped leg filled its whole over-fetch and still left
    * fewer than `take` rows: documents past the over-fetch may be missing.
    * False is proof of a full list only for a leg that returns every row it is
-   * asked for; one with a lower cap of its own stops short of the over-fetch
-   * and reads as finished (see `PerDocumentOptions.fetch`).
+   * asked for, or up to a `cap` it was given. A leg that filters after a
+   * capped scan (an HNSW scan with a `where`) returns fewer rows than its cap
+   * and reads as finished: turn on iterative scans or raise the setting.
    */
   readonly incomplete: boolean;
+  /** Rows asked of the wrapped leg. */
+  readonly asked: number;
+  /** Rows it returned, before the cap per document. */
+  readonly returned: number;
 }
 
 export interface PerDocumentOptions<Row> {
@@ -26,13 +31,19 @@ export interface PerDocumentOptions<Row> {
   /** Rows kept per document, best first. Default 1. */
   readonly perDocument?: number;
   /**
-   * How many rows to ask the wrapped leg for, given the rows wanted. Default
-   * `take * 4`. Never ask for more than the leg can return: a vector leg on an
-   * HNSW index stops at its scan's candidate setting (`hnsw.ef_search`, 40
-   * unless raised), which a `limit` of 10 already passes (44). Raise the
-   * setting, or return the cap here so `incomplete` can tell when it was hit.
+   * How many rows to ask the wrapped leg for, given the rows wanted: at least
+   * `take`. Default `take * 4`, so every search reads and holds four times
+   * the rows; bound the caller's limit.
    */
   readonly fetch?: (take: number) => number;
+  /**
+   * The most rows the leg can return, when it has a ceiling of its own: a
+   * vector leg on an HNSW index stops at its scan's candidate setting
+   * (`hnsw.ef_search`, 40 unless raised), which a `limit` of 10 already passes
+   * (44). The leg is never asked for more, and filling the cap counts as a
+   * full over-fetch, so `incomplete` can tell. It may be below `take`.
+   */
+  readonly cap?: number;
 }
 
 function rowsPerDocument(caller: string, per = 1): number {
@@ -42,20 +53,37 @@ function rowsPerDocument(caller: string, per = 1): number {
   return per;
 }
 
+/** An untyped SQL row can lack the column: refused, or the whole list would collapse to one document. */
+function documentOf<Row>(caller: string, doc: (row: Row) => string): (row: Row) => string {
+  return (row) => {
+    const key = doc(row);
+    if (key === undefined || key === null) {
+      throw new TypeError(`rootstock ${caller}: doc returned ${key} for a row`);
+    }
+    return key;
+  };
+}
+
 /**
  * Wraps a leg so its list holds at most `perDocument` rows per document, in
  * the wrapped leg's order: it over-fetches, keeps each document's first rows,
  * and answers the first `take` of what is left. A leg answering `null` stays
  * absent. The wrapped leg's own side moves to `side.inner`. The document cap
- * counts rows, so `take` (limit + 1 under `runLegs`)
- * is a count of rows, and with `perDocument` 1 a count of documents.
+ * counts rows, so `take` (limit + 1 under `runLegs`) is a count of rows, and
+ * with `perDocument` 1 a count of documents. Under `runLegs`, `truncated:
+ * false` can also mean the over-fetch ran out: read `side.incomplete` too.
  */
 export function perDocument<Ctx, Row, Side>(
   leg: LegStrategy<Ctx, Row, Side>,
   o: PerDocumentOptions<Row>,
 ): LegStrategy<Ctx, Row, PerDocumentSide<Side>> {
   const per = rowsPerDocument("perDocument", o.perDocument);
+  const doc = documentOf("perDocument", o.doc);
   const fetch = o.fetch ?? ((take: number) => take * 4);
+  const cap = o.cap ?? Number.POSITIVE_INFINITY;
+  if (o.cap !== undefined && (!Number.isInteger(cap) || cap < 1)) {
+    throw new RangeError(`rootstock perDocument: cap must be a positive integer, got ${cap}`);
+  }
   return {
     async run(ctx, take, signal) {
       const want = fetch(take);
@@ -64,22 +92,22 @@ export function perDocument<Ctx, Row, Side>(
           `rootstock perDocument: fetch(${take}) must be an integer of at least ${take}, got ${want}`,
         );
       }
-      const answer = await leg.run(ctx, want, signal);
+      const asked = Math.min(want, cap);
+      const answer = await leg.run(ctx, asked, signal);
       if (answer === null) return null;
       const seen = new Map<string, number>();
       const rows: Row[] = [];
       for (const row of answer.rows) {
         if (rows.length >= take) break;
-        const d = o.doc(row);
+        const d = doc(row);
         const n = seen.get(d) ?? 0;
         if (n >= per) continue;
         seen.set(d, n + 1);
         rows.push(row);
       }
-      return {
-        rows,
-        side: { inner: answer.side, incomplete: answer.rows.length >= want && rows.length < take },
-      };
+      const returned = answer.rows.length;
+      const incomplete = returned >= asked && rows.length < take;
+      return { rows, side: { inner: answer.side, incomplete, asked, returned } };
     },
   };
 }
@@ -121,7 +149,11 @@ export interface FusedDocument<Row, Name extends string = string> {
  * lists holding it of `weight / (k + rank)`. Ties break by the best single
  * rank, then by first appearance in declared list order, so the result is
  * deterministic. A list that is `undefined` is a leg that did not run: it adds
- * nothing, and its weight may stay set. A bad `k` or `limit` is refused by
+ * nothing, and its weight may stay set; a weight for a key that is not there
+ * at all is refused. `runLegs` leaves such a leg's key out, so name each list:
+ * `fuseByDocument({ lex: legs.lex?.items, vec: legs.vec?.items }, { doc })`,
+ * and carry each leg's `side.incomplete` yourself. List names must not look
+ * like integers, as in `runLegs`. A bad `k` or `limit` is refused by
  * `reciprocalRankFusion`, under its name. The lists stay as they are: fusion
  * is a separate answer an app opts into, beside its raw lists.
  */
@@ -150,9 +182,15 @@ export function fuseByDocument<Row, Name extends string>(
       );
     }
   }
-  const grouped = names.map((name) =>
-    groupByBest(lists[name] ?? [], { key: o.doc, member: (row) => row, perGroup: per }),
-  );
+  const doc = documentOf("fuseByDocument", o.doc);
+  const grouped = names.map((name) => {
+    const rows: readonly Row[] = lists[name] ?? [];
+    return groupByBest(rowKey === undefined ? rows : distinct(rows, rowKey), {
+      key: doc,
+      member: (row) => row,
+      perGroup: per,
+    });
+  });
   return reciprocalRankFusion(
     names.map((name, i) => ({ items: grouped[i] ?? [], weight: weights[name] ?? 1 })),
     {

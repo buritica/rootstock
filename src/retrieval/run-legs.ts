@@ -1,9 +1,10 @@
 /**
  * Search as a pipeline of strategies (target §6): an app supplies its legs,
  * rootstock runs them, asks each for one row past the limit and cuts it back
- * with `cutLeg`, so every leg's `truncated` is a fact. What each leg ranks,
- * how the lists are combined (or not: fusion is opt-in) and the answer's
- * shape stay with the caller.
+ * with `cutLeg`, so every leg's `truncated` is a fact about the rows that leg
+ * gave (`perDocument` adds `side.incomplete` for what it left out). What each
+ * leg ranks, how the lists are combined (or not: fusion is opt-in) and the
+ * answer's shape stay with the caller.
  */
 import { cutLeg } from "./leg.ts";
 

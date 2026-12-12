@@ -32,7 +32,7 @@ describe("perDocument", () => {
     const out = await perDocument(leg, { doc }).run({}, 3);
     expect(label(out?.rows ?? [])).toEqual(["a0", "b0", "c0"]);
     expect(leg.asked).toEqual([12]);
-    expect(out?.side).toEqual({ inner: "s", incomplete: false });
+    expect(out?.side).toEqual({ inner: "s", incomplete: false, asked: 12, returned: 6 });
   });
 
   test("perDocument 2 keeps two rows per document", async () => {
@@ -56,15 +56,33 @@ describe("perDocument", () => {
     expect(await perDocument(absent, { doc }).run({}, 3)).toBeNull();
   });
 
-  test("a leg with a lower cap of its own reads as finished unless fetch returns that cap", async () => {
+  test("cap tells incomplete about a leg's own ceiling, at any limit", async () => {
     const oneDoc = Array.from({ length: 60 }, (_, i) => r("a", i));
     const hnsw: LegStrategy<object, Row, string> = {
       run: async (_ctx, take) => ({ rows: oneDoc.slice(0, Math.min(take, 40)), side: "s" }),
     };
     const blind = await perDocument(hnsw, { doc }).run({}, 11);
-    expect(blind?.side.incomplete).toBe(false);
-    const told = await perDocument(hnsw, { doc, fetch: () => 40 }).run({}, 11);
-    expect(told?.side.incomplete).toBe(true);
+    expect(blind?.side).toEqual({ inner: "s", incomplete: false, asked: 44, returned: 40 });
+    for (const take of [11, 41, 101]) {
+      const told = await perDocument(hnsw, { doc, cap: 40 }).run({}, take);
+      expect(told?.side).toEqual({ inner: "s", incomplete: true, asked: 40, returned: 40 });
+    }
+    expect(() => perDocument(hnsw, { doc, cap: 0 })).toThrow(/cap must be/);
+  });
+
+  test("a row without its document is refused, not folded into one document", async () => {
+    const noDoc = (_row: Row) => undefined as never;
+    const leg: LegStrategy<object, Row, string> = {
+      run: async () => ({ rows: [r("a"), r("b")], side: "s" }),
+    };
+    await expect(perDocument(leg, { doc: noDoc }).run({}, 2)).rejects.toThrow(/doc returned/);
+    expect(() => fuseByDocument({ lex: [r("a")] }, { doc: noDoc })).toThrow(/doc returned/);
+  });
+
+  test("a chunk repeated inside one list does not use up a slot", () => {
+    const lists = { lex: [r("a", 1), r("a", 1), r("a", 2)] };
+    const [a] = fuseByDocument(lists, { doc, perDocument: 2, row: chunkId });
+    expect(label(a?.rows ?? [])).toEqual(["a1", "a2"]);
   });
 
   test("hands the ctx and the signal to the wrapped leg", async () => {

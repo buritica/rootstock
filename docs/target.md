@@ -354,7 +354,8 @@ fuses named lists by document, ranking documents rather than rows. Under
 `perDocument`, `truncated: false` can also mean the over-fetch ran out: read
 `side.incomplete` with it, and the wrapped leg's own side at `side.inner`. A
 leg with a lower cap of its own (`hnsw.ef_search`, 40 by default) must give it
-as `fetch`, or a short list reads as a full one. Both are
+as `cap`, or a short list reads as a full one; a leg that filters after such a
+scan needs iterative scans or a higher setting as well. Both are
 opt-in pieces for an app's own pipeline; neither changes `search`.
 
 **The entity pooling leg is an opt-in strategy.** No default search runs it.
