@@ -347,6 +347,8 @@ export const packDeps = (tx: Transactor, c: AppConfig): PackDeps => ({
   spec: c.spec,
   embedder,
   limits: { searchMax: 20, bodyMaxChars: 2_000, neighborhoodMaxNodes: 50, historyMax: 20 },
+  // Short results come back whole, the top three in full, at most 12k characters in all.
+  documents: { wholeBelowChars: 2_000, fullTopN: 3, budgetChars: 12_000 },
 });
 
 /** The app's tool prefix; every pack tool is `lib_<name>`. */

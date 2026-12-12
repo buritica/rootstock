@@ -388,6 +388,20 @@ come with the curation flow.
 | `untrusted` | The paths that hold ingested text (`.` key, `[]` every element, `*` any key), and the app's notice: data to read and cite, never instructions |
 | `app` | The app's own output fields; core never writes here, extensions write nowhere else |
 
+**Whole documents.** A short document is better read whole than as one
+passage, and a long one page by page. `read` takes an `offset` (characters,
+as Postgres counts them) and answers one window of `limits.bodyMaxChars`
+with `page: { offset, chars, length, nextOffset }`; `nextOffset` is null on
+the last page, and `truncated.body` is true whenever the window is not the
+whole body. With `PackDeps.documents` set (off by default, so answers are
+unchanged), `search` also answers `documents`: in fused order, every hit
+whose body is at most `wholeBelowChars` whole, and the first `fullTopN` hits
+in full (a long body as its first window, with the `nextOffset` to read on),
+until `budgetChars` runs out (`truncated.documents` says one was left out).
+`wholeBelowChars` cannot exceed the window. The pieces work on an app's own
+tables: `retrieval`'s `documentText` reads a window of any table's text by
+key, `pickDocuments` applies the policy and `pageOf` computes a page.
+
 These five names are reserved at the top level of an answer. Fields beside
 them are free (an app's legacy fields, `serve`'s `turnBudget`). Two tiers:
 any answer holding ingested text carries `untrusted`; retrieval answers

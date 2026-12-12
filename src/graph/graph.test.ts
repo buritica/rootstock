@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { paragraphChunker } from "./chunks.ts";
-import { fuse, type Hit, truncateBody } from "./read.ts";
+import { fuse, type Hit } from "./read.ts";
 import { defineVocabulary } from "./vocabulary.ts";
 
 const hit = (entityId: string, passage?: string): Hit => ({
@@ -58,20 +58,6 @@ describe("paragraphChunker", () => {
     ]);
     expect(c.cut("  \n\n \n")).toEqual([]);
     for (const p of c.cut("x".repeat(50))) expect(p.text.length).toBeLessThanOrEqual(12);
-  });
-});
-
-describe("truncateBody", () => {
-  test("cuts only past the limit", () => {
-    expect(truncateBody("abc", 3)).toEqual({ body: "abc", cut: false });
-    expect(truncateBody("abcd", 3)).toEqual({ body: "abc", cut: true });
-    expect(truncateBody(null, 3)).toEqual({ body: null, cut: false });
-  });
-
-  test("counts code points, never splitting an astral character", () => {
-    expect(truncateBody("🧰ab🧰cd", 3)).toEqual({ body: "🧰ab", cut: true });
-    expect(truncateBody("🧰🧰", 2)).toEqual({ body: "🧰🧰", cut: false });
-    expect(truncateBody("🧰🧰🧰", 2)).toEqual({ body: "🧰🧰", cut: true });
   });
 });
 
