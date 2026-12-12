@@ -373,14 +373,17 @@ describe("sourceDateOf", () => {
   const entity = { id: "e1", kind: "p", slug: "s", name: "S", description: null, body: "b" };
   const run = async (over: Partial<PackDeps>, date: string | null) => {
     const texts: string[] = [];
-    const db = Object.assign(async () => [], {
-      unsafe: async (text: string) => {
+    const rowsFor = (text: string): object[] => {
+      if (text.includes("source_date")) return [{ id: "e1", source_date: date }];
+      if (text.includes('"surface_refs"')) return [{ ...cited, ...stamps }];
+      return [{ ...entity, attrs: "{}", updated_at: "", body_length: 1 }];
+    };
+    const db: Sql = Object.assign(async () => [], {
+      unsafe: async <T>(text: string) => {
         texts.push(text);
-        if (text.includes("source_date")) return [{ id: "e1", source_date: date }];
-        if (text.includes('"surface_refs"')) return [{ ...cited, ...stamps }];
-        return [{ ...entity, attrs: "{}", updated_at: "", body_length: 1 }];
+        return rowsFor(text) as T[];
       },
-    }) as unknown as Sql;
+    });
     const r = await readTool({ ...deps, sql: db, ...over }, { kind: "p", slug: "s" });
     return { citation: r.citations[0], texts };
   };
