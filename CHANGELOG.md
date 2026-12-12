@@ -19,6 +19,16 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ### Added
 
+- `serve`: `instructions` (text, or a function of the caller's headers), sent on
+  `initialize` and `server/discover`, at most `maxInstructionBytes` (3900); a
+  function's bad result is not sent and logs `serve.instructions_failed` (error).
+- `tools`: `answerContract`, one versioned text on how to answer, for a client's
+  prompt or, through `contractInstructions`, `serve`'s `instructions`. Optional
+  envelope fields: `guidance` (pack option, 300 bytes) and a citation's
+  `sourceDate` (`PackDeps.sourceDateOf`). All opt-in, no migration; but the pack's
+  output schemas name both fields, so a frozen `tools/list` changes. Breaking only
+  for a tool that answers its own top-level `guidance`: rename it unless it is a
+  one-line string under that size.
 - `retrieval`: `perDocument(leg, { doc, perDocument?, fetch?, cap? })` wraps any
   `runLegs` leg so at most `perDocument` rows (default 1) per document reach
   its list: it asks the leg for `fetch(take)` rows (default `take * 4`) and

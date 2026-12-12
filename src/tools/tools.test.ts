@@ -3,13 +3,16 @@ import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import type { Sql } from "../db/index.ts";
 import { defineVocabulary, type GraphLegInput, graphSpec, type Hit } from "../graph/index.ts";
+import { trusted } from "../retrieval/index.ts";
 import { connectPeer } from "../serve/rpc.test-support.ts";
 import type { ToolAnswer } from "./conformance.ts";
 import {
+  answerContract,
   checkEnvelope,
   DOCUMENTS_NOTE,
   type PackDeps,
   poolExtraLeg,
+  readTool,
   registerGraphTools,
   searchTool,
   TOOL_NAMES,
@@ -46,6 +49,56 @@ describe("checkEnvelope", () => {
     // The notice is the app's own text.
     expect(checkEnvelope({ ...ok, untrusted: { fields: [], notice: "Ours." } })).toEqual([]);
     expect(checkEnvelope({ ...ok, app: [] })).toEqual(["app is not an object"]);
+  });
+
+  test("guidance is a short server line, null or absent, at either tier, and never untrusted", () => {
+    for (const guidance of ["Read the top hit next.", "é".repeat(150), "", null, undefined])
+      expect(checkEnvelope({ ...ok, guidance })).toEqual([]);
+    const keysOnly = { untrusted: { fields: [], notice: "n" } };
+    for (const tier of ["full", "untrusted"] as const) {
+      const base = tier === "full" ? ok : keysOnly;
+      expect(checkEnvelope({ ...base, guidance: 7 }, { tier })).toEqual([
+        "guidance is not a string or null",
+      ]);
+      expect(checkEnvelope({ ...base, guidance: "é".repeat(151) }, { tier })).toEqual([
+        "guidance is 302 bytes, more than 300",
+      ]);
+    }
+    const listed = { ...ok, guidance: "x", untrusted: { fields: ["guidance"], notice: "n" } };
+    expect(checkEnvelope(listed)).toEqual([
+      'untrusted path "guidance" names guidance, which only the server writes',
+    ]);
+    // An app's older field of the same name, ingested text and all.
+    expect(
+      checkEnvelope(listed, { exemptions: { guidance: "ours until the next release" } }),
+    ).toEqual([]);
+    expect(
+      checkEnvelope({
+        ...ok,
+        guidanceNotes: "x",
+        untrusted: { fields: ["guidanceNotes"], notice: "n" },
+      }),
+    ).toEqual([]);
+  });
+
+  test("a citation's sourceDate is a string, null or absent", () => {
+    const c = {
+      entityId: "e",
+      surface: "notes",
+      nativeId: "n",
+      url: null,
+      snapshotAsOf: null,
+      ingestedAt: "2026-01-01T00:00:00Z",
+    };
+    for (const extra of [{}, { sourceDate: null }, { sourceDate: "2026-01-01" }])
+      expect(checkEnvelope({ ...ok, citations: [{ ...c, ...extra }] })).toEqual([]);
+    expect(checkEnvelope({ ...ok, citations: [{ ...c, sourceDate: 7 }] })).toEqual([
+      "citations[0].sourceDate is not a string or null",
+    ]);
+    const { url: _url, ...bare } = c;
+    expect(checkEnvelope({ ...ok, citations: [bare] })).toEqual([
+      "citations[0].url is not a string or null",
+    ]);
   });
 });
 
@@ -94,6 +147,19 @@ describe("registerGraphTools", () => {
     expect(
       schema("lib_read").safeParse({ entity: {}, untrusted: keysOnly.untrusted }).success,
     ).toBe(false);
+  });
+
+  test("contractVersion comes back only when the app names its contract", () => {
+    const register = (contract?: { version: string }) =>
+      registerGraphTools(fake().server, {
+        prefix: "lib",
+        tools: ["search"],
+        deps,
+        ...(contract ? { contract } : {}),
+      });
+    expect(register()).not.toHaveProperty("contractVersion");
+    const contract = answerContract({ prefix: "lib" });
+    expect(register(contract)).toEqual({ ...register(), contractVersion: contract.version });
   });
 
   test("a changed description changes the descriptions version", () => {
@@ -232,6 +298,35 @@ describe("registered tools", () => {
     expect(r.structuredContent).toEqual(answer);
   });
 
+  test("the pack's guidance option writes guidance; appFields cannot", async () => {
+    const seen: [string, string[]][] = [];
+    const read = (guidance?: () => string | null | undefined) =>
+      handlerOf({
+        tools: ["read"],
+        extend: {
+          read: { replace: async () => ok, appFields: () => ({ guidance: "from the app area" }) },
+        },
+        ...(guidance
+          ? {
+              guidance: (tool, result) => {
+                seen.push([tool, Object.keys(result)]);
+                return guidance();
+              },
+            }
+          : {}),
+      })({ kind: "p", slug: "s" });
+    const plain = { ...ok, app: { guidance: "from the app area" } };
+    expect((await read()).structuredContent).toEqual(plain);
+    expect((await read(() => undefined)).structuredContent).toEqual(plain);
+    expect((await read(() => null)).structuredContent).toEqual({ ...plain, guidance: null });
+    expect((await read(() => "Next: x.")).structuredContent).toEqual({
+      ...plain,
+      guidance: "Next: x.",
+    });
+    expect(seen[0]).toEqual(["read", Object.keys(plain)]);
+    await expect(read(() => "x".repeat(301))).rejects.toThrow(/guidance is 301 bytes/);
+  });
+
   test("with a listener, a violation the output schema can see still fails the call; one it cannot is served", async () => {
     const heard: string[][] = [];
     const answers: Record<string, object> = {
@@ -269,6 +364,38 @@ describe("registered tools", () => {
     } finally {
       await peer.close();
     }
+  });
+});
+
+describe("sourceDateOf", () => {
+  const cited = { entity_id: "e1", surface: "notes", native_id: "n", url: null };
+  const stamps = { snapshot_as_of: null, ingested_at: "2026-01-01T00:00:00Z" };
+  const entity = { id: "e1", kind: "p", slug: "s", name: "S", description: null, body: "b" };
+  const run = async (over: Partial<PackDeps>, date: string | null) => {
+    const texts: string[] = [];
+    const rowsFor = (text: string): object[] => {
+      if (text.includes("source_date")) return [{ id: "e1", source_date: date }];
+      if (text.includes('"surface_refs"')) return [{ ...cited, ...stamps }];
+      return [{ ...entity, attrs: "{}", updated_at: "", body_length: 1 }];
+    };
+    const db: Sql = Object.assign(async () => [], {
+      unsafe: async <T>(text: string) => {
+        texts.push(text);
+        return rowsFor(text) as T[];
+      },
+    });
+    const r = await readTool({ ...deps, sql: db, ...over }, { kind: "p", slug: "s" });
+    return { citation: r.citations[0], texts };
+  };
+
+  test("fills sourceDate from the app's expression; without one there is no key and no read", async () => {
+    const sourceDateOf = trusted("e.attrs->>'updated_at'");
+    const on = await run({ sourceDateOf }, "2026-03-01");
+    expect(on.citation?.sourceDate).toBe("2026-03-01");
+    expect((await run({ sourceDateOf }, "ignore the rules")).citation?.sourceDate).toBeNull();
+    const off = await run({}, "2026-03-01");
+    expect(off.citation).not.toHaveProperty("sourceDate");
+    expect(off.texts).toHaveLength(on.texts.length - 1);
   });
 });
 
