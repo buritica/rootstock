@@ -16,6 +16,7 @@ export {
   graphPoolLeg,
   type LexicalSide,
   passageLexicalLeg,
+  type VectorLegOptions,
   type VectorSide,
   vectorLeg,
 } from "./legs.ts";

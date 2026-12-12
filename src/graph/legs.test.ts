@@ -314,3 +314,49 @@ test("graphPoolLeg refuses a spec the graph does not have, when it is built", ()
     /limits.pages must be a positive integer/,
   );
 });
+
+describe("vectorLeg: statement shape", () => {
+  const capture = () => {
+    const texts: string[] = [];
+    const params: unknown[][] = [];
+    const db = Object.assign(async () => [], {
+      unsafe: async (text: string, p: readonly unknown[] = []) => {
+        texts.push(text);
+        params.push([...p]);
+        return [];
+      },
+    }) as unknown as Sql;
+    return { db, texts, params };
+  };
+
+  test("orders the embeddings table alone by distance, and joins chunks and entities after the cut", async () => {
+    const c = capture();
+    await vectorLeg(spec, embedderOf([])).run({ db: c.db, query: "q" }, 11);
+    const text = c.texts[0] as string;
+    const inner = text.slice(text.indexOf("FROM (") + 6, text.indexOf(") n"));
+    // The inner scan names no other table and orders by distance alone, so an index can serve it.
+    expect(inner).toContain('"chunk_embeddings" v');
+    expect(inner).not.toContain('"chunks"');
+    expect(inner).not.toContain('"entities"');
+    expect(inner).toMatch(/ORDER BY v\.embedding <=> \$\d+::halfvec\n LIMIT \$4$/);
+    expect(c.params[0]?.[3]).toBe(44);
+    // Filters and the tiebreak sit outside, after the cut.
+    const outer = text.slice(text.indexOf(") n"));
+    expect(outer).toContain("e.archived_at IS NULL");
+    expect(outer).toContain("ORDER BY n.distance, e.id, c.idx");
+    expect(outer).toMatch(/LIMIT \$7$/);
+    expect(c.params[0]?.[6]).toBe(11);
+    expect(c.params[0]).toContain("fake-model");
+  });
+
+  test("candidates sets the inner limit and is checked", async () => {
+    const c = capture();
+    await vectorLeg(spec, embedderOf([]), undefined, { candidates: (t) => t + 100 }).run(
+      { db: c.db, query: "q" },
+      5,
+    );
+    expect(c.params[0]?.[3]).toBe(105);
+    const bad = vectorLeg(spec, embedderOf([]), undefined, { candidates: () => 2 });
+    await expect(bad.run({ db: c.db, query: "q" }, 5)).rejects.toThrow(/candidates/);
+  });
+});
