@@ -75,7 +75,9 @@ section becomes a release is in AGENTS.md, "Docs discipline".
   a file listed with neither `modifiedTime` nor `md5Checksum`. Off by
   default because it needs the app's storage and lowers the run's `fetched`
   count and model reads. The stamp does not cover the client's
-  configuration: clear the store after adding a reader or raising a limit.
+  configuration: clear the store after adding a reader, raising a
+  limit, or changing the extractor (an `unpdf` major, say) or anything else that
+  changes the record a fetch builds, or unchanged files keep their old text.
 - `source/drive`: `scanTextless(file)` on the client, true once after a PDF
   with no text layer and no model reader for it (none, or over
   `maxScanPdfBytes`) answered null. Its record's `meta.content` stays

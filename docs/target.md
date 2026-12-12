@@ -244,7 +244,9 @@ skip. A holder in another language must produce the same bytes.
   it puts a file's last fetched hash on its ref when the file lists as it did
   then, so the runner's skip before fetch (`PullRef.contentHash` against the
   stored hash) counts it `unchanged` without a download; the stored hash
-  still decides, so a stale stamp costs a fetch, never a skip.
+  still decides, so a stale stamp costs a fetch, never a skip. A stamp covers
+  the file, not how it is read: clear the store after changing the reader, a
+  limit or the extractor.
   `@buritica/rootstock/source/slack` ships Slack's pieces before its
   connector: the Web API client, the message filter, the channel-day
   composer, the canvas renderer, the file reader and the Events API reader

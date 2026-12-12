@@ -34,8 +34,9 @@
  * it (`scanTextless`). A Google Doc that came back with no headings is not
  * stamped, since a failed Docs read looks the same, nor is a file listed with
  * neither `modifiedTime` nor `md5Checksum`. The stamp covers the
- * file, not the client's configuration: after adding a model reader or
- * raising a limit, clear the store so settled files are fetched once more.
+ * file, not how it is read: after adding a model reader, raising a limit or
+ * changing the extractor (or anything else that changes the record), clear the
+ * store so settled files are fetched once more.
  */
 import { type Connector, type ConnectorRef, contentHashOf, type SourceRecord } from "../index.ts";
 import { type DocHeading, GOOGLE_DOC_MIME } from "./anchors.ts";
