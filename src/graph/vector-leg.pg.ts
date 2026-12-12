@@ -2,6 +2,7 @@
 // first from the embeddings table, then the chunk, archive and kind filters,
 // and an HNSW index that actually serves the scan.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { Sql } from "../db/index.ts";
 import { openTestTransactor } from "../db/transactor.pg-support.ts";
 import { defineVocabulary, graphSchemaSql, graphSpec, vectorLeg } from "./index.ts";
 
@@ -14,7 +15,7 @@ const spec = graphSpec({
   dims: 4,
 });
 const T = (t: string) => `"${sc}".${t}`;
-const q = <R>(text: string, params: readonly unknown[] = []) =>
+const q = <R>(text: string, params: readonly (string | boolean)[] = []) =>
   db.transactor.sql.unsafe<R>(text, [...params]) as Promise<R[]>;
 const MODEL = "test-model";
 const QUERY = [1, 0, 0, 0];
@@ -68,7 +69,7 @@ const run = async (take: number, kinds?: readonly string[], candidates?: (t: num
     { db: db.transactor.sql, query: "q", ...(kinds ? { kinds } : {}) },
     take,
   );
-  return out?.rows.map((h) => h.entityId && h.slug) ?? [];
+  return out?.rows.map((h) => h.slug) ?? [];
 };
 
 describe("vectorLeg", () => {
@@ -101,9 +102,9 @@ describe("vectorLeg", () => {
     await q(`ANALYZE ${T("chunk_embeddings")}`);
     const seen: string[] = [];
     const spy = {
-      unsafe: async <R>(text: string, params?: readonly unknown[]) => {
+      unsafe: async (...[text, params]: Parameters<Sql["unsafe"]>) => {
         seen.push(text);
-        return db.transactor.sql.unsafe<R>(text, params ? [...params] : []);
+        return db.transactor.sql.unsafe(text, params);
       },
     };
     const leg = vectorLeg(spec, embedder);

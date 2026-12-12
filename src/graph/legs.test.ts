@@ -7,6 +7,7 @@ import {
   type GraphLegInput,
   graphPoolLeg,
   passageLexicalLeg,
+  type VectorLegOptions,
   vectorLeg,
 } from "./legs.ts";
 import { search } from "./read.ts";
@@ -27,7 +28,12 @@ const spec: GraphSpec = graphSpec({
 
 type Kind = "entities" | "passages" | "coverage" | "vector";
 type Event =
-  | { readonly kind: Kind; readonly form: "all" | "any" | null; readonly params: unknown[] }
+  | {
+      readonly kind: Kind;
+      readonly form: "all" | "any" | null;
+      readonly text: string;
+      readonly params: unknown[];
+    }
   | { readonly kind: "embed"; readonly texts: readonly string[] };
 
 function classify(text: string): Kind {
@@ -49,7 +55,7 @@ function fakeDb(log: Event[], o: FakeOptions = {}): Sql {
   const unsafe = async (text: string, params: readonly unknown[] = []) => {
     const kind = classify(text);
     const form = kind === "entities" || kind === "passages" ? lexicalForm(text) : null;
-    log.push({ kind, form, params: [...params] });
+    log.push({ kind, form, text, params: [...params] });
     if (kind === "coverage") return [{ chunks: 7, embedded: 5 }];
     if (form === "all" && o.emptyAll?.includes(kind as "entities" | "passages")) return [];
     const n = o.rows?.[kind] ?? 1;
@@ -316,47 +322,35 @@ test("graphPoolLeg refuses a spec the graph does not have, when it is built", ()
 });
 
 describe("vectorLeg: statement shape", () => {
-  const capture = () => {
-    const texts: string[] = [];
-    const params: unknown[][] = [];
-    const db = Object.assign(async () => [], {
-      unsafe: async (text: string, p: readonly unknown[] = []) => {
-        texts.push(text);
-        params.push([...p]);
-        return [];
-      },
-    }) as unknown as Sql;
-    return { db, texts, params };
+  const sent = async (take: number, options?: VectorLegOptions) => {
+    const log: Event[] = [];
+    const leg = vectorLeg(spec, embedderOf(log), undefined, options);
+    await leg.run({ db: fakeDb(log), query: "q" }, take);
+    const [statement] = statements(log);
+    if (!statement) throw new Error("the leg sent no statement");
+    return statement;
   };
 
   test("orders the embeddings table alone by distance, and joins chunks and entities after the cut", async () => {
-    const c = capture();
-    await vectorLeg(spec, embedderOf([])).run({ db: c.db, query: "q" }, 11);
-    const text = c.texts[0] as string;
+    const { text, params } = await sent(11);
     const inner = text.slice(text.indexOf("FROM (") + 6, text.indexOf(") n"));
     // The inner scan names no other table and orders by distance alone, so an index can serve it.
     expect(inner).toContain('"chunk_embeddings" v');
     expect(inner).not.toContain('"chunks"');
     expect(inner).not.toContain('"entities"');
     expect(inner).toMatch(/ORDER BY v\.embedding <=> \$\d+::halfvec\n LIMIT \$4$/);
-    expect(c.params[0]?.[3]).toBe(44);
+    expect(params[3]).toBe(44);
     // Filters and the tiebreak sit outside, after the cut.
     const outer = text.slice(text.indexOf(") n"));
     expect(outer).toContain("e.archived_at IS NULL");
     expect(outer).toContain("ORDER BY n.distance, e.id, c.idx");
     expect(outer).toMatch(/LIMIT \$7$/);
-    expect(c.params[0]?.[6]).toBe(11);
-    expect(c.params[0]).toContain("fake-model");
+    expect(params[6]).toBe(11);
+    expect(params).toContain("fake-model");
   });
 
   test("candidates sets the inner limit and is checked", async () => {
-    const c = capture();
-    await vectorLeg(spec, embedderOf([]), undefined, { candidates: (t) => t + 100 }).run(
-      { db: c.db, query: "q" },
-      5,
-    );
-    expect(c.params[0]?.[3]).toBe(105);
-    const bad = vectorLeg(spec, embedderOf([]), undefined, { candidates: () => 2 });
-    await expect(bad.run({ db: c.db, query: "q" }, 5)).rejects.toThrow(/candidates/);
+    expect((await sent(5, { candidates: (t) => t + 100 })).params[3]).toBe(105);
+    await expect(sent(5, { candidates: () => 2 })).rejects.toThrow(/candidates/);
   });
 });

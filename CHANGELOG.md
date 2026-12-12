@@ -9,19 +9,13 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ### Changed
 
-- `graph`: `vectorLeg` (and so `search`) now takes the nearest
-  `candidates(take)` vectors (default `take * 4`) from `chunk_embeddings`
-  alone, then joins chunks and entities and applies the current-chunk,
-  archive and kind filters. Before, it joined first, which hid any HNSW index
-  from the planner: it scored every vector and sorted (about 5 s on 719k
-  vectors, against about 30 ms nearest-first). With an index the list is the
-  index's approximate nearest neighbours; without one it is exact, as before.
-  Because the filters run after the cut, a narrow kind filter or many
-  archived or stale rows can leave the list short: raise `candidates`, and
-  set `hnsw.ef_search` at least as high (or use pgvector's iterative scan),
-  since an HNSW scan returns at most `ef_search` rows (40 by default). New
-  fourth argument `{ candidates }` (`VectorLegOptions`). Not breaking for
-  callers; no migration (the schema template still ships no vector index).
+- `graph`: `vectorLeg` (and so `search`) takes the nearest `candidates(take)`
+  vectors (new fourth argument, default `take * 4`) from `chunk_embeddings`
+  alone, then applies the chunk, archive and kind filters, so an HNSW index
+  can serve it (about 30 ms on 719k vectors; joining first took about 5 s).
+  **The filters now run after the cut:** a narrow kind filter or many archived
+  or stale rows can leave the list short, with or without an index. Raise
+  `candidates`, and `hnsw.ef_search` with it. No migration.
 
 ### Added
 
