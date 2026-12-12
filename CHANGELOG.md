@@ -7,6 +7,16 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+- `queue`: `ack` deletes a row on its claimed `version` alone. The
+  wall-clock `updated_at <= claimed_at` term is gone, so a server clock that
+  steps back between an enqueue and a claim no longer turns an untouched
+  row's ack into a release (and a rerun). Rows an enqueue touched after the
+  claim still release, as before. Breaking: no. Migration: none (the
+  `version` column shipped in 0.8.0). Relies on the rule 0.8.0 set: every
+  writer of the table runs rootstock 0.8.0 or later; a pre-0.8 enqueuer does
+  not bump `version`, and its coalesce into a claimed row would now be
+  deleted by the ack instead of caught by the time check (#39).
+
 ## 0.27.0 (2026-12-10)
 
 Search as a pipeline of strategies: rootstock runs the legs, apps supply them.

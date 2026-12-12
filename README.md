@@ -255,8 +255,10 @@ forward on 0.8.x only: an older line can never ship a migration there.
   `"changed"` means new work arrived since the claim: the claim is still
   extended (0.11.0), so keep going, and the ack releases the row for its
   next run instead of deleting it. `queue.claim_extended` carries
-  `changed: boolean` (0.11.0). Every writer of the table must run rootstock
-  0.8.0 or later, or new work never bumps the version and is not seen.
+  `changed: boolean` (0.11.0). `ack` deletes only when the row's version
+  still equals the claim's; no wall-clock reading takes part (`next`). Every
+  writer of the table must run rootstock 0.8.0 or later, or new work never
+  bumps the version and is not seen, and the ack deletes it.
 - **An enqueue on a dead key is parked.** When the key is dead-lettered, the
   enqueue coalesces into the dead row and reports `queue.enqueued` with
   `result: "on_dead"`. Nothing claims it until someone calls `retryDead`, so

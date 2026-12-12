@@ -100,7 +100,7 @@ ORDER BY not_before, key`,
 deleted AS (
   DELETE FROM ${T}
   WHERE key = $1 AND claimed_by = $2 AND claim_token = $3::uuid AND dead_at IS NULL
-    AND version = $4::text::bigint AND updated_at <= claimed_at
+    AND version = $4::text::bigint
   RETURNING key, source, kind
 ),
 released AS (
