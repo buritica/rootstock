@@ -348,6 +348,10 @@ coverage and the answer's field names and order; a call's `{ signal }`
 reaches `prepare`, the legs and `finish`. Fusion is the default
 pack's choice, not the pipeline's: apps that answer lists side by side keep
 them unfused.
+`perDocument(leg, { doc })` caps any leg at one row (or `perDocument` rows)
+per document, so a long document cannot fill a list, and `fuseByDocument`
+fuses named lists by document, ranking documents rather than rows. Both are
+opt-in pieces for an app's own pipeline; neither changes `search`.
 
 **The entity pooling leg is an opt-in strategy.** No default search runs it.
 `entityPoolLeg` (`retrieval`) takes a page spec (which pages match the query,
