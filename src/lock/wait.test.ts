@@ -411,7 +411,7 @@ describe("hardening: a waited acquire cleans up on every path", () => {
     const ac = new AbortController();
     s.answer("L2", () => {
       ac.abort();
-      return [{ pid: PID }];
+      return [{ pid: PID, fenced: true }];
     });
     const deps = fakeDeps();
     const turns = createTurnQueue();
@@ -921,9 +921,9 @@ describe("block mode (w4d §8.1)", () => {
   });
 
   test("B2 answering anything but locked true with a pid is MALFUNCTION, closed", async () => {
-    for (const [row, answer] of [
-      [{ locked: false, pid: PID }, false],
-      [{ locked: true, pid: 0 }, 0],
+    for (const [row, answer, answerField] of [
+      [{ locked: false, pid: PID }, false, "locked"],
+      [{ locked: true, pid: 0 }, 0, "pid"],
     ] as const) {
       const s = fakeSession();
       s.answer("B2", [row]);
@@ -931,6 +931,7 @@ describe("block mode (w4d §8.1)", () => {
       const err = await refusal(blocker(deps, {}, s).acquire);
       expect(err.code).toBe("ERR_ROOTSTOCK_LOCK_MALFUNCTION");
       expect(err.answer).toBe(answer);
+      expect(err.answerField).toBe(answerField);
       expect(s.closes).toBe(1);
       expect(outcomes(deps.events)).toEqual(["wait:block:error", "ERR_ROOTSTOCK_LOCK_MALFUNCTION"]);
     }
@@ -968,7 +969,7 @@ describe("block mode (w4d §8.1)", () => {
       const ac = new AbortController();
       s.answer(at, () => {
         ac.abort();
-        return at === "B3" ? [{ lt: "", cc: "" }] : [{ pid: PID }];
+        return at === "B3" ? [{ lt: "", cc: "" }] : [{ pid: PID, fenced: true }];
       });
       const deps = fakeDeps();
       const err = await refusal(blocker(deps, { signal: ac.signal }, s).acquire);

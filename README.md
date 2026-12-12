@@ -56,7 +56,7 @@ main that are not released yet. `CHANGELOG.md` has what each release changed.
 | `migrate` | v0.17.0 | Migration safety: `migrateCli` (`status`, `plan`, `apply --deploy`, `apply --manual`), additive and heavy markers, trackers for drizzle journals and SQL folders, the order check against main, hash checks on applied files, rootstock's own migrations, and `migrationsReader` for readiness |
 | `concurrency` | v0.17.0 | `mapWithConcurrency`, `forEachBounded` and the concurrency slice |
 | `config` | v0.19.0 | `defineRootstockConfig` composes every slice into one checked config, with built-in invariants and `printRootstockConfig` |
-| `lock` | v0.17.0 | A fenced run lock on a dedicated session: acquire, keepalive, `ensureExclusive()` before every write phase, stalled-probe recovery, lock groups (see "Operating the run lock, work queue and cursors") |
+| `lock` | next | A fenced run lock on a dedicated session: acquire, keepalive, `ensureExclusive()` before every write phase, stalled-probe recovery, lock groups; the fence writes only on a backend holding the key, and a `MALFUNCTION` says which answer was wrong (`answerField`) (see "Operating the run lock, work queue and cursors") |
 | `queue` | v0.17.0 | A durable work queue (debounced enqueue, `SKIP LOCKED` claims with a claim fence, ack, fail with backoff and dead-letter) and cursor tables |
 | `runs` | v0.19.0 | The run record, accounting and micro-dollar cost, quarantine, freshness verdicts, brakes, a windowed budget, a scope guard and a breaker |
 | `embed` | v0.19.0 | Embedding bookkeeping: an `embed` config slice per vector table, `stalePredicate` (the one SQL text for which vectors are stale and why), a read-only `census` by reason, guarded writes (`guardedReplaceSet`, `guardedUpsertRow`) that stamp exactly what was embedded and refuse a write whose source moved, run-start guards on the vector column and hash function, and a rewrite ceiling. `embed/conformance` is a DB-backed case kit an app runs against its own tables |
@@ -227,6 +227,16 @@ forward on 0.8.x only: an older line can never ship a migration there.
   waiting statement, so an aborted wait refuses `ABANDONED` only when
   `lock_timeout` fires or the lock is granted (and then freed as the session
   closes). postgres.js is prompt on every supported Bun.
+- **The fence writes only while it holds the key (next).** The fencing
+  row is written in one statement guarded by `pg_locks`: a session that lost
+  the advisory key between its try-lock and its fence (a reconnect, a pool)
+  writes nothing, so it cannot overwrite the row of the run that took the
+  lock in that gap. The acquire refuses `CONN` as before.
+- **`MALFUNCTION` names its column (next).** `answerField` (also in
+  `details`) is `locked` when the lock statement's `locked` was not a
+  boolean, and `pid` when `locked` was true but the backend pid was
+  unreadable. `answer` holds that column's raw value in both cases, as
+  before.
 - **`open` must make a new client each call.** It runs once for the acquire
   and once more for each stalled-probe recovery, which closes the session it
   replaces. An `open` that wraps one shared client makes that recovery claim

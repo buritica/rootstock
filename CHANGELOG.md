@@ -7,6 +7,27 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+### Changed and added
+
+- `lock`: the fence (L2) writes the fencing row only while its backend holds
+  the advisory key (`pg_locks` for `pg_backend_pid()`), so a session that
+  lost the key between its try-lock and its fence no longer overwrites the
+  row of the run that took the lock in that gap (#41). L2 now always answers
+  one row, `pid` and `fenced`; the acquire refuses `CONN` when the fence ran
+  on another backend (as before, now without writing) or wrote nothing on
+  its own (new message, `actualPid` equal to `expectedPid`). The statement
+  text changes: goldens over the fence statement change. No migration.
+- `lock`: `ERR_ROOTSTOCK_LOCK_MALFUNCTION` carries `answerField`
+  (`"locked" | "pid"`, also in `details`; type `MalfunctionField`) so a
+  non-boolean `locked` and an unreadable pid after `locked === true` can be
+  told apart (#41). `answer` still holds the raw value of that column. The
+  pid case has its own message.
+
+### Fixed
+
+- `lock` tests: `stall.pg.ts` S3 waits (bounded) for the other backend to
+  free the lock after its close instead of reading `pg_locks` once (#97).
+
 ## 0.27.0 (2026-12-10)
 
 Search as a pipeline of strategies: rootstock runs the legs, apps supply them.
