@@ -50,7 +50,7 @@ function readOnly(set: Set<string>): ReadonlySet<string> {
  * Degraded but nothing lost: a probe or resolver failing, a limit hit, a
  * fallback taken, a drain stopping early or a lock recovery under way (its
  * work is retried or reclaimed). Exported for this module's test only
- * (index.ts does not).
+ * (index.ts and the `severity` subpath do not).
  */
 export const WARN_EVENTS: ReadonlySet<string> = new Set([
   "serve.probe_failed",

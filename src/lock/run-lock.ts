@@ -147,7 +147,7 @@ export async function acquireRunLock(
     // A lock taken on a backend that cannot name itself is a malfunction,
     // not a pool: the answer is the pid it gave.
     await closeQuietly(a, session, "refusal");
-    throw refused(a, refusals.malfunction(name, row?.pid));
+    throw refused(a, refusals.malfunction(name, row?.pid, "pid"));
   }
   return fence(a, session, pid);
 }
@@ -201,7 +201,9 @@ export async function fence(
     await closeQuietly(a, session, "refusal");
     throw refused(a, refusals.unfenced(a.slice, name, err));
   }
-  if (row === undefined || Number(row.pid) !== pid) {
+  // The fence writes only on a backend holding the key (#41): one that ran
+  // elsewhere, or here after the key was gone, wrote nothing.
+  if (row === undefined || Number(row.pid) !== pid || row.fenced !== true) {
     await closeQuietly(a, session, "refusal");
     throw refused(a, refusals.conn(name, pid, row === undefined ? null : Number(row.pid)));
   }

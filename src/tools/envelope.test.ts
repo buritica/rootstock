@@ -91,6 +91,16 @@ describe("checkEnvelope", () => {
     ).toEqual(['untrusted path "entity..name" is malformed', 'untrusted path "a b" is malformed']);
   });
 
+  test("an untrusted path whose top-level key the answer lacks is reported (a typo marks nothing)", () => {
+    const answer = { ...base, entity: { name: "n" }, hits: [], match: null };
+    const fields = ["entity.name", "hits[].name", "match.slug", "entiy.name", "hit[].name", "gone"];
+    expect(checkEnvelope({ ...answer, untrusted: { fields, notice: "n" } })).toEqual([
+      'untrusted path "entiy.name" names "entiy", which the answer does not have',
+      'untrusted path "hit[].name" names "hit", which the answer does not have',
+      'untrusted path "gone" names "gone", which the answer does not have',
+    ]);
+  });
+
   test("citations keep their core keys and may carry the app's", () => {
     const good = { ...cite("a", "1", "2026-01-01"), display: "[a](u), Jan 1" };
     expect(checkEnvelope({ ...base, citations: [good] })).toEqual([]);
@@ -142,10 +152,13 @@ describe("checkEnvelope", () => {
   });
 
   test("checks the answer as the client reads it", () => {
-    // An undefined field never reaches the wire, so it is not there to check.
+    // An undefined field never reaches the wire: a path naming it names nothing (answer null instead).
     expect(
       checkEnvelope({ ...base, x: undefined, untrusted: { fields: ["x"], notice: "n" } }),
-    ).toEqual([]);
+    ).toEqual(['untrusted path "x" names "x", which the answer does not have']);
+    expect(checkEnvelope({ ...base, x: null, untrusted: { fields: ["x"], notice: "n" } })).toEqual(
+      [],
+    );
     expect(checkEnvelope({ ...base, n: 1n })).toEqual(["the answer is not a JSON object"]);
     expect(checkEnvelope([])).toEqual(["the answer is not a JSON object"]);
   });

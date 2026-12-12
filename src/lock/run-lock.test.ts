@@ -128,6 +128,12 @@ describe("acquire", () => {
       expect(e.code).toBe("ERR_ROOTSTOCK_LOCK_MALFUNCTION");
       expect(Object.hasOwn(e, "answer")).toBe(true);
       expect(e.answer).toBe(answer);
+      expect(e.answerField).toBe("locked");
+      expect(e.details).toEqual({
+        code: "ERR_ROOTSTOCK_LOCK_MALFUNCTION",
+        answer,
+        answerField: "locked",
+      });
       expect(e.message).toBe(
         `rootstock lock: pg_try_advisory_lock for alpha-sync answered neither true nor false (got ${text}) — a malfunction, not a busy lock; nothing was run`,
       );
@@ -160,7 +166,7 @@ describe("acquire", () => {
     const s = fakeSession();
     s.answer("L2", (params) => {
       if (!s.seen.slice(0, -1).includes("L1")) throw new Error("fence before try-lock");
-      return [{ pid: PID, params }];
+      return [{ pid: PID, fenced: true, params }];
     });
     const lock = await take(s, fakeDeps());
     expect(s.seen).toEqual(["L1", "L2"]);
@@ -221,6 +227,22 @@ describe("acquire", () => {
     expect(e2.code).toBe("ERR_ROOTSTOCK_LOCK_CONN");
     expect([e2.expectedPid, e2.actualPid]).toEqual([PID, PID + 1]);
     expect(e2.message).toContain(`(pid ${PID}, fence pid ${PID + 1})`);
+  });
+
+  test("U9b: a fence that wrote nothing on the lock's own backend is CONN, closed (#41)", async () => {
+    for (const fenced of [false, null, undefined, "t"]) {
+      const s = fakeSession();
+      s.answer("L2", [{ pid: PID, fenced }]);
+      const deps = fakeDeps();
+      const e = (await caught(take(s, deps))) as RootstockLockError;
+      expect(e.code).toBe("ERR_ROOTSTOCK_LOCK_CONN");
+      expect([e.expectedPid, e.actualPid]).toEqual([PID, PID]);
+      expect(e.message).toBe(
+        `rootstock lock: the fence for alpha-sync ran on the backend that took the lock (pid ${PID}), which no longer held it, so nothing was written — re-run`,
+      );
+      expect(s.closes).toBe(1);
+      expect(deps.events.map((ev) => ev.type)).not.toContain("lock.acquired");
+    }
   });
 
   test("U14: NAME refuses before open is called", async () => {
@@ -620,13 +642,23 @@ describe("hardening: every path cleans up, the gate latches, release is bounded"
     expect(two.holder).not.toBe(one.holder);
   });
 
-  test("an L1 pid that is not a backend pid is MALFUNCTION, not CONN", async () => {
+  test("an L1 pid that is not a backend pid is MALFUNCTION, not CONN, and says pid (#41)", async () => {
     const s = fakeSession();
     s.answer("L1", [{ locked: true, pid: "x" }]);
     const deps = fakeDeps();
     const err = (await caught(take(s, deps))) as RootstockLockError;
     expect(err.code).toBe("ERR_ROOTSTOCK_LOCK_MALFUNCTION");
+    // `answer` still carries the pid, as before: answerField says which it is.
     expect(err.answer).toBe("x");
+    expect(err.answerField).toBe("pid");
+    expect(err.details).toEqual({
+      code: "ERR_ROOTSTOCK_LOCK_MALFUNCTION",
+      answer: "x",
+      answerField: "pid",
+    });
+    expect(err.message).toBe(
+      'rootstock lock: the lock statement for alpha-sync answered true but named no readable backend pid (got "x") — a malfunction, not a busy lock; the lock was given back with the session and nothing was run',
+    );
     expect(s.seen).toEqual(["L1"]);
     expect(s.closes).toBe(1);
   });
@@ -1936,7 +1968,7 @@ describe("w4d §8.2: #39 lock items", () => {
 
     expect(errs.map((e) => e.details)).toEqual([
       { code: "ERR_ROOTSTOCK_LOCK_HELD" },
-      { code: "ERR_ROOTSTOCK_LOCK_MALFUNCTION", answer: "t" },
+      { code: "ERR_ROOTSTOCK_LOCK_MALFUNCTION", answer: "t", answerField: "locked" },
       { code: "ERR_ROOTSTOCK_LOCK_CONN", expectedPid: PID, actualPid: PID + 1 },
       { code: "ERR_ROOTSTOCK_LOCK_CONN", expectedPid: PID, actualPid: null },
       { code: "ERR_ROOTSTOCK_LOCK_UNFENCED" },

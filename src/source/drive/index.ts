@@ -31,7 +31,13 @@ export {
   type DriveLog,
   type OfficeExtraction,
 } from "./client.ts";
-export { type DriveConnectorOptions, type DriveRecordMeta, driveConnector } from "./connector.ts";
+export {
+  type DriveConnectorOptions,
+  type DriveRecordMeta,
+  type DriveStamp,
+  type DriveStampStore,
+  driveConnector,
+} from "./connector.ts";
 export {
   driveRetryAfterMs,
   errorStatus,

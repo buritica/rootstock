@@ -61,11 +61,13 @@ export {
   type LegOrder,
   type LegSide,
   type LegStrategy,
+  type PipelineCall,
   type Prepared,
   type RunLegsOptions,
   runLegs,
   type SearchPipeline,
   type Stage,
+  type StageWrapper,
   type StepStrategy,
   searchPipeline,
 } from "./run-legs.ts";

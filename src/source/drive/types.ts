@@ -16,6 +16,8 @@ export interface DriveFile {
   readonly path?: string;
   /** Bytes, when Drive reports them (never for Google-native types). Absent means unknown. */
   readonly size?: number;
+  /** The bytes' MD5, when Drive reports one (never for Google-native types). */
+  readonly md5Checksum?: string;
 }
 
 /** One folder's direct children, as a single-folder listing returns them. */

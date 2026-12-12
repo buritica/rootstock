@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readdir } from "node:fs/promises";
+import * as usage from "../usage/index.ts";
 import * as serve from "./index.ts";
 import { ERROR_EVENTS, eventSeverity, WARN_EVENTS } from "./severity.ts";
 
@@ -79,5 +80,37 @@ describe("eventSeverity", () => {
     expect(serve.ERROR_EVENTS).toBe(ERROR_EVENTS);
     expect(usage.eventSeverity).toBe(eventSeverity);
     expect(usage.ERROR_EVENTS).toBe(ERROR_EVENTS);
+  });
+});
+
+// The light home: a sink that only ranks events loads no MCP SDK (an optional peer).
+describe("the severity subpath", () => {
+  const ROOT = `${import.meta.dir}/../..`;
+  /** The `@modelcontextprotocol` modules a fresh process loads to import `subpath`. */
+  async function mcpModulesLoadedBy(subpath: string): Promise<number> {
+    const script = `const m = await import("@buritica/rootstock/${subpath}");
+const names = Object.keys(m).sort().join();
+if (!names.includes("eventSeverity") || !names.includes("ERROR_EVENTS")) throw new Error(names);
+process.stdout.write(String(Object.keys(require.cache).filter((k) => k.includes("@modelcontextprotocol")).length));`;
+    const proc = Bun.spawn(["bun", "-e", script], { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
+    const [out, err, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    expect({ code, err }).toEqual({ code: 0, err: "" });
+    return Number(out);
+  }
+
+  test("./severity exports eventSeverity and ERROR_EVENTS without loading @modelcontextprotocol", async () => {
+    expect(await mcpModulesLoadedBy("severity")).toBe(0);
+    expect(Object.keys(await import("../severity/index.ts")).sort()).toEqual([
+      "ERROR_EVENTS",
+      "eventSeverity",
+    ]);
+    // The probe sees the SDK where it loads; ./serve and ./usage still re-export both.
+    expect(await mcpModulesLoadedBy("serve")).toBeGreaterThan(0);
+    expect(serve.eventSeverity).toBe(eventSeverity);
+    expect(usage.eventSeverity).toBe(eventSeverity);
   });
 });

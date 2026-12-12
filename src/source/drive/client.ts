@@ -24,7 +24,9 @@
  * `getContent` answers null for "no text for this file" (an unsupported
  * type, a parse failure, an empty extraction): the caller keeps the file
  * bodyless. `scanUnreadable(file)` then says, once, whether a retry of the
- * same bytes could change that, so the caller can stop paying for it.
+ * same bytes could change that, so the caller can stop paying for it, and
+ * `scanTextless(file)` whether it was a PDF with no text layer and no model
+ * reader for it (the same answer until the client's configuration changes).
  */
 import { type Pacer, pacedRetry, type RetryBudgets } from "../../retry/index.ts";
 import {
@@ -68,7 +70,7 @@ export const DRIVE_CHANGES_URL = "https://www.googleapis.com/drive/v3/changes";
 export const DOCS_DOCUMENTS_URL = "https://docs.googleapis.com/v1/documents";
 
 /** What a listing asks for per file. */
-const FIELDS = "id,name,webViewLink,modifiedTime,owners(emailAddress),mimeType,size";
+const FIELDS = "id,name,webViewLink,modifiedTime,owners(emailAddress),mimeType,size,md5Checksum";
 /** What a changes page asks for: enough to decide a file's fate without a second round trip. */
 const CHANGES_FIELDS =
   "nextPageToken,newStartPageToken,changes(fileId,removed,changeType,time,file(name,mimeType,modifiedTime,parents,trashed,owners(emailAddress)))";
@@ -186,6 +188,14 @@ export interface DriveHttpClient {
   getPageStarts(file: DriveFile): PageStarts | undefined;
   /** True once, after `getContent(file)` answered null, when a retry of the same bytes cannot help. */
   scanUnreadable(file: DriveFile): boolean;
+  /**
+   * True once, after `getContent(file)` answered null, when the file is a PDF
+   * with no text layer that this client has no model reader for (none
+   * configured, or the file is over `maxScanPdfBytes`): the same bytes answer
+   * the same until the client's reader or limits change. `scanUnreadable`
+   * stays false for it, so a record's `meta.content` is unchanged.
+   */
+  scanTextless(file: DriveFile): boolean;
   /** Model reads since the last call, by counter name, then forgotten. */
   takeModelReads(): Record<string, number>;
   /** The configured exclusions the walks never met (a typo walks the subtree in full). */
@@ -210,6 +220,8 @@ interface DriveApiFile {
   modifiedTime: string;
   owners?: Array<{ emailAddress?: string }>;
   mimeType: string;
+  /** Absent for Google-native types. */
+  md5Checksum?: string;
 }
 
 function toDriveFile(f: DriveApiFile): DriveFile {
@@ -224,6 +236,7 @@ function toDriveFile(f: DriveApiFile): DriveFile {
     mimeType: f.mimeType,
     // Absent stays absent: an unknown size is downloaded, not assumed small.
     ...(f.size === undefined ? {} : { size: Number(f.size) }),
+    ...(f.md5Checksum === undefined ? {} : { md5Checksum: f.md5Checksum }),
   };
 }
 
@@ -258,6 +271,7 @@ export function createDriveClient(o: DriveClientOptions): DriveHttpClient {
   const figureKinds = o.images?.kinds ?? FIGURE_KINDS;
   const pageStarts = new Map<string, PageStarts>();
   const unreadable = new Set<string>();
+  const textless = new Set<string>();
   const skipped = new Set<string>();
   let modelReads: Record<string, number> = {};
   const countRead = (counter: string) => {
@@ -408,6 +422,8 @@ export function createDriveClient(o: DriveClientOptions): DriveHttpClient {
     office: OfficeExtraction,
     bytes: Uint8Array,
   ): Promise<{ text: string; starts: number[] } | null> {
+    // A mark from an earlier attempt must not outlive it.
+    textless.delete(file.id);
     // pdf.js transfers (detaches) the buffer it parses, so the model gets a copy.
     const forModel =
       o.read !== undefined &&
@@ -422,6 +438,8 @@ export function createDriveClient(o: DriveClientOptions): DriveHttpClient {
       if (extracted.text.trim() === "" && forModel !== undefined) {
         return { text: await readScan(file.id, forModel), starts: [] };
       }
+      // Exactly empty answers null below; whitespace is a body and answers it.
+      if (extracted.text === "" && file.mimeType === PDF_MIME) textless.add(file.id);
       return extracted;
     } catch (extractErr) {
       o.log?.logError("drive.content_extract_failed", extractErr, {
@@ -460,7 +478,8 @@ export function createDriveClient(o: DriveClientOptions): DriveHttpClient {
     const extracted = await extractOffice(file, office, await downloadBytes(file));
     if (extracted === null) return null;
     const { text, starts } = extracted;
-    // ponytail: a text-less PDF with no reader, or over maxScanPdfBytes, is not marked unreadable and is re-downloaded every run; mark it once drive.content_extraction_empty repeats for one fileId across runs
+    // A text-less PDF with no reader, or over maxScanPdfBytes, answers
+    // `scanTextless`, so a connector with stamps stops downloading it.
     if (text.length === 0) {
       o.log?.log("drive.content_extraction_empty", { fileId: file.id, mimeType: file.mimeType });
       return null;
@@ -643,6 +662,8 @@ export function createDriveClient(o: DriveClientOptions): DriveHttpClient {
     },
 
     scanUnreadable: (file) => unreadable.delete(file.id),
+
+    scanTextless: (file) => textless.delete(file.id),
 
     takeModelReads() {
       const reads = modelReads;
