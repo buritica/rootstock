@@ -7,6 +7,7 @@ import { connectPeer } from "../serve/rpc.test-support.ts";
 import type { ToolAnswer } from "./conformance.ts";
 import {
   checkEnvelope,
+  DOCUMENTS_NOTE,
   type PackDeps,
   registerGraphTools,
   searchTool,
@@ -103,6 +104,21 @@ describe("registerGraphTools", () => {
       extend: { search: { description: "Search the tool library." } },
     });
     expect(a.descriptionsVersion).not.toBe(b.descriptionsVersion);
+  });
+
+  test("a documents policy is checked at registration and changes search's description", () => {
+    const register = (documents: PackDeps["documents"]) => {
+      const { server, seen } = fake();
+      registerGraphTools(server, {
+        prefix: "lib",
+        tools: ["search"],
+        deps: { ...deps, ...(documents ? { documents } : {}) },
+      });
+      return String(seen[0]?.config.description);
+    };
+    expect(register(undefined)).not.toContain("`documents`");
+    expect(register({ wholeBelowChars: 100 })).toEndWith(DOCUMENTS_NOTE);
+    expect(() => register({ wholeBelowChars: 101 })).toThrow(/window/);
   });
 
   test("refuses a bad prefix, a redefined core input and strategies off search", () => {
