@@ -14,7 +14,7 @@ const label = (rows: readonly Row[]) => rows.map((x) => `${x.doc}${x.chunk}`);
 function fixedLeg(
   rows: readonly Row[],
   side = "s",
-): LegStrategy<unknown, Row, string> & { asked: number[] } {
+): LegStrategy<object, Row, string> & { asked: number[] } {
   const asked: number[] = [];
   return {
     asked,
@@ -51,7 +51,7 @@ describe("perDocument", () => {
   test("a short leg is complete, and a null leg stays absent", async () => {
     const short = await perDocument(fixedLeg([r("a"), r("a", 1)]), { doc }).run({}, 3);
     expect(short?.side.incomplete).toBe(false);
-    const absent: LegStrategy<unknown, Row, string> = { run: async () => null };
+    const absent: LegStrategy<object, Row, string> = { run: async () => null };
     expect(await perDocument(absent, { doc }).run({}, 3)).toBeNull();
   });
 

@@ -2,7 +2,9 @@
 // and fusion of named legs by document. Both work on any rows: the caller
 // says which document a row belongs to, so they fit an app's own tables.
 
+import { reciprocalRankFusion } from "./rrf.ts";
 import type { LegStrategy } from "./run-legs.ts";
+import { groupByBest } from "./vector.ts";
 
 /** What `perDocument` reports beside the rows. */
 export interface PerDocumentSide<S> {
@@ -29,6 +31,13 @@ export interface PerDocumentOptions<Row> {
   readonly fetch?: (take: number) => number;
 }
 
+function rowsPerDocument(caller: string, per = 1): number {
+  if (!Number.isInteger(per) || per < 1) {
+    throw new RangeError(`rootstock ${caller}: perDocument must be a positive integer, got ${per}`);
+  }
+  return per;
+}
+
 /**
  * Wraps a leg so its list holds at most `perDocument` rows per document, in
  * the wrapped leg's order: it over-fetches, keeps each document's first rows,
@@ -40,12 +49,7 @@ export function perDocument<Ctx, Row, Side>(
   leg: LegStrategy<Ctx, Row, Side>,
   o: PerDocumentOptions<Row>,
 ): LegStrategy<Ctx, Row, PerDocumentSide<Side>> {
-  const per = o.perDocument ?? 1;
-  if (!Number.isInteger(per) || per < 1) {
-    throw new RangeError(
-      `rootstock perDocument: perDocument must be a positive integer, got ${per}`,
-    );
-  }
+  const per = rowsPerDocument("perDocument", o.perDocument);
   const fetch = o.fetch ?? ((take: number) => take * 4);
   return {
     async run(ctx, take, signal) {
@@ -113,78 +117,34 @@ export function fuseByDocument<Row>(
   lists: Readonly<Record<string, readonly Row[]>>,
   o: FuseByDocumentOptions<Row>,
 ): FusedDocument<Row>[] {
-  const k = o.k ?? 60;
-  if (!(k >= 0)) throw new RangeError(`rootstock fuseByDocument: k must be >= 0, got ${k}`);
-  const per = o.perDocument ?? 1;
-  if (!Number.isInteger(per) || per < 1) {
-    throw new RangeError(
-      `rootstock fuseByDocument: perDocument must be a positive integer, got ${per}`,
-    );
-  }
-  const { limit } = o;
-  if (limit !== undefined && (!Number.isInteger(limit) || limit < 0)) {
-    throw new RangeError(
-      `rootstock fuseByDocument: limit must be a non-negative integer, got ${limit}`,
-    );
-  }
+  const per = rowsPerDocument("fuseByDocument", o.perDocument);
   for (const name of Object.keys(o.weights ?? {})) {
     if (!Object.hasOwn(lists, name)) {
       throw new RangeError(`rootstock fuseByDocument: a weight names no list: "${name}"`);
     }
   }
-  interface Entry {
-    doc: string;
-    score: number;
-    ranks: Record<string, number>;
-    best: number;
-    order: number;
-    rows: { rank: number; list: number; pos: number; row: Row }[];
-  }
-  const byDoc = new Map<string, Entry>();
-  Object.entries(lists).forEach(([name, rows], listIndex) => {
-    const weight = o.weights?.[name] ?? 1;
-    if (!(weight >= 0)) {
-      throw new RangeError(
-        `rootstock fuseByDocument: weight for "${name}" must be >= 0, got ${weight}`,
-      );
-    }
-    const rankOf = new Map<string, number>();
-    rows.forEach((row, pos) => {
-      const doc = o.doc(row);
-      let rank = rankOf.get(doc);
-      let entry = byDoc.get(doc);
-      if (!entry) {
-        entry = {
-          doc,
-          score: 0,
-          ranks: {},
-          best: Number.POSITIVE_INFINITY,
-          order: byDoc.size,
-          rows: [],
-        };
-        byDoc.set(doc, entry);
-      }
-      if (rank === undefined) {
-        rank = rankOf.size + 1;
-        rankOf.set(doc, rank);
-        entry.ranks[name] = rank;
-        entry.score += weight / (k + rank);
-        if (rank < entry.best) entry.best = rank;
-      }
-      entry.rows.push({ rank, list: listIndex, pos, row });
-    });
-  });
-  const fused = [...byDoc.values()].sort(
-    (a, b) => b.score - a.score || a.best - b.best || a.order - b.order,
+  const names = Object.keys(lists);
+  const grouped = Object.values(lists).map((rows) =>
+    groupByBest(rows, { key: o.doc, member: (row) => row, perGroup: per }),
   );
-  const cut = limit === undefined ? fused : fused.slice(0, limit);
-  return cut.map((e) => ({
-    doc: e.doc,
-    score: e.score,
-    ranks: e.ranks,
-    rows: e.rows
-      .sort((a, b) => a.rank - b.rank || a.list - b.list || a.pos - b.pos)
-      .slice(0, per)
-      .map((r) => r.row),
-  }));
+  return reciprocalRankFusion(
+    grouped.map((items, i) => ({ items, weight: o.weights?.[names[i] as string] ?? 1 })),
+    {
+      key: (g) => g.key,
+      ...(o.k === undefined ? {} : { k: o.k }),
+      ...(o.limit === undefined ? {} : { limit: o.limit }),
+    },
+  ).map((f) => {
+    // Integer keys iterate in ascending order, so these are in list order.
+    const held = Object.entries(f.ranks).map(([list, rank]) => ({ list: Number(list), rank }));
+    return {
+      doc: f.item.key,
+      score: f.score,
+      ranks: Object.fromEntries(held.map((h) => [names[h.list], h.rank])),
+      rows: held
+        .sort((a, b) => a.rank - b.rank || a.list - b.list)
+        .flatMap((h) => grouped[h.list]?.[h.rank - 1]?.members ?? [])
+        .slice(0, per),
+    };
+  });
 }
