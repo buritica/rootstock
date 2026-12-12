@@ -36,6 +36,7 @@ import {
   type DocumentPolicy,
   type DocumentTextRow,
   documentText,
+  type Fragment,
   type Leg,
   type LegSide,
   type LegStrategy,
@@ -43,8 +44,10 @@ import {
   pickDocuments,
   runLegs,
   sql,
+  type Trusted,
   trusted,
 } from "../retrieval/index.ts";
+import { checkPrefix } from "./contract.ts";
 import {
   type CitationLimits,
   checkEnvelope,
@@ -54,7 +57,17 @@ import {
   UNTRUSTED_NOTICE,
   untrusted,
 } from "./envelope.ts";
+import { withSourceDates } from "./source-date.ts";
 
+export {
+  type AnswerContract,
+  answerContract,
+  type ContractForm,
+  type ContractOptions,
+  contractHeader,
+  contractInstructions,
+  declaresContract,
+} from "./contract.ts";
 export {
   type CheckOptions,
   type CitationLimits,
@@ -63,6 +76,7 @@ export {
   type Envelope,
   type EnvelopeTier,
   emptyEnvelope,
+  GUIDANCE_MAX_BYTES,
   isObject,
   type Json,
   type JsonObject,
@@ -125,6 +139,13 @@ export interface PackDeps {
   /** The app's untrusted-content notice (default rootstock's). */
   readonly notice?: string;
   /**
+   * Each citation's `sourceDate`: a trusted SQL expression over its entity's
+   * row (alias `e`), such as `` sql`e.attrs->>'updated_at'` ``. Read it as
+   * text: a cast that fails on one row fails the call. A value that is not a
+   * date answers null. Costs one read per answer that cites. Absent: no key.
+   */
+  readonly sourceDateOf?: Fragment | Trusted;
+  /**
    * Whole documents in search answers (off by default): a fused hit whose
    * body is at most `wholeBelowChars` comes back whole in `documents`, the
    * first `fullTopN` fused hits come back too (a long body as its first
@@ -186,6 +207,10 @@ const env = (
     untrusted: untrusted(fields, d.notice ?? UNTRUSTED_NOTICE),
   };
 };
+
+/** The entities' citations, with their `sourceDate` when the app supplies one. */
+const citationsOf = async (d: PackDeps, ids: readonly string[]) =>
+  withSourceDates(d, await citationsFor(d.sql, d.spec, ids));
 
 /** A not-found answer: the registered tool turns it into an `isError` answer (E5). */
 const notFound = (d: PackDeps) => env(d, [], [], {}, []);
@@ -290,7 +315,7 @@ export async function searchTool(
     ...(docs ? { documents: docs.documents } : {}),
     ...env(
       d,
-      await citationsFor(d.sql, d.spec, ids),
+      await citationsOf(d, ids),
       ids,
       truncated,
       [
@@ -355,7 +380,7 @@ export async function readTool(
     page,
     ...env(
       d,
-      await citationsFor(d.sql, d.spec, [e.id]),
+      await citationsOf(d, [e.id]),
       [e.id],
       { body: offset > 0 || page.nextOffset !== null },
       ["entity.slug", "entity.name", "entity.description", "entity.body", "entity.attrs"],
@@ -377,9 +402,8 @@ export async function neighborhoodTool(
     neighborhood: n,
     ...env(
       d,
-      await citationsFor(
-        d.sql,
-        d.spec,
+      await citationsOf(
+        d,
         n.nodes.map((x) => x.id),
       ),
       n.nodes.map((x) => x.id),
@@ -405,7 +429,7 @@ export async function contextPackTool(d: PackDeps, input: { kind: string; slug: 
     pack,
     ...env(
       d,
-      citations,
+      await withSourceDates(d, citations),
       [p.entity.id],
       { body: p.bodyTruncated, nodes: p.neighborhood.truncated },
       [
@@ -463,11 +487,13 @@ export const ENVELOPE_SCHEMA = {
       url: z.string().nullable(),
       snapshotAsOf: z.string().nullable(),
       ingestedAt: z.string(),
+      sourceDate: z.string().nullable().optional(),
     }),
   ),
   coverage: z.record(z.string(), z.union([z.number(), z.boolean(), z.null()])).nullable(),
   truncated: z.record(z.string(), z.boolean()),
   untrusted: z.object({ fields: z.array(z.string()), notice: z.string().min(1) }),
+  guidance: z.string().nullable().optional(),
   app: z.record(z.string(), z.unknown()).optional(),
 };
 
@@ -577,16 +603,26 @@ export interface PackOptions {
   readonly tools: readonly ToolName[];
   readonly deps: PackDeps;
   readonly extend?: Partial<Record<ToolName, ToolExtension>>;
+  /** The answer contract the app serves or declares; its version comes back as `contractVersion`. */
+  readonly contract?: { readonly version: string };
+  /**
+   * The answer's `guidance`: one line the app's server wrote for this result,
+   * or null or undefined for none. Never build it from ingested text.
+   */
+  readonly guidance?: (
+    tool: ToolName,
+    result: Readonly<Record<string, unknown>>,
+  ) => string | null | undefined;
   /**
    * Hears an answer that broke the envelope; the handler still returns it.
    * Pass the app's logger in production. Without it the call fails, which is
    * what tests want. The listener does not make every broken answer
    * servable: the MCP SDK then checks the answer against the tool's output
    * schema, which types the envelope, so a wrong-shaped envelope field
-   * (citations, coverage, truncated, untrusted, app) is heard here and the
+   * (citations, coverage, truncated, untrusted, guidance, app) is heard here and the
    * call still fails, as the SDK's output validation error. Only problems
-   * that schema cannot see are served: a malformed untrusted path, or one
-   * whose top-level key the answer lacks.
+   * that schema cannot see are served: a malformed untrusted path, one whose
+   * top-level key the answer lacks, or a `guidance` that is too long.
    */
   readonly onEnvelopeViolation?: (tool: string, problems: readonly string[]) => void;
 }
@@ -607,9 +643,8 @@ type Registrar = {
 export function registerGraphTools(
   server: McpServer,
   o: PackOptions,
-): { names: string[]; descriptionsVersion: string } {
-  if (!/^[a-z][a-z0-9]{0,19}$/.test(o.prefix))
-    throw new Error(`registerGraphTools: bad prefix "${o.prefix}"`);
+): { names: string[]; descriptionsVersion: string; contractVersion?: string } {
+  checkPrefix("registerGraphTools", o.prefix);
   // A bad document policy fails at registration, not on the first search.
   if (o.deps.documents) checkDocumentPolicy(o.deps.documents, o.deps.limits.bodyMaxChars);
   const reg = server as unknown as Registrar;
@@ -668,9 +703,11 @@ export function registerGraphTools(
             ],
             isError: true,
           };
-        const answer = ext.appFields
+        const extended = ext.appFields
           ? { ...result, app: await ext.appFields(result, app) }
           : result;
+        const guidance = o.guidance?.(tool, extended);
+        const answer = guidance === undefined ? extended : { ...extended, guidance };
         const problems = checkEnvelope(answer, { tier: TIER[tool] ?? "full" });
         if (problems.length > 0) {
           if (!o.onEnvelopeViolation)
@@ -685,5 +722,9 @@ export function registerGraphTools(
     );
     names.push(name);
   }
-  return { names, descriptionsVersion: descriptionsVersion(descriptions) };
+  return {
+    names,
+    descriptionsVersion: descriptionsVersion(descriptions),
+    ...(o.contract ? { contractVersion: o.contract.version } : {}),
+  };
 }

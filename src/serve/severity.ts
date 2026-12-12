@@ -7,7 +7,8 @@
 /**
  * Events that mean an answer, a record or a send was lost, or that a lock
  * may still be held: a 500 the client got, a tool's failure seen by no sink,
- * a call record, spend charge or run record that never reached its store, a
+ * server instructions a client should have had and did not get, a call
+ * record, spend charge or run record that never reached its store, a
  * sign-in link that never left, a lock lost mid-run or one whose release or
  * session close failed. Added in 0.17.0.
  */
@@ -17,6 +18,7 @@ export const ERROR_EVENTS: ReadonlySet<string> = readOnly(
     "serve.uncaught",
     "serve.auth_threw",
     "serve.tool_threw",
+    "serve.instructions_failed",
     "usage.sink_failed",
     "usage.call_log_failed",
     "usage.call_log_dropped",

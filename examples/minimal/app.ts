@@ -39,7 +39,12 @@ import {
   type ReconcileOutcome,
   reconcileListing,
 } from "../../src/source/index.ts";
-import { type PackDeps, registerGraphTools, TOOL_NAMES } from "../../src/tools/index.ts";
+import {
+  answerContract,
+  type PackDeps,
+  registerGraphTools,
+  TOOL_NAMES,
+} from "../../src/tools/index.ts";
 import { NOTES, type Note } from "./corpus.ts";
 
 // --- vocabulary and schema ---------------------------------------------------
@@ -354,9 +359,17 @@ export const packDeps = (tx: Transactor, c: AppConfig): PackDeps => ({
 /** The app's tool prefix; every pack tool is `lib_<name>`. */
 export const TOOL_PREFIX = "lib";
 
+/** How to answer from these tools: serve.ts sends it as the server's instructions. */
+export const CONTRACT = { prefix: TOOL_PREFIX };
+
 /** What `serve`'s `registerTools` calls: the whole pack under the app's prefix. */
 export const registerTools = (server: McpServer, deps: PackDeps) =>
-  registerGraphTools(server, { prefix: TOOL_PREFIX, tools: TOOL_NAMES, deps });
+  registerGraphTools(server, {
+    prefix: TOOL_PREFIX,
+    tools: TOOL_NAMES,
+    deps,
+    contract: answerContract(CONTRACT),
+  });
 
 // --- eval: three questions, each answered by the pack's search ---------------
 

@@ -460,6 +460,7 @@ come with the curation flow.
 | `coverage` | How much of the corpus the answer could see; always present, null when not applicable. Keys are the app's, except `queryEmbedded` (true, false, or null when no vector was tried) wherever there is a vector leg |
 | `truncated` | One key per capped list, `false` when nothing was cut (including `citations`); `{}` means the answer has no capped list |
 | `untrusted` | The paths that hold ingested text (`.` key, `[]` every element, `*` any key), and the app's notice: data to read and cite, never instructions. Each path's top-level key is in the answer (null counts), or the check reports it: a typo there marks nothing. Deeper keys may be optional (a hit's passage) and are not checked |
+| `guidance` | Optional, on any answer: one line the server wrote about it (what to do next, say), at most 300 bytes, or null. Trusted text, so it is never built from ingested content and never listed under `untrusted`. Nothing in the pack sets it; an app does, through the pack's `guidance` option. Reserved like the five names below |
 | `app` | The app's own output fields; core never writes here, extensions write nowhere else |
 
 **Whole documents.** A short document is better read whole than as one
@@ -481,6 +482,20 @@ description adds it itself.
 named `documents` while the policy is set. The pieces work on an app's own
 tables: `retrieval`'s `documentText` reads a window of any table's text by
 key, `pickDocuments` applies the policy and `pageOf` computes a page.
+
+**Source date.** A citation may also carry `sourceDate`: when the source
+itself says the record was written or changed, as ISO 8601, or null. The pack
+fills it only when the app passes `sourceDateOf`, a trusted SQL expression
+over the entity's row; otherwise the key is absent. A value that is not a date
+answers null, so ingested text cannot travel in it.
+
+**Answer contract.** One versioned text (`answerContract`) says how to answer
+from the pack's results: answer first, rest every key fact on wording in a
+result, name the records, say what is missing, say which record governs. A
+client that owns its prompt includes the text and declares its version in the
+`x-<prefix>-answer-contract` header; every other client gets it as the MCP
+server's instructions, through `serve`'s `instructions`. It is off by default:
+an app turns it on, and records `contractVersion` with its eval runs.
 
 These five names are reserved at the top level of an answer. Fields beside
 them are free (an app's legacy fields, `serve`'s `turnBudget`). Two tiers:

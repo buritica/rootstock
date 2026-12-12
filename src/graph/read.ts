@@ -35,6 +35,8 @@ export interface Citation {
   readonly url: string | null;
   readonly snapshotAsOf: string | null;
   readonly ingestedAt: string;
+  /** When the source itself says it was written or changed (ISO 8601); only where the app supplies it. */
+  readonly sourceDate?: string | null;
 }
 
 export interface SearchOptions {
