@@ -67,6 +67,9 @@ afterAll(async () => {
   await main.close();
 });
 
+/** Over the wait for every name, so a leak is reported by name and not as a hook timeout. */
+const HOOK_TIMEOUT_MS = 20_000;
+
 /** Every session the current test opened. */
 const sessions: LockSession[] = [];
 
@@ -88,7 +91,7 @@ afterEach(async () => {
   for (const name of blockSlice.names) {
     if (await lockHeldWithin(adminSql, name, false)) throw new Error(`${name} is still held`);
   }
-});
+}, HOOK_TIMEOUT_MS);
 
 function deps(events: LockEvent[] = []): LockDeps {
   return {
