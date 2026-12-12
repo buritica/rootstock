@@ -255,7 +255,7 @@ async function documentsFor(d: PackDeps, policy: DocumentPolicy, fused: readonly
     maxChars,
     only: { firstN: policy.fullTopN ?? 0, wholeBelowChars: policy.wholeBelowChars },
   });
-  const rows = await d.sql.unsafe<DocumentTextRow>(statement.text, statement.params as unknown[]);
+  const rows = await d.sql.unsafe<DocumentTextRow>(statement.text, [...statement.params]);
   const picked = pickDocuments(
     rows.map((r) => ({ key: String(r.key), length: Number(r.length), text: r.text })),
     policy,

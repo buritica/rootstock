@@ -24,7 +24,7 @@ const run = async (input: Omit<DocumentTextInput, "from" | "key" | "keyType" | "
     where: sql`NOT n.hidden`,
     ...input,
   });
-  const rows = await db.transactor.sql.unsafe<DocumentTextRow>(f.text, f.params as unknown[]);
+  const rows = await db.transactor.sql.unsafe<DocumentTextRow>(f.text, [...f.params]);
   return rows.map((r) => ({ key: String(r.key), length: Number(r.length), text: r.text }));
 };
 
