@@ -122,6 +122,26 @@ export function driveConnector(o: DriveConnectorOptions): Connector {
     });
   }
 
+  /** The record's meta for what `getContent` answered, and whether a refetch of this version cannot change it. */
+  async function metaOf(file: DriveFile, text: string | null) {
+    if (text === null) {
+      // Both marks are read once, so both are always taken.
+      const unreadable = o.client.scanUnreadable(file);
+      const textless = o.client.scanTextless?.(file) ?? false;
+      return {
+        meta: recordMeta(file, unreadable ? "unreadable" : "none"),
+        settled: unreadable || textless,
+      };
+    }
+    const isDoc = headings && file.mimeType === GOOGLE_DOC_MIME;
+    // ponytail: a failed headings read stores no headings, so a flapping Docs API flips the content hash; keep the last headings if drive.headings_failed passes a few per run
+    const meta = recordMeta(file, "text", {
+      pageStarts: o.client.getPageStarts(file),
+      headings: isDoc ? await o.client.getHeadings(file) : [],
+    });
+    return { meta, settled: !isDoc || meta.headings !== undefined };
+  }
+
   return {
     surface,
     capabilities: { incremental: false, completeListing: true },
@@ -151,18 +171,7 @@ export function driveConnector(o: DriveConnectorOptions): Connector {
         throw new Error(`drive read: ${ref.externalId} was not in this run's listing`);
       }
       const text = await o.client.getContent(file);
-      // Both marks are read once, so both are always taken.
-      const unreadable = text === null && o.client.scanUnreadable(file);
-      const textless = text === null && (o.client.scanTextless?.(file) ?? false);
-      const isDoc = headings && file.mimeType === GOOGLE_DOC_MIME;
-      const meta =
-        text === null
-          ? recordMeta(file, unreadable ? "unreadable" : "none")
-          : recordMeta(file, "text", {
-              pageStarts: o.client.getPageStarts(file),
-              headings: isDoc ? await o.client.getHeadings(file) : [],
-            });
-      // ponytail: a failed headings read stores no headings, so a flapping Docs API flips the content hash; keep the last headings if drive.headings_failed passes a few per run
+      const { meta, settled } = await metaOf(file, text);
       const fields = {
         title: file.name,
         body: text ?? "",
@@ -171,8 +180,6 @@ export function driveConnector(o: DriveConnectorOptions): Connector {
         meta,
       };
       const contentHash = contentHashOf(fields);
-      const settled =
-        text === null ? unreadable || textless : !isDoc || meta.headings !== undefined;
       if (o.stamps !== undefined && settled) {
         await o.stamps.write(ref.externalId, { version: versionOf(file, headings), contentHash });
       }

@@ -461,6 +461,8 @@ changes.
 and wants clients on the 2026-07-28 protocol. Before this, those requests got
 `400 Unsupported protocol version`.
 
+### Fixed
+
 - A request the SDK does not treat as 2025-era, and that claims a later
   revision (in the body envelope or the `MCP-Protocol-Version` header), goes
   to a modern-only handler in JSON mode. Every 2025-era answer keeps its

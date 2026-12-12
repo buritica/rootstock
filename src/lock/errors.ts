@@ -155,20 +155,17 @@ export const refusals = {
       `rootstock lock: another session held the ${name} lock for the whole ${waitedMs} ms wait — refusing to run concurrently`,
       { waitedMs },
     ),
-  malfunction: (name: string, answer: unknown) =>
-    new RootstockLockError(
+  malfunction: (name: string, answer: unknown, answerField: MalfunctionField = "locked") => {
+    const got = answer === undefined ? "undefined" : q(answer);
+    return new RootstockLockError(
       "ERR_ROOTSTOCK_LOCK_MALFUNCTION",
       name,
-      `rootstock lock: pg_try_advisory_lock for ${name} answered neither true nor false (got ${answer === undefined ? "undefined" : q(answer)}) — a malfunction, not a busy lock; nothing was run`,
-      { answer, answerField: "locked" },
-    ),
-  malfunctionPid: (name: string, pid: unknown) =>
-    new RootstockLockError(
-      "ERR_ROOTSTOCK_LOCK_MALFUNCTION",
-      name,
-      `rootstock lock: the lock statement for ${name} answered true but named no readable backend pid (got ${pid === undefined ? "undefined" : q(pid)}) — a malfunction, not a busy lock; the lock was given back with the session and nothing was run`,
-      { answer: pid, answerField: "pid" },
-    ),
+      answerField === "pid"
+        ? `rootstock lock: the lock statement for ${name} answered true but named no readable backend pid (got ${got}) — a malfunction, not a busy lock; the lock was given back with the session and nothing was run`
+        : `rootstock lock: pg_try_advisory_lock for ${name} answered neither true nor false (got ${got}) — a malfunction, not a busy lock; nothing was run`,
+      { answer, answerField },
+    );
+  },
   conn: (name: string, expectedPid: number, actualPid: number | null) =>
     new RootstockLockError(
       "ERR_ROOTSTOCK_LOCK_CONN",

@@ -147,7 +147,7 @@ export async function acquireRunLock(
     // A lock taken on a backend that cannot name itself is a malfunction,
     // not a pool: the answer is the pid it gave.
     await closeQuietly(a, session, "refusal");
-    throw refused(a, refusals.malfunctionPid(name, row?.pid));
+    throw refused(a, refusals.malfunction(name, row?.pid, "pid"));
   }
   return fence(a, session, pid);
 }

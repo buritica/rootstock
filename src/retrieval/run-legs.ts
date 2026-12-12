@@ -97,6 +97,34 @@ const INTEGER_KEY = /^(0|[1-9]\d*)$/;
 
 const isStep = <Ctx>(s: Stage<Ctx>): s is StepStrategy<Ctx> => "step" in s;
 
+type StageAnswer = LegAnswer<unknown, LegSide> | null;
+type StageRun = () => Promise<StageAnswer>;
+
+/** Every stage settles before this answers or throws: none still runs on the caller's Sql. */
+async function runConcurrent(runs: readonly StageRun[], signal?: AbortSignal) {
+  const settled = await Promise.allSettled(runs.map((run) => run()));
+  signal?.throwIfAborted();
+  return settled.map((r) => {
+    if (r.status === "rejected") throw r.reason;
+    return r.value;
+  });
+}
+
+async function runSerial(runs: readonly StageRun[], signal?: AbortSignal) {
+  const results: StageAnswer[] = [];
+  for (const run of runs) {
+    try {
+      results.push(await run());
+    } catch (e) {
+      // A stage that failed because of the abort: the run rejects with its reason.
+      signal?.throwIfAborted();
+      throw e;
+    }
+    signal?.throwIfAborted();
+  }
+  return results;
+}
+
 /**
  * Runs `stages` in their declared order (`serial`) or all at once
  * (`concurrent`, legs only). Stage names must not look like integers: the
@@ -122,7 +150,7 @@ export async function runLegs<Ctx, L extends Readonly<Record<string, Stage<Ctx>>
   }
   const { around, signal } = opts;
   signal?.throwIfAborted();
-  const runStage = async (stage: Stage<Ctx>): Promise<LegAnswer<unknown, LegSide> | null> => {
+  const runStage = async (stage: Stage<Ctx>): Promise<StageAnswer> => {
     if (isStep(stage)) {
       await stage.step(ctx, signal);
       return null;
@@ -132,30 +160,12 @@ export async function runLegs<Ctx, L extends Readonly<Record<string, Stage<Ctx>>
     const cut = cutLeg(r.rows, opts.limit);
     return { items: cut.items, truncated: cut.truncated, side: r.side };
   };
-  // Async, so a wrapper that throws at once rejects its stage and never skips the settle below.
-  const runOne = around
-    ? async (name: string, stage: Stage<Ctx>) => around(name, () => runStage(stage))
-    : (_name: string, stage: Stage<Ctx>) => runStage(stage);
-  const results: (LegAnswer<unknown, LegSide> | null)[] = [];
-  if (order === "concurrent") {
-    // Every leg settles before the run answers or throws: none still runs on the caller's Sql.
-    const settled = await Promise.allSettled(entries.map(([n, s]) => runOne(n, s)));
-    signal?.throwIfAborted();
-    for (const r of settled) if (r.status === "rejected") throw r.reason;
-    for (const r of settled) if (r.status === "fulfilled") results.push(r.value);
-  } else {
-    for (const [n, s] of entries) {
-      signal?.throwIfAborted();
-      try {
-        results.push(await runOne(n, s));
-      } catch (e) {
-        // A stage that failed because of the abort: the run rejects with its reason.
-        signal?.throwIfAborted();
-        throw e;
-      }
-    }
-    signal?.throwIfAborted();
-  }
+  // Async, so a wrapper that throws at once rejects its stage and never skips the settle.
+  const runs = entries.map(
+    ([name, stage]): StageRun =>
+      around ? async () => around(name, () => runStage(stage)) : () => runStage(stage),
+  );
+  const results = await (order === "concurrent" ? runConcurrent : runSerial)(runs, signal);
   const answers: Record<string, LegAnswer<unknown, LegSide>> = {};
   entries.forEach(([name], i) => {
     const a = results[i];

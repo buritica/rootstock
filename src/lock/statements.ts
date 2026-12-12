@@ -72,16 +72,10 @@ ORDER BY a.i, b.i`;
  * database": L2's guard, so a session that no longer holds the key writes no
  * fencing row (#41).
  */
-const OWN_KEY_HELD = `EXISTS (
-  SELECT 1 FROM pg_locks
-  WHERE pid = pg_backend_pid()
-    AND locktype = 'advisory'
-    AND granted
-    AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-    AND objsubid = 1
-    AND classid = ((hashtext($1)::bigint >> 32) & 4294967295)::oid
-    AND objid = (hashtext($1)::bigint & 4294967295)::oid
-)`;
+const OWN_KEY_HELD = LOCK_HELD_PREDICATE.replace(
+  "WHERE ",
+  "WHERE pid = pg_backend_pid()\n    AND ",
+);
 
 export interface TableStatements {
   /**

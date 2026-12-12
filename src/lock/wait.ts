@@ -158,7 +158,7 @@ export async function pollAcquire(a: Attempt, wait: LockWait): Promise<RunLock> 
         }
         const pid = pidIn(row);
         if (pid === undefined) {
-          return await giveUp("error", () => refusals.malfunctionPid(name, row?.pid));
+          return await giveUp("error", () => refusals.malfunction(name, row?.pid, "pid"));
         }
         report("acquired");
         const s = session;
@@ -345,7 +345,7 @@ export async function blockAcquire(a: Attempt, wait: LockWait): Promise<RunLock>
     }
     const pid = pidIn(row);
     if (pid === undefined) {
-      return await giveUp("error", () => refusals.malfunctionPid(name, row?.pid));
+      return await giveUp("error", () => refusals.malfunction(name, row?.pid, "pid"));
     }
     if (signal?.aborted) {
       // The last-grant race: never hand out a lock granted after the abort.
