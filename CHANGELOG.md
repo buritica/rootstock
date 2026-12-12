@@ -7,6 +7,27 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+### Added
+
+- `rerank` (new subpath): `rerank(items, { query, scorer, candidate, depth?,
+  timeoutMs?, combine?, timers, now?, signal? })` reorders the first `depth`
+  items (default 100) of a ranked list by one `Scorer` call and returns
+  `{ items, scores, outcome }`. All or nothing: a thrown or rejected scorer,
+  the deadline (default 1,500 ms, on injected `Timers`), the caller's abort,
+  a wrong count or a non-finite score returns the input list unchanged with
+  `outcome.applied: false`, the reason (`scorer_error`, `timeout`, `aborted`,
+  `bad_scores`) and the error. The deadline aborts the scorer's signal and
+  wins against a scorer that ignores it. `moves(before, after, n)` lists
+  position changes for shadow logging. Types `RerankCandidate`, `Scorer`,
+  `RerankOptions`, `RerankOutcome`, `RerankResult`, `RerankMove`,
+  `RerankCombineInput`, `RerankFailure`. Opt-in: the tool pack does not call
+  it, and no app's answer changes.
+- `rerank/scorers` (new subpath): `httpReranker` with shape `tei` (Text
+  Embeddings Inference `/rerank`; batches of `maxBatch`, default 32, scores
+  stitched back in candidate order; `RerankHttpError` with the status) and
+  `jevScorer` (one Jev `noul` relevance question per pair, scored by P(yes),
+  `concurrency` default 16, a failed pair asked once more).
+
 ## 0.27.0 (2026-12-10)
 
 Search as a pipeline of strategies: rootstock runs the legs, apps supply them.

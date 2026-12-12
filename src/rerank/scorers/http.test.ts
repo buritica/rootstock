@@ -1,0 +1,144 @@
+import { describe, expect, test } from "bun:test";
+import type { RerankCandidate } from "../rerank.ts";
+import { httpReranker, RerankHttpError, teiScores } from "./http.ts";
+
+const cands = (n: number): RerankCandidate[] =>
+  Array.from({ length: n }, (_, i) => ({ id: `d${i}`, text: `passage ${i}` }));
+
+interface Seen {
+  url: string;
+  headers: Record<string, string>;
+  body: { query: string; texts: string[]; truncate?: boolean; raw_scores?: boolean };
+}
+
+/** A TEI stand-in: scores text "passage i" as i/100 and answers ranked by score, as TEI does. */
+function teiServer(seen: Seen[], status = 200) {
+  return (async (url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    seen.push({ url, headers: init.headers as Record<string, string>, body });
+    if (status !== 200) return new Response('{"error":"Batch size error"}', { status });
+    const ranks = body.texts
+      .map((t: string, index: number) => ({ index, score: Number(t.split(" ")[1]) / 100 }))
+      .sort((a: { score: number }, b: { score: number }) => b.score - a.score);
+    return Response.json(ranks);
+  }) as unknown as typeof fetch;
+}
+
+describe("httpReranker, tei shape", () => {
+  test("posts { query, texts } and returns scores in candidate order", async () => {
+    const seen: Seen[] = [];
+    const scorer = httpReranker({
+      fetch: teiServer(seen),
+      shape: "tei",
+      url: "http://127.0.0.1:8080/rerank",
+      headers: { authorization: "Bearer x" },
+    });
+    const scores = await scorer("what?", cands(3), new AbortController().signal);
+    expect(scores).toEqual([0, 0.01, 0.02]);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.url).toBe("http://127.0.0.1:8080/rerank");
+    expect(seen[0]?.headers).toMatchObject({
+      "content-type": "application/json",
+      authorization: "Bearer x",
+    });
+    expect(seen[0]?.body).toEqual({
+      query: "what?",
+      texts: ["passage 0", "passage 1", "passage 2"],
+    });
+  });
+
+  test("splits past maxBatch (TEI's default client batch is 32) and stitches scores in order", async () => {
+    const seen: Seen[] = [];
+    const scorer = httpReranker({ fetch: teiServer(seen), shape: "tei", url: "u" });
+    const scores = await scorer("q", cands(70), new AbortController().signal);
+    expect(seen.map((s) => s.body.texts.length)).toEqual([32, 32, 6]);
+    expect(scores).toEqual(Array.from({ length: 70 }, (_, i) => i / 100));
+  });
+
+  test("sends truncate and raw_scores only when set", async () => {
+    const seen: Seen[] = [];
+    const scorer = httpReranker({
+      fetch: teiServer(seen),
+      shape: "tei",
+      url: "u",
+      truncate: true,
+      rawScores: false,
+    });
+    await scorer("q", cands(1), new AbortController().signal);
+    expect(seen[0]?.body).toMatchObject({ truncate: true, raw_scores: false });
+  });
+
+  test("no candidates, no request", async () => {
+    const seen: Seen[] = [];
+    const scorer = httpReranker({ fetch: teiServer(seen), shape: "tei", url: "u" });
+    expect(await scorer("q", [], new AbortController().signal)).toEqual([]);
+    expect(seen).toHaveLength(0);
+  });
+
+  test("a non-2xx answer throws RerankHttpError with the status", async () => {
+    const scorer = httpReranker({ fetch: teiServer([], 413), shape: "tei", url: "u" });
+    const err = await scorer("q", cands(2), new AbortController().signal).catch((e) => e);
+    expect(err).toBeInstanceOf(RerankHttpError);
+    expect(err.status).toBe(413);
+    expect(err.message).toContain("Batch size error");
+  });
+
+  test("hands the signal to fetch, and an aborted signal sends nothing more", async () => {
+    let signal: AbortSignal | undefined | null;
+    const fetchFn = (async (_u: string, init: RequestInit) => {
+      signal = init.signal;
+      return Response.json([{ index: 0, score: 1 }]);
+    }) as unknown as typeof fetch;
+    const controller = new AbortController();
+    await httpReranker({ fetch: fetchFn, shape: "tei", url: "u" })(
+      "q",
+      cands(1),
+      controller.signal,
+    );
+    expect(signal).toBe(controller.signal);
+
+    const seen: Seen[] = [];
+    const aborted = httpReranker({ fetch: teiServer(seen), shape: "tei", url: "u" });
+    await expect(aborted("q", cands(2), AbortSignal.abort())).rejects.toThrow();
+    expect(seen).toHaveLength(0);
+  });
+
+  test("refuses a bad maxBatch or concurrency at build time", () => {
+    const f = teiServer([]);
+    expect(() => httpReranker({ fetch: f, shape: "tei", url: "u", maxBatch: 0 })).toThrow(
+      /maxBatch/,
+    );
+    expect(() => httpReranker({ fetch: f, shape: "tei", url: "u", concurrency: 0 })).toThrow(
+      /concurrency/,
+    );
+  });
+});
+
+describe("teiScores (the TEI /rerank response fixture)", () => {
+  // As documented in TEI's openapi.json: RerankResponse = [Rank { index, score, text? }], ranked by score.
+  const fixture = [
+    { index: 1, score: 0.9981, text: null },
+    { index: 0, score: 0.0123 },
+  ];
+
+  test("puts ranked scores back in candidate order", () => {
+    expect(teiScores(fixture, 2)).toEqual([0.0123, 0.9981]);
+  });
+
+  test.each([
+    ["not an array", { results: [] }, 1],
+    ["an index out of range", [{ index: 2, score: 1 }], 1],
+    ["a missing index", [{ index: 0, score: 1 }], 2],
+    [
+      "a repeated index",
+      [
+        { index: 0, score: 1 },
+        { index: 0, score: 2 },
+      ],
+      2,
+    ],
+    ["a non-finite score", [{ index: 0, score: null }], 1],
+  ])("refuses %s", (_label, json, n) => {
+    expect(() => teiScores(json, n)).toThrow(RerankHttpError);
+  });
+});

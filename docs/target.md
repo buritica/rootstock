@@ -334,6 +334,21 @@ coverage and the answer's field names and order. Fusion is the default
 pack's choice, not the pipeline's: apps that answer lists side by side keep
 them unfused.
 
+**Rerank** (`@buritica/rootstock/rerank`, opt-in, not wired into the pack
+yet). `rerank(items, { query, scorer, candidate, depth, timeoutMs, combine,
+timers })` reorders the first `depth` items (default 100) of any ranked list
+by one injected `Scorer` call over the whole candidate set, and returns the
+raw scores beside the list. It reads no table, so it runs on a fused list or
+on one leg of an app that never fuses. It is all or nothing: a failed or late
+scorer, the caller's abort, or a wrong or non-finite score returns the input
+unchanged with the reason and the error. It is an ordering by one relevance
+number, not a screen: candidate text is untrusted, and injection screening,
+drop thresholds and shadow logging (`moves`) stay with the app.
+`rerank/scorers` ships `httpReranker` (shape `tei`, a locally served
+cross-encoder) and `jevScorer` (one Jev relevance question per pair). Whether
+it becomes a default is decided by measurement (rootstock-bench), never by
+this layer.
+
 **Builders for an app's own tables** (`@buritica/rootstock/retrieval`). An
 app that has not moved onto the target schema still builds its legs from
 the same pieces, so the forms above mean one thing everywhere. Each builder
