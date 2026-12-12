@@ -7,6 +7,56 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+### Added
+
+- `rerank` (new subpath): `rerank(items, { query, scorer, candidate, depth?,
+  timeoutMs?, combine?, timers, now?, signal? })` reorders the first `depth`
+  items (default 100) of a ranked list by one `Scorer` call and returns
+  `{ items, scores, outcome }`. All or nothing: a thrown or rejected scorer,
+  the deadline (default 1,500 ms, on injected `Timers`), the caller's abort,
+  a wrong count, a non-finite score or a `combine` that throws returns the
+  input list unchanged with `outcome.applied: false` and the reason
+  (`scorer_error` and `bad_scores` with their error, `timeout`, `aborted`).
+  The deadline wins against a scorer that ignores its signal, and the signal
+  aborts on the deadline, the caller's abort and a failure, so the calls a
+  failed scorer still had going stop. `moves(before, after, n)` lists
+  position changes for shadow logging. Types `RerankCandidate`, `Scorer`,
+  `RerankOptions`, `RerankOutcome`, `RerankResult`, `RerankMove`,
+  `RerankCombineInput`, `RerankFailure`, `RerankRefusal`. Opt-in: the tool pack does not call
+  it, and no app's answer changes. Experimental and unmeasured: the bench
+  decides whether it stays (and becomes a pack strategy) or is removed.
+- `rerank/scorers` (new subpath): `httpReranker` with shape `tei` (Text
+  Embeddings Inference `/rerank`; batches of `maxBatch`, default 32, scores
+  stitched back in candidate order; `RerankHttpError` with the status) and
+  `jevScorer` (one Jev `noul` relevance question per pair, scored by P(yes),
+  `concurrency` default 16 per rerank; an unusable answer, timeout, 5xx or
+  dropped connection asked once more, anything else not; `onRetry` reports
+  each retry, the client's own included; `JevPairError` names the candidate).
+  Either one stops its remaining requests when one fails. Give the Jev client
+  a `retry`: its `timeoutMs` does not apply here, and the AI SDK's default
+  retries wait longer than the default deadline.
+
+## 0.29.0 (2026-12-12)
+
+The follow-ups release: tracing and abort for search legs, stricter envelope checks, a light `severity` subpath, a lock fence that cannot overwrite another run, a clock-proof queue ack, and Drive version stamps.
+
+**Who should upgrade:** apps that run `runLegs`/`searchPipeline` and want
+tracing spans or cancellation; apps that ship rootstock events to a log
+backend without loading the MCP SDK (`severity`); every app on the run lock
+or work queue (the fence and ack fixes close real races, #41 and #39); apps
+that pull a large Drive corpus with `driveConnector` and want unchanged files
+and text-less scans skipped (`stamps`, opt-in); apps on unpdf 2.
+
+**Breaking:** three narrow cases. (1) `tools`: an untrusted path that names a
+top-level field the answer lacks is now a violation, so a registered tool
+fails the call (or tells `onEnvelopeViolation`) where it used to mark
+nothing; answer `null` for a field you sometimes leave out, or list the path
+only when the field is there. Run your envelope conformance tests before
+adopting. (2) `lock`: the fence statement text changes, so goldens that
+freeze it change. (3) `source/drive`: a hand-written full `DriveHttpClient`
+must add `scanTextless`. Nothing else changes without the new options.
+Migrations: none.
+
 - `retrieval`: `runLegs` takes `around(stage, fn)`, a wrapper per leg and step
   (tracing spans), and `signal`, an `AbortSignal`: already aborted, the run is
   refused before any stage; aborted mid-run, no further stage starts, the
@@ -88,35 +138,6 @@ section becomes a release is in AGENTS.md, "Docs discipline".
   only for a hand-written `DriveHttpClient` implementation (not a
   `driveConnector` client fake, where it is optional): it must add
   `scanTextless`. No migration.
-
-### Added
-
-- `rerank` (new subpath): `rerank(items, { query, scorer, candidate, depth?,
-  timeoutMs?, combine?, timers, now?, signal? })` reorders the first `depth`
-  items (default 100) of a ranked list by one `Scorer` call and returns
-  `{ items, scores, outcome }`. All or nothing: a thrown or rejected scorer,
-  the deadline (default 1,500 ms, on injected `Timers`), the caller's abort,
-  a wrong count, a non-finite score or a `combine` that throws returns the
-  input list unchanged with `outcome.applied: false` and the reason
-  (`scorer_error` and `bad_scores` with their error, `timeout`, `aborted`).
-  The deadline wins against a scorer that ignores its signal, and the signal
-  aborts on the deadline, the caller's abort and a failure, so the calls a
-  failed scorer still had going stop. `moves(before, after, n)` lists
-  position changes for shadow logging. Types `RerankCandidate`, `Scorer`,
-  `RerankOptions`, `RerankOutcome`, `RerankResult`, `RerankMove`,
-  `RerankCombineInput`, `RerankFailure`, `RerankRefusal`. Opt-in: the tool pack does not call
-  it, and no app's answer changes. Experimental and unmeasured: the bench
-  decides whether it stays (and becomes a pack strategy) or is removed.
-- `rerank/scorers` (new subpath): `httpReranker` with shape `tei` (Text
-  Embeddings Inference `/rerank`; batches of `maxBatch`, default 32, scores
-  stitched back in candidate order; `RerankHttpError` with the status) and
-  `jevScorer` (one Jev `noul` relevance question per pair, scored by P(yes),
-  `concurrency` default 16 per rerank; an unusable answer, timeout, 5xx or
-  dropped connection asked once more, anything else not; `onRetry` reports
-  each retry, the client's own included; `JevPairError` names the candidate).
-  Either one stops its remaining requests when one fails. Give the Jev client
-  a `retry`: its `timeoutMs` does not apply here, and the AI SDK's default
-  retries wait longer than the default deadline.
 
 ## 0.28.0 (2026-12-12)
 
