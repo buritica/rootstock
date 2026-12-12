@@ -4,7 +4,12 @@
  * served. Every function takes the autocommit `Sql` and runs read-only.
  */
 import type { Sql } from "../db/index.ts";
-import { type LexicalForm, reciprocalRankFusion, runLegs } from "../retrieval/index.ts";
+import {
+  type Fragment,
+  type LexicalForm,
+  reciprocalRankFusion,
+  runLegs,
+} from "../retrieval/index.ts";
 import type { Embedder } from "./chunks.ts";
 import {
   entityLexicalLeg,
@@ -48,6 +53,8 @@ export interface Citation {
 export interface SearchOptions {
   readonly limit: number;
   readonly kinds?: readonly string[];
+  /** One more predicate over the entity row (alias `e`), applied in every leg. */
+  readonly filter?: Fragment;
   /**
    * `all-then-any` (default): every word must match, and when nothing does,
    * any word is enough; the result says which ran. `all` and `any` pin one form.
@@ -63,9 +70,10 @@ export interface SearchOptions {
   readonly onEmbedError?: (error: unknown) => void;
   /**
    * How many nearest vectors the vector leg takes before its filters
-   * (`VectorLegOptions.candidates`), given `limit` + 1 and the kinds. Raise it
-   * when `truncated.vector` is true on a list shorter than `limit`; on an HNSW
-   * index raise `hnsw.ef_search` (40 by default) with it, or nothing changes.
+   * (`VectorLegOptions.candidates`), given `limit` + 1, the kinds and whether
+   * there is a `filter`. Raise it when `truncated.vector` is true on a list
+   * shorter than `limit`; on an HNSW index raise `hnsw.ef_search` (40 by
+   * default) with it, or nothing changes.
    */
   readonly candidates?: VectorLegOptions["candidates"];
 }
@@ -128,6 +136,7 @@ export async function search(
     db,
     query,
     ...(opts.kinds ? { kinds: opts.kinds } : {}),
+    ...(opts.filter ? { filter: opts.filter } : {}),
     coverage: { chunks: 0, embedded: 0 },
   };
   const legs = await runLegs(

@@ -15,50 +15,43 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import type { Sql } from "../db/index.ts";
 import type { Embedder } from "../graph/chunks.ts";
-import type { GraphLegInput } from "../graph/legs.ts";
 import { contextPack, neighborhood } from "../graph/neighborhood.ts";
 import {
-  type Citation,
-  citationsFor,
-  fuse,
   type Hit,
   history,
   RESOLVE_CANDIDATES,
   readEntity,
   resolve,
   type SearchOptions,
-  type SearchResult,
-  search,
 } from "../graph/read.ts";
-import { type GraphSpec, table } from "../graph/schema.ts";
+import type { GraphSpec } from "../graph/schema.ts";
 import { sha256Hex } from "../hash/index.ts";
-import { saysIncomplete } from "../retrieval/by-document.ts";
 import {
   checkDocumentPolicy,
   type DocumentPolicy,
-  type DocumentTextRow,
-  documentText,
   type Fragment,
   type Leg,
-  type LegSide,
-  type LegStrategy,
   pageOf,
-  pickDocuments,
-  runLegs,
-  sql,
   type Trusted,
-  trusted,
 } from "../retrieval/index.ts";
+import { citationsOf, env } from "./answer.ts";
 import { checkPrefix } from "./contract.ts";
 import {
   type CitationLimits,
   checkEnvelope,
-  type Envelope,
   type EnvelopeTier,
-  shapeCitations,
-  UNTRUSTED_NOTICE,
-  untrusted,
+  type JsonObject,
 } from "./envelope.ts";
+import { type AppliedFilters, checkFilterNames, type SearchFilter } from "./filters.ts";
+import {
+  PAGING_INPUTS,
+  PAGING_NOTE,
+  PAGING_OUTPUTS,
+  type PagingOptions,
+  pagingPolicy,
+  SearchRefusedError,
+} from "./paging.ts";
+import { searchTool } from "./search.ts";
 import { withSourceDates } from "./source-date.ts";
 
 export {
@@ -91,6 +84,20 @@ export {
   valuesAt,
   wireObject,
 } from "./envelope.ts";
+export {
+  type AppliedFilters,
+  dateRangeFilter,
+  type SearchFilter,
+  surfaceFilter,
+} from "./filters.ts";
+export {
+  PAGING_NOTE,
+  type PagingOptions,
+  type SearchCount,
+  type SearchPage,
+  SearchRefusedError,
+} from "./paging.ts";
+export { poolExtraLeg, type SearchInput, searchTool } from "./search.ts";
 
 export const TOOL_NAMES = [
   "search",
@@ -160,6 +167,23 @@ export interface PackDeps {
    * description adds it itself.
    */
   readonly documents?: DocumentPolicy;
+  /**
+   * Search in pages (off by default): `offset` and `count` inputs, `page` and
+   * `count` in the answer, and a `guidance` line. Every search then reads
+   * `maxDepth` rows per leg, so the first page can rank differently from an
+   * unpaged search: measure it like a ranking change. `count` leaves out what
+   * `filters` do, but not what the `filter` strategy drops: never hide a
+   * record with that strategy alone when its existence is a secret. Search's
+   * default description gains {@link PAGING_NOTE}; an app with its own adds it itself.
+   */
+  readonly paging?: PagingOptions;
+  /**
+   * Filters for search, one optional input each (off by default), applied in
+   * every core leg. With any declared, an empty `query` and at least one
+   * filter lists the records that pass, newest first by `sourceDateOf`
+   * (Postgres 16 or later), or by id without it.
+   */
+  readonly filters?: Readonly<Record<string, SearchFilter>>;
 }
 
 /** Pipeline strategies for search: the open steps. Order: rewrite, legs, filter, fuse, rerank. */
@@ -168,12 +192,15 @@ export interface SearchStrategies {
   /**
    * More ranked lists, by name. A plain list reports `truncated: false`; a
    * `Leg` (`{ items, truncated }`) reports its own cut. `core` carries the
-   * call's kind filter: a leg that ignores it answers kinds nobody asked for.
+   * call's kind filter and its `filters` (each value, and one predicate over
+   * the entity row `e`): a leg that ignores them answers what nobody asked
+   * for. With paging on, answer the same list whatever the page: it is cut
+   * to the page afterwards.
    */
   extraLegs?(
     query: string,
     app: Readonly<Record<string, unknown>>,
-    core: { readonly kinds?: readonly string[] },
+    core: { readonly kinds?: readonly string[]; readonly filters?: AppliedFilters },
   ): Promise<Readonly<Record<string, readonly Hit[] | Leg<Hit>>>>;
   filter?(hit: Hit, app: Readonly<Record<string, unknown>>): boolean;
   rerank?(query: string, fused: readonly Hit[]): Promise<readonly Hit[]>;
@@ -197,183 +224,10 @@ export interface ToolExtension {
   readonly description?: string;
 }
 
-/** The envelope of a pack answer: citations shaped in `entityOrder`, their cut reported in `truncated.citations`. */
-const env = (
-  d: PackDeps,
-  citations: readonly Citation[],
-  entityOrder: readonly string[],
-  truncated: Record<string, boolean>,
-  fields: string[],
-  coverage: Envelope["coverage"] = null,
-): Envelope => {
-  const shaped = shapeCitations(citations, entityOrder, d.citations);
-  return {
-    citations: shaped.citations,
-    coverage,
-    truncated: { ...truncated, citations: shaped.cut },
-    untrusted: untrusted(fields, d.notice ?? UNTRUSTED_NOTICE),
-  };
-};
-
-/** The entities' citations, with their `sourceDate` when the app supplies one. */
-const citationsOf = async (d: PackDeps, ids: readonly string[]) =>
-  withSourceDates(d, await citationsFor(d.sql, d.spec, ids));
-
 /** A not-found answer: the registered tool turns it into an `isError` answer (E5). */
 const notFound = (d: PackDeps) => env(d, [], [], {}, []);
 
-/** The legs `search` itself runs; an extension's extra legs take other names. */
-const CORE_LEGS: readonly string[] = ["entities", "passages", "vector"];
-
-/**
- * One leg over the pack's database as search's `extraLegs` strategy, which
- * has no database handle of its own. Made for the pooling leg
- * (`graphPoolLeg`), and any leg on `GraphLegInput` whose rows are hits works.
- * The list is cut to `limit` and says whether it was, or whether the leg's
- * side calls it incomplete (`vectorLeg`, `perDocument`); it is fused, filtered
- * and cited like every other leg. A leg that did not run adds no list.
- * Fields a row has beyond `Hit` (`pooledFrom`) are in this leg's list; the
- * fused list has them only for a document no earlier leg found. The leg runs
- * after the core legs, and its error fails the search.
- */
-export function poolExtraLeg(
-  db: Sql,
-  leg: LegStrategy<GraphLegInput, Hit, LegSide>,
-  o: { readonly name?: string; readonly limit: number },
-): NonNullable<SearchStrategies["extraLegs"]> {
-  const name = o.name ?? "entity_pool";
-  if (CORE_LEGS.includes(name)) throw new Error(`poolExtraLeg: "${name}" is a core leg`);
-  if (name === "citations") throw new Error('poolExtraLeg: "citations" is the citation cut\'s key');
-  if (!/^[a-z_]\w*$/i.test(name)) throw new Error(`poolExtraLeg: bad name "${name}"`);
-  if (!Number.isInteger(o.limit) || o.limit < 1)
-    throw new Error(`poolExtraLeg: limit must be a positive integer, got ${o.limit}`);
-  return async (query, _app, { kinds }) => {
-    const ctx: GraphLegInput = { db, query, ...(kinds ? { kinds } : {}) };
-    const answer = (await runLegs(ctx, { [name]: leg }, { limit: o.limit }))[name];
-    if (!answer) return {};
-    const truncated = answer.truncated || saysIncomplete(answer.side);
-    return { [name]: { items: answer.items, truncated } };
-  };
-}
-
 // --- the plain functions -----------------------------------------------------
-
-/** Refuses an app leg whose name is a core leg's, or a key `truncated` keeps for something else. */
-function checkExtraLegs(names: readonly string[], core: object, documents: boolean): void {
-  for (const k of names) {
-    if (Object.hasOwn(core, k) || CORE_LEGS.includes(k))
-      throw new Error(`search: extra leg "${k}" would replace a core leg`);
-    // Each leg gets a key in `truncated`, where `citations` is the citation cut's.
-    if (k === "citations")
-      throw new Error('search: extra leg "citations" would collide with truncated.citations');
-    // `truncated` has one key per list, and the whole documents take this one.
-    if (documents && k === "documents")
-      throw new Error(`search: extra leg "documents" is taken while PackDeps.documents is set`);
-  }
-}
-
-/** The core lists and the extension's, under names of their own, each with its cut. */
-function withExtraLegs(
-  d: PackDeps,
-  core: SearchResult,
-  extra: Awaited<ReturnType<NonNullable<SearchStrategies["extraLegs"]>>>,
-) {
-  checkExtraLegs(Object.keys(extra), core.legs, Boolean(d.documents));
-  const legs: Record<string, readonly Hit[]> = { ...core.legs };
-  const truncated: Record<string, boolean> = { ...core.truncated };
-  for (const [k, leg] of Object.entries(extra)) {
-    const answer = "items" in leg ? leg : { items: leg, truncated: false };
-    legs[k] = answer.items;
-    truncated[k] = answer.truncated;
-  }
-  return { legs, truncated };
-}
-
-export async function searchTool(
-  d: PackDeps,
-  input: { query: string; kinds?: string[]; limit?: number },
-  strategies: SearchStrategies = {},
-  app: Readonly<Record<string, unknown>> = {},
-) {
-  const limit = Math.min(input.limit ?? 10, d.limits.searchMax);
-  const query = strategies.rewrite ? strategies.rewrite(input.query, app) : input.query;
-  const r = await search(d.sql, d.spec, query, {
-    limit,
-    embedder: d.embedder,
-    ...(d.onEmbedError ? { onEmbedError: d.onEmbedError } : {}),
-    ...(d.candidates ? { candidates: d.candidates } : {}),
-    ...(input.kinds ? { kinds: input.kinds } : {}),
-  });
-  const extra = strategies.extraLegs
-    ? await strategies.extraLegs(query, app, input.kinds ? { kinds: input.kinds } : {})
-    : {};
-  const { legs, truncated } = withExtraLegs(d, r, extra);
-  if (strategies.filter) {
-    const keep = strategies.filter;
-    for (const k of Object.keys(legs)) legs[k] = (legs[k] ?? []).filter((h) => keep(h, app));
-  }
-  let fused: readonly Hit[] = fuse(legs, limit);
-  if (strategies.rerank) fused = (await strategies.rerank(query, fused)).slice(0, limit);
-  const docs = d.documents ? await documentsFor(d, d.documents, fused) : null;
-  // Fused hits are cited first, so a citation cap falls on the legs' tail.
-  const ids = [...new Set([...fused, ...Object.values(legs).flat()].map((h) => h.entityId))];
-  if (docs) truncated.documents = docs.cut;
-  return {
-    query,
-    legs,
-    fused,
-    lexicalMode: r.lexicalMode,
-    ...(docs ? { documents: docs.documents } : {}),
-    ...env(
-      d,
-      await citationsOf(d, ids),
-      ids,
-      truncated,
-      [
-        "legs.*[].name",
-        "legs.*[].slug",
-        "legs.*[].passage.text",
-        "fused[].name",
-        "fused[].slug",
-        "fused[].passage.text",
-        ...(docs ? ["documents[].name", "documents[].slug", "documents[].text"] : []),
-        "citations[].nativeId",
-        "citations[].url",
-      ],
-      r.coverage,
-    ),
-  };
-}
-
-/** A search's fused hits as whole documents, by the pack's policy (`PackDeps.documents`). */
-async function documentsFor(d: PackDeps, policy: DocumentPolicy, fused: readonly Hit[]) {
-  const maxChars = d.limits.bodyMaxChars;
-  checkDocumentPolicy(policy, maxChars);
-  if (fused.length === 0) return { documents: [], cut: false };
-  const statement = documentText({
-    from: sql`${trusted(table(d.spec, "entities"))} e`,
-    key: sql`e.id`,
-    keyType: "uuid",
-    body: sql`e.body`,
-    where: sql`e.archived_at IS NULL`,
-    keys: fused.map((h) => h.entityId),
-    maxChars,
-    only: { firstN: policy.fullTopN ?? 0, wholeBelowChars: policy.wholeBelowChars },
-  });
-  const rows = await d.sql.unsafe<DocumentTextRow>(statement.text, [...statement.params]);
-  const picked = pickDocuments(
-    rows.map((r) => ({ key: String(r.key), length: Number(r.length), text: r.text })),
-    policy,
-  );
-  const hit = new Map(fused.map((h) => [h.entityId, h]));
-  return {
-    cut: picked.cut,
-    documents: picked.documents.map(({ key, ...doc }) => {
-      const h = hit.get(key) as Hit;
-      return { entityId: key, kind: h.kind, slug: h.slug, name: h.name, ...doc };
-    }),
-  };
-}
 
 export async function readTool(
   d: PackDeps,
@@ -607,6 +461,48 @@ const CORE: Record<
   history: historyTool,
 };
 
+/** A tool's core inputs; search's grow with the app's filters and paging. */
+function inputsOf(tool: ToolName, d: PackDeps): Record<string, z.ZodType> {
+  if (tool !== "search") return INPUTS[tool];
+  const filters = Object.entries(d.filters ?? {}).map(([name, f]) => [
+    name,
+    f.input.optional().describe(f.describe),
+  ]);
+  const query = z
+    .string()
+    .max(500)
+    .describe("Words or a question. Empty, with a filter set: lists the records that pass it.");
+  return {
+    ...INPUTS.search,
+    ...(d.filters ? { query } : {}),
+    ...Object.fromEntries(filters),
+    ...(d.paging ? PAGING_INPUTS : {}),
+  };
+}
+
+/** The core function's input from the call's arguments: what was given, with search's filters together. */
+function coreArgsOf(core: object, filters: PackDeps["filters"], args: JsonObject): JsonObject {
+  const given = Object.keys(core).filter((k) => args[k] !== undefined);
+  const isFilter = (k: string) => filters !== undefined && Object.hasOwn(filters, k);
+  const pick = (keys: string[]): JsonObject =>
+    Object.fromEntries(keys.map((k) => [k, args[k] ?? null]));
+  const named = given.filter(isFilter);
+  return {
+    ...pick(given.filter((k) => !isFilter(k))),
+    ...(named.length > 0 ? { filters: pick(named) } : {}),
+  };
+}
+
+/** serve's labeled-error shape: content[0] is JSON on every answer. */
+const errorAnswer = (error: string) => ({
+  content: [{ type: "text", text: JSON.stringify({ error }) }],
+  isError: true,
+});
+
+/** Search's default description, with a sentence for each option that changes how to read it. */
+const searchDescription = (d: PackDeps) =>
+  DESCRIPTIONS.search + (d.documents ? DOCUMENTS_NOTE : "") + (d.paging ? PAGING_NOTE : "");
+
 export interface PackOptions {
   /** `<prefix>_<tool>`: the app's namespace. */
   readonly prefix: string;
@@ -618,7 +514,8 @@ export interface PackOptions {
   readonly contract?: { readonly version: string };
   /**
    * The answer's `guidance`: one line the app's server wrote for this result,
-   * or null or undefined for none. Never build it from ingested text.
+   * or null for none; undefined keeps the pack's own (a paged search has one).
+   * Never build it from ingested text.
    */
   readonly guidance?: (tool: ToolName, result: ToolResult) => string | null | undefined;
   /**
@@ -635,12 +532,15 @@ export interface PackOptions {
   readonly onEnvelopeViolation?: (tool: string, problems: readonly string[]) => void;
 }
 
+/** The values of an extension's own inputs. */
+type AppInputs = Parameters<NonNullable<ToolExtension["appFields"]>>[1];
+
 /** A tool's result with the parts the app adds: its `app` fields, then its `guidance`. */
 async function withAppParts(
   o: PackOptions,
   tool: ToolName,
   result: ToolResult,
-  app: Parameters<NonNullable<ToolExtension["appFields"]>>[1],
+  app: AppInputs,
 ): Promise<ToolResult> {
   const ext = o.extend?.[tool];
   const answer = ext?.appFields ? { ...result, app: await ext.appFields(result, app) } : result;
@@ -652,9 +552,36 @@ type Registrar = {
   registerTool(
     name: string,
     config: Record<string, unknown>,
-    cb: (args: Record<string, unknown>) => Promise<unknown>,
+    cb: (args: JsonObject) => Promise<unknown>,
   ): unknown;
 };
+
+/** The tool's own result (the app's replacement, or the core function's), or the reason search refused the call. */
+async function resultOf(
+  o: PackOptions,
+  tool: ToolName,
+  core: object,
+  args: JsonObject,
+  app: AppInputs,
+) {
+  const ext = o.extend?.[tool];
+  try {
+    if (ext?.replace) return await ext.replace(args);
+    const filters = tool === "search" ? o.deps.filters : undefined;
+    const input = coreArgsOf(core, filters, args) as never;
+    return await CORE[tool](o.deps, input, ext?.strategies, app);
+  } catch (error) {
+    if (error instanceof SearchRefusedError) return error;
+    throw error;
+  }
+}
+
+/** Fails a bad search option at registration, not on the first search. */
+function checkSearchOptions({ documents, paging, filters, limits }: PackDeps): void {
+  if (documents) checkDocumentPolicy(documents, limits.bodyMaxChars);
+  if (paging) pagingPolicy(paging, limits.searchMax);
+  if (filters) checkFilterNames(filters);
+}
 
 /**
  * Registers the chosen pack tools on `server` (inside `serve`'s
@@ -666,8 +593,7 @@ export function registerGraphTools(
   o: PackOptions,
 ): { names: string[]; descriptionsVersion: string; contractVersion?: string } {
   checkPrefix("registerGraphTools", o.prefix);
-  // A bad document policy fails at registration, not on the first search.
-  if (o.deps.documents) checkDocumentPolicy(o.deps.documents, o.deps.limits.bodyMaxChars);
+  checkSearchOptions(o.deps);
   const reg = server as unknown as Registrar;
   const names: string[] = [];
   const descriptions: Record<string, string> = {};
@@ -675,24 +601,26 @@ export function registerGraphTools(
     const ext = o.extend?.[tool] ?? {};
     if (ext.strategies && tool !== "search")
       throw new Error(`registerGraphTools: strategies apply to search only, not ${tool}`);
-    const core = INPUTS[tool];
+    const core = inputsOf(tool, o.deps);
+    const paging = tool === "search" && o.deps.paging !== undefined;
     for (const k of Object.keys(ext.inputs ?? {})) {
       if (Object.hasOwn(core, k))
         throw new Error(`registerGraphTools: ${tool} input "${k}" is a core input`);
     }
     const name = `${o.prefix}_${tool}`;
     const description =
-      ext.description ??
-      (tool === "search" && o.deps.documents
-        ? DESCRIPTIONS.search + DOCUMENTS_NOTE
-        : DESCRIPTIONS[tool]);
+      ext.description ?? (tool === "search" ? searchDescription(o.deps) : DESCRIPTIONS[tool]);
     descriptions[name] = description;
     reg.registerTool(
       name,
       {
         description,
         inputSchema: z.object({ ...core, ...(ext.inputs ?? {}) }),
-        outputSchema: z.looseObject({ ...OUTPUTS[tool], ...envelopeSchema(TIER[tool] ?? "full") }),
+        outputSchema: z.looseObject({
+          ...OUTPUTS[tool],
+          ...(paging ? PAGING_OUTPUTS : {}),
+          ...envelopeSchema(TIER[tool] ?? "full"),
+        }),
         annotations: {
           readOnlyHint: true,
           destructiveHint: false,
@@ -702,30 +630,13 @@ export function registerGraphTools(
       },
       async (args) => {
         const app = Object.fromEntries(Object.keys(ext.inputs ?? {}).map((k) => [k, args[k]]));
-        const coreArgs = Object.fromEntries(
-          Object.keys(core)
-            .filter((k) => args[k] !== undefined)
-            .map((k) => [k, args[k]]),
-        );
-        const result = ext.replace
-          ? await ext.replace(args)
-          : await CORE[tool](o.deps, coreArgs as never, ext.strategies, app);
+        const result = await resultOf(o, tool, core, args, app);
+        if (result instanceof SearchRefusedError) return errorAnswer(result.message);
         const subject = SUBJECT[tool];
         if (subject !== undefined && result[subject] === null)
-          return {
-            // serve's labeled-error shape: content[0] is JSON on every answer.
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({
-                  error: `${String(args.kind)}/${String(args.slug)} not found`,
-                }),
-              },
-            ],
-            isError: true,
-          };
+          return errorAnswer(`${String(args.kind)}/${String(args.slug)} not found`);
         const answer = await withAppParts(o, tool, result, app);
-        const problems = checkEnvelope(answer, { tier: TIER[tool] ?? "full" });
+        const problems = checkEnvelope(answer, { tier: TIER[tool] ?? "full", paging });
         if (problems.length > 0) {
           if (!o.onEnvelopeViolation)
             throw new Error(`${name}: envelope broken (${problems.join("; ")})`);

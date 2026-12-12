@@ -21,6 +21,7 @@ import {
 import { hashEmbedder } from "../../src/graph/testing.ts";
 import { acquireRunLock, type LockSession, lockSlice } from "../../src/lock/index.ts";
 import { type CursorTable, cursorTable } from "../../src/queue/index.ts";
+import { trusted } from "../../src/retrieval/index.ts";
 import { type PullReport, runPull } from "../../src/runner/index.ts";
 import {
   proportionalBrake,
@@ -41,6 +42,7 @@ import {
 } from "../../src/source/index.ts";
 import {
   answerContract,
+  dateRangeFilter,
   type PackDeps,
   registerGraphTools,
   TOOL_NAMES,
@@ -150,16 +152,14 @@ const slug = (s: string) =>
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
 
+const person = (name: string) => ({ kind: "person", slug: slug(name), name });
+
 export const mapNote: Mapping = (r) => {
   const doc = { kind: "artifact", slug: slug(r.nativeId) };
-  const people = (r.meta.people as string[]).map((name) => ({
-    kind: "person",
-    slug: slug(name),
-    name,
-  }));
+  const people = (r.meta.people as string[]).map(person);
   const project = r.meta.project as string | null;
   const ops: WriteOp[] = [
-    { op: "upsertEntity", ...doc, name: r.title, body: r.body },
+    { op: "upsertEntity", ...doc, name: r.title, body: r.body, attrs: { edited: r.updatedAt } },
     {
       op: "addRef",
       entity: doc,
@@ -196,14 +196,10 @@ export const mapNote: Mapping = (r) => {
 
 export const mapChatDay: Mapping = (r) => {
   const doc = { kind: "artifact", slug: slug(r.nativeId) };
-  const speakers = (r.meta.speakers as string[]).map((name) => ({
-    kind: "person",
-    slug: slug(name),
-    name,
-  }));
+  const speakers = (r.meta.speakers as string[]).map(person);
   return {
     ops: [
-      { op: "upsertEntity", ...doc, name: r.title, body: r.body },
+      { op: "upsertEntity", ...doc, name: r.title, body: r.body, attrs: { edited: r.updatedAt } },
       {
         op: "addRef",
         entity: doc,
@@ -347,6 +343,9 @@ export const chatDoor = (c: AppConfig): PushDoor => ({
 
 // --- tools -------------------------------------------------------------------
 
+/** When the source says a record changed; both mappings store it. */
+const EDITED = trusted("e.attrs->>'edited'");
+
 export const packDeps = (tx: Transactor, c: AppConfig): PackDeps => ({
   sql: tx.sql,
   spec: c.spec,
@@ -354,13 +353,16 @@ export const packDeps = (tx: Transactor, c: AppConfig): PackDeps => ({
   limits: { searchMax: 20, bodyMaxChars: 2_000, neighborhoodMaxNodes: 50, historyMax: 20 },
   // Short results come back whole, the top three in full, at most 12k characters in all.
   documents: { wholeBelowChars: 2_000, fullTopN: 3, budgetChars: 12_000 },
+  sourceDateOf: EDITED,
+  paging: {},
+  filters: dateRangeFilter(EDITED),
 });
 
 /** The app's tool prefix; every pack tool is `lib_<name>`. */
 export const TOOL_PREFIX = "lib";
 
 /** How to answer from these tools: serve.ts sends it as the server's instructions. */
-export const CONTRACT = { prefix: TOOL_PREFIX };
+export const CONTRACT = { prefix: TOOL_PREFIX, paging: true };
 
 /** What `serve`'s `registerTools` calls: the whole pack under the app's prefix. */
 export const registerTools = (server: McpServer, deps: PackDeps) =>

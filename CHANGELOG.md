@@ -10,7 +10,7 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 ### Changed
 
 - `graph`: `vectorLeg`, `search`'s vector leg, takes the nearest
-  `candidates(take, kinds)` vectors (default `take * 4`), then filters, so an
+  `candidates(take, kinds, filtered)` vectors (default `take * 4`), then filters, so an
   HNSW index the app adds (`halfvec_cosine_ops`) can serve it: the leg took
   about 30 ms, was 5 s, on 719k vectors. **A narrow kind filter, or many
   archived or stale rows, can now leave the list short, index or not:** the
@@ -29,6 +29,13 @@ section becomes a release is in AGENTS.md, "Docs discipline".
   output schemas name both fields, so a frozen `tools/list` changes. Breaking only
   for a tool that answers its own top-level `guidance`: rename it unless it is a
   one-line string under that size.
+- `tools`: search in pages (`PackDeps.paging`: `offset`, `count`, `page`, a
+  `guidance` line) and search filters (`PackDeps.filters`, with `surfaceFilter`
+  and `dateRangeFilter`; an empty query lists what passes). Off by default:
+  search is then byte for byte what it was. Paging reads `maxDepth` (200) rows
+  per leg on every search, so it can reorder the first page: measure it first.
+  Dates need Postgres 16. No migration, nothing breaks. `graph`: a `filter` on
+  `search` and every leg, `listEntities`, `countMatches`.
 - `retrieval`: `perDocument(leg, { doc, perDocument?, fetch?, cap? })` wraps any
   `runLegs` leg so at most `perDocument` rows (default 1) per document reach
   its list: it asks the leg for `fetch(take)` rows (default `take * 4`) and

@@ -213,6 +213,12 @@ export interface CheckOptions {
    * `{ truncated: "boolean until the contract step" }`. A listed field is not checked.
    */
   readonly exemptions?: Readonly<Partial<Record<(typeof RESERVED_NAMES)[number], string>>>;
+  /**
+   * The answer is a paged search's (`PackDeps.paging`): its `page` and `count`,
+   * when present, have the pack's shape. Off by default, because both names
+   * are free in an app's own answers.
+   */
+  readonly paging?: boolean;
 }
 
 type Answer = JsonObject;
@@ -294,6 +300,33 @@ function checkGuidance(answer: Answer): string[] {
   return problems;
 }
 
+const isCount = (v: Json | undefined): v is number =>
+  typeof v === "number" && Number.isInteger(v) && v >= 0;
+
+function checkPage(page: Json): string[] {
+  const { offset, nextOffset } = isObject(page) ? page : {};
+  if (!isCount(offset)) return ["page.offset is not a whole number"];
+  return nextOffset === null || (isCount(nextOffset) && nextOffset > offset)
+    ? []
+    : ["page.nextOffset is not null or a whole number past page.offset"];
+}
+
+function checkCount(count: Json): string[] {
+  const { matched, capped, basis } = isObject(count) ? count : {};
+  const problems: string[] = [];
+  if (!isCount(matched)) problems.push("count.matched is not a whole number");
+  if (typeof capped !== "boolean") problems.push("count.capped is not a boolean");
+  if (typeof basis !== "string" || !/^(lexical-all|lexical-any|filters)$/.test(basis))
+    problems.push("count.basis is not lexical-all, lexical-any or filters");
+  return problems;
+}
+
+/** A paged search's `page` and `count`, where the answer has them. */
+const checkPaging = ({ page, count }: Answer): string[] => [
+  ...(page === undefined ? [] : checkPage(page)),
+  ...(count === undefined ? [] : checkCount(count)),
+];
+
 /** The full-tier checks, by the envelope field each one owns. */
 const FULL_CHECKS: readonly [(typeof RESERVED_NAMES)[number], (a: Answer) => string[]][] = [
   ["citations", checkCitationList],
@@ -312,6 +345,7 @@ export function checkEnvelope(value: object, options: CheckOptions = {}): string
   const skip = (k: string) => Object.hasOwn(options.exemptions ?? {}, k);
   const problems = skip("untrusted") ? [] : checkUntrusted(answer);
   if (!skip("guidance")) problems.push(...checkGuidance(answer));
+  if (options.paging) problems.push(...checkPaging(answer));
   if (answer.app !== undefined && !isObject(answer.app)) problems.push("app is not an object");
   if ((options.tier ?? "full") === "untrusted") return problems;
   for (const [field, check] of FULL_CHECKS) if (!skip(field)) problems.push(...check(answer));

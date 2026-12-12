@@ -26,14 +26,15 @@ import type { Embedder } from "./chunks.ts";
 import type { Hit, SearchOptions } from "./read.ts";
 import { type GraphSpec, graphSpec, table } from "./schema.ts";
 
-function documents(spec: GraphSpec, alias: string, form: LexicalForm, query: string) {
+/** Each language's stored tsvector on `alias` with the query in `form`. */
+export function documents(spec: GraphSpec, alias: string, form: LexicalForm, query: string) {
   return spec.languages.map((l) => ({
     match: sql`${trusted(`${alias}.tsv_${l.code}`)}`,
     query: tsquery(query, form, { config: l.config }),
   }));
 }
 
-type HitRow = {
+export type HitRow = {
   entity_id: string;
   kind: string;
   slug: string;
@@ -51,7 +52,7 @@ type VectorRow = (HitRow | { entity_id: null }) & {
   more?: boolean;
 };
 
-function toHit(r: HitRow): Hit {
+export function toHit(r: HitRow): Hit {
   return {
     entityId: r.entity_id,
     kind: r.kind,
@@ -81,11 +82,23 @@ export interface GraphLegInput {
   readonly db: Sql;
   readonly query: string;
   readonly kinds?: readonly string[];
+  /**
+   * One more predicate over the entity row (alias `e`), ANDed into every leg.
+   * The vector leg applies it as it does `kinds`, after its nearest cut, so a
+   * narrow filter can leave the list short (`VectorSide.incomplete`).
+   */
+  readonly filter?: Fragment;
 }
 
 function kindFilterOf(kinds: readonly string[] | undefined) {
   const k = JSON.stringify(kinds ?? []);
   return sql`(jsonb_array_length(${k}::text::jsonb) = 0 OR e.kind IN (SELECT jsonb_array_elements_text(${k}::text::jsonb)))`;
+}
+
+/** A live entity (alias `e`) that passes the run's kinds and filter. */
+export function liveEntity(ctx: Pick<GraphLegInput, "kinds" | "filter">): Fragment {
+  const live = sql`e.archived_at IS NULL AND ${kindFilterOf(ctx.kinds)}`;
+  return ctx.filter ? sql`${live} AND (${ctx.filter})` : live;
 }
 
 /** A lexical leg's side: the form that ran (`any` is the weaker signal). */
@@ -123,7 +136,7 @@ export function entityLexicalLeg(
       select: sql`e.id AS entity_id, e.kind, e.slug, e.name`,
       from: sql`${trusted(E)} e`,
       documents: documents(spec, "e", form, ctx.query),
-      where: sql`e.archived_at IS NULL AND ${kindFilterOf(ctx.kinds)}`,
+      where: liveEntity(ctx),
       rankAs: "score",
       tiebreak: sql`e.id`,
       limit: take,
@@ -144,7 +157,7 @@ export function passageLexicalLeg(
       select: sql`e.id AS entity_id, e.kind, e.slug, e.name, c.idx, c.text, c.char_start, c.char_end`,
       from: sql`${trusted(C)} c JOIN ${trusted(E)} e ON e.id = c.entity_id`,
       documents: documents(spec, "c", form, ctx.query),
-      where: sql`e.archived_at IS NULL AND ${kindFilterOf(ctx.kinds)}`,
+      where: liveEntity(ctx),
       rankAs: "score",
       tiebreak: sql`e.id, c.idx`,
       limit: take,
@@ -177,8 +190,8 @@ export interface VectorSide {
 
 export interface VectorLegOptions {
   /**
-   * How many nearest vectors to take before the chunk, archive and kind
-   * filters, given the rows wanted: an integer of at least `take`. Default
+   * How many nearest vectors to take before the chunk, archive, kind
+   * and `filter` tests, given the rows wanted: an integer of at least `take`. Default
    * `take * 4`. Those filters run after the cut, so a narrow kind filter or
    * many archived or stale rows can leave the list short, with or without an
    * index; the side's `incomplete` says when. On an HNSW index the scan
@@ -186,9 +199,10 @@ export interface VectorLegOptions {
    * and the model filter runs on those: set it at least this high for the
    * leg's role or database, turn on pgvector's iterative scan to go past it,
    * and give a table that holds two models an index per model. `kinds` is the
-   * run's kind filter, so only filtered searches need to pay for a larger cut.
+   * run's kind filter and `filtered` says it has a `filter`, so only those
+   * searches need to pay for a larger cut.
    */
-  readonly candidates?: (take: number, kinds?: readonly string[]) => number;
+  readonly candidates?: (take: number, kinds?: readonly string[], filtered?: boolean) => number;
 }
 
 /**
@@ -196,7 +210,7 @@ export interface VectorLegOptions {
  * the nearest `candidates(take)` vectors of the embedder's model from the
  * embeddings table alone (so an HNSW index on the halfvec column can serve
  * it), then keeps those whose chunk is current and whose entity is live and
- * of the run's kinds, nearest first. Does not run (null) without an embedder. An embedder whose width is not the graph's
+ * of the run's kinds and passes its filter, nearest first. Does not run (null) without an embedder. An embedder whose width is not the graph's
  * throws when the leg runs (after any earlier stages, before the embed call),
  * not when it is built. A failed embed is reported to `onEmbedError` and answers an empty list
  * with `queryEmbedded: false` and the error as `embedError`, so the lexical legs still answer.
@@ -221,7 +235,7 @@ export function vectorLeg(
         );
       }
       // Before the embed call, which costs money.
-      const want = candidates(take, ctx.kinds);
+      const want = candidates(take, ctx.kinds, ctx.filter !== undefined);
       if (!Number.isInteger(want) || want < take) {
         throw new RangeError(
           `vectorLeg: candidates(${take}) must be an integer of at least ${take}, got ${want}`,
@@ -262,7 +276,7 @@ export function vectorLeg(
     FROM n
     JOIN ${trusted(C)} c ON c.entity_id = n.entity_id AND c.idx = n.idx AND c.chunk_hash = n.embedded_hash
     JOIN ${trusted(E)} e ON e.id = n.entity_id
-   WHERE e.archived_at IS NULL AND ${kindFilterOf(ctx.kinds)}
+   WHERE ${liveEntity(ctx)}
    ORDER BY n.distance, e.id, c.idx
    LIMIT ${take}
 )
@@ -313,8 +327,8 @@ const ALL_CHUNKS = 2_147_483_647;
  * description; their active edges of the given types pool the live entities
  * at the other end, newest edge first; the pool is ranked by its best passage
  * for the query, and linked documents that do not match follow without a
- * passage and with score 0. The run's `kinds` filters the documents, never
- * the pages. Kinds and edge types are checked when the leg is built.
+ * passage and with score 0. The run's `kinds` and `filter` apply to the
+ * documents, never the pages. Kinds and edge types are checked when the leg is built.
  */
 export function graphPoolLeg(
   input: GraphSpec,
@@ -336,7 +350,7 @@ export function graphPoolLeg(
   const matchPages = entityLexicalLeg(spec, o.lexical);
   const pageKindList = JSON.stringify(pageKinds);
   const liveDocument = (ctx: GraphLegInput) =>
-    sql`e.archived_at IS NULL AND ${kindFilterOf(ctx.kinds)}
+    sql`${liveEntity(ctx)}
       AND e.kind NOT IN (SELECT jsonb_array_elements_text(${pageKindList}::text::jsonb))`;
   const ends = {
     source: { page: trusted("source_id"), doc: trusted("target_id") },
@@ -358,7 +372,7 @@ export function graphPoolLeg(
 
   return entityPoolLeg<GraphLegInput, Hit>({
     pages: async (ctx, take) => {
-      const found = await matchPages.run({ ...ctx, kinds: pageKinds }, take);
+      const found = await matchPages.run({ db: ctx.db, query: ctx.query, kinds: pageKinds }, take);
       return (found?.rows ?? []).map((h) => h.entityId);
     },
     links: async (ctx, pageIds, perPage) => {
