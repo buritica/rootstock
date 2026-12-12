@@ -50,6 +50,17 @@ export {
   tsqueryAnyOfLexemes,
 } from "./lexical.ts";
 export {
+  type EntityPoolLegInput,
+  entityPoolLeg,
+  type Pooled,
+  type PooledLinksInput,
+  type PoolLimits,
+  type PoolLink,
+  type PoolLinkTable,
+  type PoolSide,
+  pooledLinks,
+} from "./pool-leg.ts";
+export {
   type Fused,
   type RankedList,
   type RrfOptions,

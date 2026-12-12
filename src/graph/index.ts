@@ -11,6 +11,9 @@ export { defaultEmbedTable } from "./embed-table.ts";
 export {
   entityLexicalLeg,
   type GraphLegInput,
+  type GraphPoolLegOptions,
+  type GraphPoolLink,
+  graphPoolLeg,
   type LexicalSide,
   passageLexicalLeg,
   type VectorSide,

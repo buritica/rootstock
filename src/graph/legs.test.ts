@@ -2,7 +2,13 @@ import { describe, expect, test } from "bun:test";
 import type { Sql } from "../db/index.ts";
 import { runLegs, searchPipeline } from "../retrieval/index.ts";
 import type { Embedder } from "./chunks.ts";
-import { entityLexicalLeg, type GraphLegInput, passageLexicalLeg, vectorLeg } from "./legs.ts";
+import {
+  entityLexicalLeg,
+  type GraphLegInput,
+  graphPoolLeg,
+  passageLexicalLeg,
+  vectorLeg,
+} from "./legs.ts";
 import { search } from "./read.ts";
 import { type GraphSpec, graphSpec } from "./schema.ts";
 import { defineVocabulary } from "./vocabulary.ts";
@@ -290,4 +296,21 @@ describe("built-in legs read the query from the run's ctx", () => {
       expect(events.find((e) => e.kind === "embed")).toEqual({ kind: "embed", texts: [query] });
     }
   });
+});
+
+// What the statements answer is pool-leg.pg.ts's; here, what is refused before any runs.
+test("graphPoolLeg refuses a spec the graph does not have, when it is built", () => {
+  const links = [{ relType: "ABOUT", pageIs: "target" }] as const;
+  expect(() => graphPoolLeg(spec, { pageKinds: ["person"], links })).not.toThrow();
+  expect(() => graphPoolLeg(spec, { pageKinds: [], links })).toThrow(/at least one page kind/);
+  expect(() => graphPoolLeg(spec, { pageKinds: ["person"], links: [] })).toThrow(
+    /at least one link/,
+  );
+  expect(() => graphPoolLeg(spec, { pageKinds: ["persn"], links })).toThrow(/unknown kind "persn"/);
+  expect(() =>
+    graphPoolLeg(spec, { pageKinds: ["person"], links: [{ relType: "NOPE", pageIs: "source" }] }),
+  ).toThrow(/unknown edge type "NOPE"/);
+  expect(() => graphPoolLeg(spec, { pageKinds: ["person"], links, limits: { pages: 0 } })).toThrow(
+    /limits.pages must be a positive integer/,
+  );
 });

@@ -15,6 +15,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import type { Sql } from "../db/index.ts";
 import type { Embedder } from "../graph/chunks.ts";
+import type { GraphLegInput } from "../graph/legs.ts";
 import { contextPack, neighborhood } from "../graph/neighborhood.ts";
 import {
   type Citation,
@@ -25,6 +26,7 @@ import {
   RESOLVE_CANDIDATES,
   readEntity,
   resolve,
+  type SearchResult,
   search,
 } from "../graph/read.ts";
 import { type GraphSpec, table } from "../graph/schema.ts";
@@ -34,8 +36,12 @@ import {
   type DocumentPolicy,
   type DocumentTextRow,
   documentText,
+  type Leg,
+  type LegSide,
+  type LegStrategy,
   pageOf,
   pickDocuments,
+  runLegs,
   sql,
   trusted,
 } from "../retrieval/index.ts";
@@ -134,10 +140,16 @@ export interface PackDeps {
 /** Pipeline strategies for search: the open steps. Order: rewrite, legs, filter, fuse, rerank. */
 export interface SearchStrategies {
   rewrite?(query: string, app: Readonly<Record<string, unknown>>): string;
+  /**
+   * More ranked lists, by name. A plain list reports `truncated: false`; a
+   * `Leg` (`{ items, truncated }`) reports its own cut. `core` carries the
+   * call's kind filter: a leg that ignores it answers kinds nobody asked for.
+   */
   extraLegs?(
     query: string,
     app: Readonly<Record<string, unknown>>,
-  ): Promise<Readonly<Record<string, readonly Hit[]>>>;
+    core: { readonly kinds?: readonly string[] },
+  ): Promise<Readonly<Record<string, readonly Hit[] | Leg<Hit>>>>;
   filter?(hit: Hit, app: Readonly<Record<string, unknown>>): boolean;
   rerank?(query: string, fused: readonly Hit[]): Promise<readonly Hit[]>;
 }
@@ -181,6 +193,34 @@ const notFound = (d: PackDeps) => env(d, [], [], {}, []);
 /** The legs `search` itself runs; an extension's extra legs take other names. */
 const CORE_LEGS: readonly string[] = ["entities", "passages", "vector"];
 
+/**
+ * One leg over the pack's database as search's `extraLegs` strategy, which
+ * has no database handle of its own. Made for the pooling leg
+ * (`graphPoolLeg`), and any leg on `GraphLegInput` whose rows are hits works.
+ * The list is cut to `limit` and says whether it was; it is fused, filtered
+ * and cited like every other leg. A leg that did not run adds no list.
+ * Fields a row has beyond `Hit` (`pooledFrom`) are in this leg's list; the
+ * fused list has them only for a document no earlier leg found. The leg runs
+ * after the core legs, and its error fails the search.
+ */
+export function poolExtraLeg(
+  db: Sql,
+  leg: LegStrategy<GraphLegInput, Hit, LegSide>,
+  o: { readonly name?: string; readonly limit: number },
+): NonNullable<SearchStrategies["extraLegs"]> {
+  const name = o.name ?? "entity_pool";
+  if (CORE_LEGS.includes(name)) throw new Error(`poolExtraLeg: "${name}" is a core leg`);
+  if (name === "citations") throw new Error('poolExtraLeg: "citations" is the citation cut\'s key');
+  if (!/^[a-z_]\w*$/i.test(name)) throw new Error(`poolExtraLeg: bad name "${name}"`);
+  if (!Number.isInteger(o.limit) || o.limit < 1)
+    throw new Error(`poolExtraLeg: limit must be a positive integer, got ${o.limit}`);
+  return async (query, _app, { kinds }) => {
+    const ctx: GraphLegInput = { db, query, ...(kinds ? { kinds } : {}) };
+    const answer = (await runLegs(ctx, { [name]: leg }, { limit: o.limit }))[name];
+    return answer ? { [name]: { items: answer.items, truncated: answer.truncated } } : {};
+  };
+}
+
 // --- the plain functions -----------------------------------------------------
 
 /** Refuses an app leg whose name is a core leg's, or a key `truncated` keeps for something else. */
@@ -197,6 +237,23 @@ function checkExtraLegs(names: readonly string[], core: object, documents: boole
   }
 }
 
+/** The core lists and the extension's, under names of their own, each with its cut. */
+function withExtraLegs(
+  d: PackDeps,
+  core: SearchResult,
+  extra: Awaited<ReturnType<NonNullable<SearchStrategies["extraLegs"]>>>,
+) {
+  checkExtraLegs(Object.keys(extra), core.legs, Boolean(d.documents));
+  const legs: Record<string, readonly Hit[]> = { ...core.legs };
+  const truncated: Record<string, boolean> = { ...core.truncated };
+  for (const [k, leg] of Object.entries(extra)) {
+    const answer = "items" in leg ? leg : { items: leg, truncated: false };
+    legs[k] = answer.items;
+    truncated[k] = answer.truncated;
+  }
+  return { legs, truncated };
+}
+
 export async function searchTool(
   d: PackDeps,
   input: { query: string; kinds?: string[]; limit?: number },
@@ -211,9 +268,10 @@ export async function searchTool(
     ...(d.onEmbedError ? { onEmbedError: d.onEmbedError } : {}),
     ...(input.kinds ? { kinds: input.kinds } : {}),
   });
-  const extra = strategies.extraLegs ? await strategies.extraLegs(query, app) : {};
-  checkExtraLegs(Object.keys(extra), r.legs, Boolean(d.documents));
-  const legs: Record<string, readonly Hit[]> = { ...r.legs, ...extra };
+  const extra = strategies.extraLegs
+    ? await strategies.extraLegs(query, app, input.kinds ? { kinds: input.kinds } : {})
+    : {};
+  const { legs, truncated } = withExtraLegs(d, r, extra);
   if (strategies.filter) {
     const keep = strategies.filter;
     for (const k of Object.keys(legs)) legs[k] = (legs[k] ?? []).filter((h) => keep(h, app));
@@ -223,8 +281,6 @@ export async function searchTool(
   const docs = d.documents ? await documentsFor(d, d.documents, fused) : null;
   // Fused hits are cited first, so a citation cap falls on the legs' tail.
   const ids = [...new Set([...fused, ...Object.values(legs).flat()].map((h) => h.entityId))];
-  const truncated: Record<string, boolean> = { ...r.truncated };
-  for (const k of Object.keys(extra)) truncated[k] ??= false;
   if (docs) truncated.documents = docs.cut;
   return {
     query,
