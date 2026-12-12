@@ -177,7 +177,8 @@ export interface PooledLinksInput {
  * page: one `UNION ALL` arm per table, each ranked by its own `orderBy`.
  * Orders of different tables are not comparable, so a page with links in
  * several takes them in turn: each table's first link, then each table's
- * second. Rows are counted, not documents: a table with several rows per page
+ * second. A document in several tables takes one place, its first. Within one
+ * table rows are counted, not documents: a table with several rows per page
  * and document should be grouped in `table`.
  */
 export function pooledLinks(input: PooledLinksInput): Fragment {
@@ -196,9 +197,12 @@ export function pooledLinks(input: PooledLinksInput): Fragment {
    WHERE ${l.docColumn} IS NOT NULL${l.where ? sql` AND (${l.where})` : sql``}`,
   );
   return sql`SELECT p."pageId", p."docId" FROM (
-  SELECT a.*, row_number() OVER (PARTITION BY a."pageId" ORDER BY a.n, a.arm) AS place FROM (
+  SELECT d.*, row_number() OVER (PARTITION BY d."pageId" ORDER BY d.n, d.arm) AS place FROM (
+  SELECT DISTINCT ON (a."pageId", a."docId") a.* FROM (
   ${join(arms, "\n  UNION ALL\n  ")}
   ) a WHERE a.n <= ${perPage}::int
+   ORDER BY a."pageId", a."docId", a.n, a.arm
+  ) d
 ) p WHERE p.place <= ${perPage}::int
  ORDER BY p."pageId", p.place`;
 }

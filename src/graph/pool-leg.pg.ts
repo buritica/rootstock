@@ -148,6 +148,16 @@ describe("pooledLinks", () => {
       "2:d",
     ]);
   });
+
+  test("a document linked by two tables spends one place under the cap", async () => {
+    // Both answer c, b, a: counted twice, c and b would leave a no room.
+    expect(await run({ links: [mentions, mentions], perPage: 3 })).toEqual([
+      "1:c",
+      "1:b",
+      "1:a",
+      "2:d",
+    ]);
+  });
 });
 
 describe("graphPoolLeg", () => {
