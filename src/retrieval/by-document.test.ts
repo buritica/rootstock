@@ -70,6 +70,15 @@ describe("perDocument", () => {
     expect(() => perDocument(hnsw, { doc, cap: 0 })).toThrow(/cap must be/);
   });
 
+  test("a wrapped leg that says it is incomplete is believed", async () => {
+    const leg = (incomplete: boolean): LegStrategy<object, Row, { incomplete: boolean }> => ({
+      run: async () => ({ rows: [r("a"), r("b")], side: { incomplete } }),
+    });
+    expect((await perDocument(leg(true), { doc }).run({}, 3))?.side.incomplete).toBe(true);
+    expect((await perDocument(leg(false), { doc }).run({}, 3))?.side.incomplete).toBe(false);
+    expect((await perDocument(leg(true), { doc }).run({}, 2))?.side.incomplete).toBe(false);
+  });
+
   test("a row without its document is refused, not folded into one document", async () => {
     const noDoc = (_row: Row) => undefined as never;
     const leg: LegStrategy<object, Row, string> = {

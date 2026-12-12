@@ -7,6 +7,7 @@ import {
   type GraphLegInput,
   graphPoolLeg,
   passageLexicalLeg,
+  type VectorLegOptions,
   vectorLeg,
 } from "./legs.ts";
 import { search } from "./read.ts";
@@ -27,12 +28,17 @@ const spec: GraphSpec = graphSpec({
 
 type Kind = "entities" | "passages" | "coverage" | "vector";
 type Event =
-  | { readonly kind: Kind; readonly form: "all" | "any" | null; readonly params: unknown[] }
+  | {
+      readonly kind: Kind;
+      readonly form: "all" | "any" | null;
+      readonly text: string;
+      readonly params: unknown[];
+    }
   | { readonly kind: "embed"; readonly texts: readonly string[] };
 
 function classify(text: string): Kind {
+  if (text.includes("<=>")) return "vector";
   if (text.includes("count(*)")) return "coverage";
-  if (text.includes('"chunk_embeddings"')) return "vector";
   if (text.includes('"chunks"')) return "passages";
   if (text.includes('"entities"')) return "entities";
   throw new Error(`unexpected statement: ${text}`);
@@ -43,22 +49,28 @@ interface FakeOptions {
   readonly rows?: Partial<Record<"entities" | "passages" | "vector", number>>;
   /** Legs whose `all` form answers nothing, so `all-then-any` falls back. */
   readonly emptyAll?: readonly ("entities" | "passages")[];
+  /** What the vector statement says it looked at, and whether the table holds more. */
+  readonly returned?: number;
+  readonly more?: boolean;
 }
 
 function fakeDb(log: Event[], o: FakeOptions = {}): Sql {
   const unsafe = async (text: string, params: readonly unknown[] = []) => {
     const kind = classify(text);
     const form = kind === "entities" || kind === "passages" ? lexicalForm(text) : null;
-    log.push({ kind, form, params: [...params] });
+    log.push({ kind, form, text, params: [...params] });
     if (kind === "coverage") return [{ chunks: 7, embedded: 5 }];
     if (form === "all" && o.emptyAll?.includes(kind as "entities" | "passages")) return [];
     const n = o.rows?.[kind] ?? 1;
+    const counts = { returned: o.returned ?? n, more: o.more ?? false };
+    if (kind === "vector" && n === 0) return [{ entity_id: null, ...counts }];
     return Array.from({ length: n }, (_, i) => ({
       entity_id: `${kind}-${i}`,
       kind: "tool",
       slug: `${kind}-${i}`,
       name: `${kind} ${i}`,
       score: 1 - i / 10,
+      ...(kind === "vector" ? counts : {}),
       ...(kind === "entities" ? {} : { idx: i, text: `t${i}`, char_start: 0, char_end: 2 }),
     }));
   };
@@ -313,4 +325,74 @@ test("graphPoolLeg refuses a spec the graph does not have, when it is built", ()
   expect(() => graphPoolLeg(spec, { pageKinds: ["person"], links, limits: { pages: 0 } })).toThrow(
     /limits.pages must be a positive integer/,
   );
+});
+
+describe("vectorLeg: statement shape", () => {
+  const sent = async (take: number, options?: VectorLegOptions) => {
+    const log: Event[] = [];
+    const leg = vectorLeg(spec, embedderOf(log), undefined, options);
+    await leg.run({ db: fakeDb(log), query: "q" }, take);
+    const [statement] = statements(log);
+    if (!statement) throw new Error("the leg sent no statement");
+    return statement;
+  };
+
+  test("orders the embeddings table alone by distance, and joins chunks and entities after the cut", async () => {
+    const { text, params } = await sent(11);
+    const inner = text.slice(text.indexOf("MATERIALIZED (") + 14, text.indexOf("), hits AS"));
+    // The inner scan names no other table and orders by distance alone, so an index can serve it.
+    expect(inner).toContain('"chunk_embeddings" v');
+    expect(inner).not.toContain('"chunks"');
+    expect(inner).not.toContain('"entities"');
+    expect(inner).toMatch(/ORDER BY v\.embedding <=> \$\d+::halfvec\n LIMIT \$4$/);
+    expect(params[3]).toBe(44);
+    // Filters and the tiebreak sit outside, after the cut.
+    const outer = text.slice(text.indexOf("), hits AS"));
+    expect(outer).toContain("e.archived_at IS NULL");
+    expect(outer).toContain("ORDER BY n.distance, e.id, c.idx");
+    expect(outer).toMatch(/LIMIT \$7\n/);
+    expect(params[6]).toBe(11);
+    expect(params).toContain("fake-model");
+  });
+
+  test("candidates sets the inner limit and is checked", async () => {
+    expect((await sent(5, { candidates: (t) => t + 100 })).params[3]).toBe(105);
+    const log: Event[] = [];
+    for (const bad of [2, 5.5, Number.NaN]) {
+      const leg = vectorLeg(spec, embedderOf(log), undefined, { candidates: () => bad });
+      await expect(leg.run({ db: fakeDb(log), query: "q" }, 5)).rejects.toThrow(/candidates\(5\)/);
+    }
+    expect(log).toEqual([]); // refused before the paid embed
+  });
+
+  test("the side carries the counts, also for an empty list", async () => {
+    const db = fakeDb([], { rows: { vector: 0 }, returned: 19, more: true });
+    const out = await vectorLeg(spec, embedderOf([])).run({ db, query: "q" }, 5);
+    expect(out?.rows).toEqual([]);
+    expect(out?.side).toEqual({ queryEmbedded: true, incomplete: true, asked: 20, returned: 19 });
+  });
+
+  test("candidates is told the run's kinds", async () => {
+    const log: Event[] = [];
+    const candidates = (take: number, kinds?: readonly string[]) => take * (kinds ? 50 : 4);
+    const leg = vectorLeg(spec, embedderOf(log), undefined, { candidates });
+    const plain = await leg.run({ db: fakeDb(log), query: "q" }, 5);
+    const narrow = await leg.run({ db: fakeDb(log), query: "q", kinds: ["event"] }, 5);
+    expect([plain?.side.asked, narrow?.side.asked]).toEqual([20, 250]);
+  });
+
+  test("search says truncated.vector when the nearest vectors ran out, and takes candidates", async () => {
+    const log: Event[] = [];
+    const db = fakeDb(log, { rows: { vector: 0 }, more: true });
+    const embedder = embedderOf(log);
+    const r = await search(db, spec, "q", { limit: 3, embedder, candidates: () => 99 });
+    expect(r.legs.vector).toEqual([]);
+    expect(r.truncated.vector).toBe(true);
+    expect(statements(log).at(-1)?.params[3]).toBe(99);
+    const whole = await search(fakeDb(log, { rows: { vector: 0 } }), spec, "q", {
+      limit: 3,
+      embedder,
+    });
+    expect(whole.truncated.vector).toBe(false);
+  });
 });

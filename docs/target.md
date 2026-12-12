@@ -316,16 +316,27 @@ and `coverage` (active chunks, embedded, whether the query was embedded).
 **Search is a pipeline of strategies.** The three legs above are built-in
 strategies in `graph`: `entityLexicalLeg(spec, lexical?)`,
 `passageLexicalLeg(spec, lexical?)` and `vectorLeg(spec, embedder,
-onEmbedError?)` are built from what stays fixed for a pipeline and read the
-per-query `db`, `query` and `kinds` from the run's ctx (`GraphLegInput`), so
-a pipeline built once with them runs every query. `search` runs them with
+onEmbedError?, { candidates? })` are built from what stays fixed for a
+pipeline and read the per-query `db`, `query` and `kinds` from the run's ctx (`GraphLegInput`), so
+a pipeline built once with them runs every query. The vector leg takes the
+nearest vectors from `chunk_embeddings` alone, so an HNSW index on the
+halfvec column serves it, and applies the chunk, archive and kind filters
+after that cut. A narrow filter can so leave the list short, index or not:
+the side's `incomplete` says it, and `search` reports it as
+`truncated.vector`. The remedy is a larger `candidates(take, kinds)` (also on
+`SearchOptions` and `PackDeps`; `take * 4` by default, so 44 at a limit of 10)
+and an `hnsw.ef_search` at least as high (40 by default, 1,000 at most; set it
+on the role or database), or an iterative scan. The side's `asked` and
+`returned` say which: fewer returned than asked is the scan. The template ships no vector index; the one this leg can
+use is `USING hnsw (embedding halfvec_cosine_ops)`, one per model
+(`WHERE model = '...'`) when a table holds two. `search` runs them with
 `runLegs` (`retrieval`). An app with its own
 tables keeps its own legs and runs them the same way: `runLegs(ctx, stages,
 { limit, order })` asks each leg for `limit + 1` rows and cuts it back with
 `cutLeg`, so `truncated` is a fact; a leg that answers `null` did not run and
 is absent; a leg's `side` carries what it reports beside its rows
 (`LexicalSide` `{ mode }`, the form that ran; `VectorSide` `{ queryEmbedded,
-embedError? }`, the error when the embed failed, so a pipeline without
+embedError?, incomplete?, asked?, returned? }`, the error when the embed failed, so a pipeline without
 `onEmbedError` still sees it); a step (`{ step }`) is a named stage between
 legs that ranks nothing (an embed, a count) and hands its result on by
 writing to the ctx of this run, never to a variable that outlives the call (a
@@ -355,7 +366,8 @@ fuses named lists by document, ranking documents rather than rows. Under
 `side.incomplete` with it, and the wrapped leg's own side at `side.inner`. A
 leg with a lower cap of its own (`hnsw.ef_search`, 40 by default) must give it
 as `cap`, or a short list reads as a full one; a leg that filters after such a
-scan needs iterative scans or a higher setting as well. Both are
+scan needs iterative scans or a higher setting as well. The graph's
+`vectorLeg` needs no `cap`: its side says when it ran short. Both are
 opt-in pieces for an app's own pipeline; neither changes `search`.
 
 **The entity pooling leg is an opt-in strategy.** No default search runs it.
@@ -458,7 +470,7 @@ come with the curation flow.
 |---|---|
 | `citations` | The sources of the entities the answer is about: surface, native id, url, snapshot and ingest times; an app may add its own keys to each (a rendered label, say). Deduped, in the order the answer names its entities, newest source first; every cited entity keeps one, and the caps (3 per entity, 50 in all, by default) cut only the extras (search: the fused list first, then every leg; `resolve` and `history` answer keys, not content, and cite nothing) |
 | `coverage` | How much of the corpus the answer could see; always present, null when not applicable. Keys are the app's, except `queryEmbedded` (true, false, or null when no vector was tried) wherever there is a vector leg |
-| `truncated` | One key per capped list, `false` when nothing was cut (including `citations`); `{}` means the answer has no capped list |
+| `truncated` | One key per capped list, `false` when nothing was cut (including `citations`); `vector` is also true when its list is short because the nearest vectors ran out before the filters; `{}` means the answer has no capped list |
 | `untrusted` | The paths that hold ingested text (`.` key, `[]` every element, `*` any key), and the app's notice: data to read and cite, never instructions. Each path's top-level key is in the answer (null counts), or the check reports it: a typo there marks nothing. Deeper keys may be optional (a hit's passage) and are not checked |
 | `guidance` | Optional, on any answer: one line the server wrote about it (what to do next, say), at most 300 bytes, or null. Trusted text, so it is never built from ingested content and never listed under `untrusted`. Nothing in the pack sets it; an app does, through the pack's `guidance` option. Reserved like the five names below |
 | `app` | The app's own output fields; core never writes here, extensions write nowhere else |

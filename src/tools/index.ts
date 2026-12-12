@@ -26,11 +26,13 @@ import {
   RESOLVE_CANDIDATES,
   readEntity,
   resolve,
+  type SearchOptions,
   type SearchResult,
   search,
 } from "../graph/read.ts";
 import { type GraphSpec, table } from "../graph/schema.ts";
 import { sha256Hex } from "../hash/index.ts";
+import { saysIncomplete } from "../retrieval/by-document.ts";
 import {
   checkDocumentPolicy,
   type DocumentPolicy,
@@ -128,6 +130,8 @@ export interface PackDeps {
   readonly embedder: Embedder | null;
   /** Hears a query the search could not embed (it answers lexically); log it. */
   readonly onEmbedError?: (error: unknown) => void;
+  /** Nearest vectors `search` takes before its filters (`SearchOptions.candidates`). */
+  readonly candidates?: SearchOptions["candidates"];
   readonly limits: {
     readonly searchMax: number;
     readonly bodyMaxChars: number;
@@ -225,7 +229,8 @@ const CORE_LEGS: readonly string[] = ["entities", "passages", "vector"];
  * One leg over the pack's database as search's `extraLegs` strategy, which
  * has no database handle of its own. Made for the pooling leg
  * (`graphPoolLeg`), and any leg on `GraphLegInput` whose rows are hits works.
- * The list is cut to `limit` and says whether it was; it is fused, filtered
+ * The list is cut to `limit` and says whether it was, or whether the leg's
+ * side calls it incomplete (`vectorLeg`, `perDocument`); it is fused, filtered
  * and cited like every other leg. A leg that did not run adds no list.
  * Fields a row has beyond `Hit` (`pooledFrom`) are in this leg's list; the
  * fused list has them only for a document no earlier leg found. The leg runs
@@ -245,7 +250,9 @@ export function poolExtraLeg(
   return async (query, _app, { kinds }) => {
     const ctx: GraphLegInput = { db, query, ...(kinds ? { kinds } : {}) };
     const answer = (await runLegs(ctx, { [name]: leg }, { limit: o.limit }))[name];
-    return answer ? { [name]: { items: answer.items, truncated: answer.truncated } } : {};
+    if (!answer) return {};
+    const truncated = answer.truncated || saysIncomplete(answer.side);
+    return { [name]: { items: answer.items, truncated } };
   };
 }
 
@@ -294,6 +301,7 @@ export async function searchTool(
     limit,
     embedder: d.embedder,
     ...(d.onEmbedError ? { onEmbedError: d.onEmbedError } : {}),
+    ...(d.candidates ? { candidates: d.candidates } : {}),
     ...(input.kinds ? { kinds: input.kinds } : {}),
   });
   const extra = strategies.extraLegs

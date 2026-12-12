@@ -434,6 +434,13 @@ describe("poolExtraLeg", () => {
     expect(seen).toEqual([{ db, query: "q", kinds: ["artifact"] }]);
   });
 
+  test("a short list whose leg says it is incomplete is reported as truncated", async () => {
+    const leg = { run: async () => ({ rows: [hit("a")], side: { incomplete: true } }) };
+    const extraLegs = poolExtraLeg(db, leg, { limit: 2 });
+    const r = await searchTool({ ...deps, sql: db }, { query: "q" }, { extraLegs });
+    expect(r.truncated.entity_pool).toBe(true);
+  });
+
   test("an uncut list reports false, under the app's name; a leg that did not run adds none", async () => {
     const search = (rows: readonly Hit[] | null) =>
       searchTool(

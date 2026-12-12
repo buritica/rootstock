@@ -45,6 +45,12 @@ type HitRow = {
   char_end?: number | null;
 };
 
+/** A vector hit beside the counts every row repeats; null hit columns when nothing matched. */
+type VectorRow = (HitRow | { entity_id: null }) & {
+  returned?: number;
+  more?: boolean;
+};
+
 function toHit(r: HitRow): Hit {
   return {
     entityId: r.entity_id,
@@ -154,11 +160,43 @@ export function passageLexicalLeg(
 export interface VectorSide {
   readonly queryEmbedded: boolean;
   readonly embedError?: unknown;
+  /**
+   * True when the list is short and the table holds more of the model's
+   * vectors than the leg looked at, so matches may be missing: the cut
+   * (`candidates`) or the index scan (`hnsw.ef_search`, dead entries, another
+   * model's vectors, an iterative scan's budget) ran out before the filters.
+   * `returned` below `asked` points at the scan, equal to it at `candidates`.
+   * All three are absent when the query was not embedded.
+   */
+  readonly incomplete?: boolean;
+  /** Nearest vectors asked for before the filters: what `candidates` answered. */
+  readonly asked?: number;
+  /** Nearest vectors the scan gave. */
+  readonly returned?: number;
+}
+
+export interface VectorLegOptions {
+  /**
+   * How many nearest vectors to take before the chunk, archive and kind
+   * filters, given the rows wanted: an integer of at least `take`. Default
+   * `take * 4`. Those filters run after the cut, so a narrow kind filter or
+   * many archived or stale rows can leave the list short, with or without an
+   * index; the side's `incomplete` says when. On an HNSW index the scan
+   * returns at most `hnsw.ef_search` rows (40 unless raised, 1,000 at most),
+   * and the model filter runs on those: set it at least this high for the
+   * leg's role or database, turn on pgvector's iterative scan to go past it,
+   * and give a table that holds two models an index per model. `kinds` is the
+   * run's kind filter, so only filtered searches need to pay for a larger cut.
+   */
+  readonly candidates?: (take: number, kinds?: readonly string[]) => number;
 }
 
 /**
- * Built-in leg: chunks nearest the query's vector (target tables). Does not
- * run (null) without an embedder. An embedder whose width is not the graph's
+ * Built-in leg: chunks nearest the query's vector (target tables). It takes
+ * the nearest `candidates(take)` vectors of the embedder's model from the
+ * embeddings table alone (so an HNSW index on the halfvec column can serve
+ * it), then keeps those whose chunk is current and whose entity is live and
+ * of the run's kinds, nearest first. Does not run (null) without an embedder. An embedder whose width is not the graph's
  * throws when the leg runs (after any earlier stages, before the embed call),
  * not when it is built. A failed embed is reported to `onEmbedError` and answers an empty list
  * with `queryEmbedded: false` and the error as `embedError`, so the lexical legs still answer.
@@ -167,8 +205,10 @@ export function vectorLeg(
   input: GraphSpec,
   embedder: Embedder | null,
   onEmbedError?: (error: unknown) => void,
+  options?: VectorLegOptions,
 ): LegStrategy<GraphLegInput, Hit, VectorSide> {
   const spec = graphSpec(input);
+  const candidates = options?.candidates ?? ((take: number) => take * 4);
   const E = table(spec, "entities");
   const C = table(spec, "chunks");
   const V = table(spec, "chunk_embeddings");
@@ -178,6 +218,13 @@ export function vectorLeg(
       if (embedder.dims !== spec.dims) {
         throw new Error(
           `search: embedder ${embedder.model} has ${embedder.dims} dims, the graph ${spec.dims}`,
+        );
+      }
+      // Before the embed call, which costs money.
+      const want = candidates(take, ctx.kinds);
+      if (!Number.isInteger(want) || want < take) {
+        throw new RangeError(
+          `vectorLeg: candidates(${take}) must be an integer of at least ${take}, got ${want}`,
         );
       }
       let vec: readonly number[] | undefined;
@@ -190,22 +237,47 @@ export function vectorLeg(
         onEmbedError?.(error);
         return { rows: [], side: { queryEmbedded: false, embedError: error } };
       }
-      const f = vectorRanked({
-        select: sql`e.id AS entity_id, e.kind, e.slug, e.name, c.idx, c.text, c.char_start, c.char_end`,
-        from: sql`${trusted(V)} v JOIN ${trusted(C)} c ON c.entity_id = v.entity_id AND c.idx = v.idx
-            AND c.chunk_hash = v.embedded_hash
-           JOIN ${trusted(E)} e ON e.id = v.entity_id`,
+      // Nearest first, on the embeddings table alone, so the planner can
+      // walk the vector index and stop at the limit; chunks and entities are
+      // joined after the cut. Joining them first hides the index: the planner
+      // then scores every vector and sorts.
+      const nearest = vectorRanked({
+        select: sql`v.entity_id, v.idx, v.embedded_hash`,
+        from: sql`${trusted(V)} v`,
         column: sql`v.embedding`,
         vector: vec,
         cast: "halfvec",
-        where: sql`v.model = ${embedder.model} AND e.archived_at IS NULL AND ${kindFilterOf(ctx.kinds)}`,
-        score: "similarity",
-        scoreAs: "score",
-        tiebreak: sql`e.id, c.idx`,
-        limit: take,
+        where: sql`v.model = ${embedder.model}`,
+        score: "distance",
+        scoreAs: "distance",
+        limit: want,
       });
-      const rows = await ctx.db.unsafe<HitRow>(f.text, f.params);
-      return { rows: rows.map(toHit), side: { queryEmbedded: true } };
+      // One row always comes back, so a list with no hits still says how many
+      // vectors it looked at. `more` is asked of the table, only for a short
+      // list: no setting says what an index scan skipped.
+      // Ordered by distance, not by score: a zero vector's NaN stays last.
+      const f = sql`WITH n AS MATERIALIZED (${nearest}), hits AS (
+  SELECT e.id AS entity_id, e.kind, e.slug, e.name, c.idx, c.text, c.char_start, c.char_end,
+         n.distance, (1 - n.distance)::float8 AS score
+    FROM n
+    JOIN ${trusted(C)} c ON c.entity_id = n.entity_id AND c.idx = n.idx AND c.chunk_hash = n.embedded_hash
+    JOIN ${trusted(E)} e ON e.id = n.entity_id
+   WHERE e.archived_at IS NULL AND ${kindFilterOf(ctx.kinds)}
+   ORDER BY n.distance, e.id, c.idx
+   LIMIT ${take}
+)
+SELECT h.*, l.returned,
+       CASE WHEN l.kept < ${take} THEN l.returned < (SELECT count(*) FROM (
+         SELECT 1 FROM ${trusted(V)} v WHERE v.model = ${embedder.model} LIMIT ${want + 1}) held)
+            ELSE false END AS more
+  FROM (SELECT (SELECT count(*) FROM n)::int AS returned, (SELECT count(*) FROM hits) AS kept) l
+  LEFT JOIN hits h ON true
+ ORDER BY h.distance, h.entity_id, h.idx`;
+      const answer = await ctx.db.unsafe<VectorRow>(f.text, f.params);
+      const rows = answer.filter((r): r is VectorRow & HitRow => r.entity_id !== null);
+      const { returned = 0, more = false } = answer[0] ?? {};
+      const side = { queryEmbedded: true, incomplete: more, asked: want, returned };
+      return { rows: rows.map(toHit), side };
     },
   };
 }

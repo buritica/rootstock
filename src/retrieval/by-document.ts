@@ -16,7 +16,8 @@ export interface PerDocumentSide<S> {
    * False is proof of a full list only for a leg that returns every row it is
    * asked for, or up to a `cap` it was given. A leg that filters after a
    * capped scan (an HNSW scan with a `where`) returns fewer rows than its cap
-   * and reads as finished: turn on iterative scans or raise the setting.
+   * and reads as finished: turn on iterative scans or raise the setting. A
+   * leg whose own side says `incomplete: true` is believed.
    */
   readonly incomplete: boolean;
   /** Rows asked of the wrapped leg. */
@@ -37,8 +38,9 @@ export interface PerDocumentOptions<Row> {
    */
   readonly fetch?: (take: number) => number;
   /**
-   * The most rows the leg can return, when it has a ceiling of its own: a
-   * vector leg on an HNSW index stops at its scan's candidate setting
+   * The most rows the leg can return, when it has a ceiling of its own and
+   * its side does not say so (`vectorLeg` does: leave `cap` out there). A
+   * plain vector statement on an HNSW index stops at its scan's candidate setting
    * (`hnsw.ef_search`, 40 unless raised), which a `limit` of 10 already passes
    * (44). The leg is never asked for more, and filling the cap counts as a
    * full over-fetch, so `incomplete` can tell. It may be below `take`.
@@ -63,6 +65,10 @@ function documentOf<Row>(caller: string, doc: (row: Row) => string): (row: Row) 
     return key;
   };
 }
+
+/** Whether a leg's side says rows may be missing (`vectorLeg`, `perDocument`). */
+export const saysIncomplete = <S>(side: S): boolean =>
+  typeof side === "object" && side !== null && "incomplete" in side && side.incomplete === true;
 
 /**
  * Wraps a leg so its list holds at most `perDocument` rows per document, in
@@ -106,7 +112,7 @@ export function perDocument<Ctx, Row, Side>(
         rows.push(row);
       }
       const returned = answer.rows.length;
-      const incomplete = returned >= asked && rows.length < take;
+      const incomplete = (returned >= asked || saysIncomplete(answer.side)) && rows.length < take;
       return { rows, side: { inner: answer.side, incomplete, asked, returned } };
     },
   };
