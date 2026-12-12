@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { fakeTime } from "../serve/fakes.test-support.ts";
-import { moves, type RerankCandidate, rerank, type Scorer } from "./rerank.ts";
+import {
+  moves,
+  RERANK_DEFAULT_DEPTH,
+  RERANK_DEFAULT_TIMEOUT_MS,
+  type RerankCandidate,
+  type RerankCombineInput,
+  rerank,
+  type Scorer,
+} from "./rerank.ts";
 
 interface Hit {
   readonly id: string;
@@ -63,7 +71,7 @@ describe("rerank", () => {
   });
 
   test("combine gets the raw score and both ranks, and decides the order", async () => {
-    const seen: unknown[] = [];
+    const seen: RerankCombineInput[] = [];
     const { opts } = base(byTable({ a: 0.2, b: 0.9, c: 0.5 }));
     const r = await rerank(hits("a", "b", "c"), {
       ...opts,
@@ -97,9 +105,9 @@ describe("rerank", () => {
 
     test("a scorer that throws synchronously: scorer_error", async () => {
       const boom = new Error("sync");
-      const { opts } = base((() => {
+      const { opts } = base(() => {
         throw boom;
-      }) as unknown as Scorer);
+      });
       const r = await rerank(input, opts);
       expect(r.items).toBe(input);
       expect(r.outcome).toMatchObject({ applied: false, reason: "scorer_error", error: boom });
@@ -113,7 +121,7 @@ describe("rerank", () => {
       ["a string", [1, "2", 3]],
       ["not an array", { 0: 1 }],
     ])("bad scores (%s): bad_scores", async (_label, scores) => {
-      const { opts } = base((async () => scores) as unknown as Scorer);
+      const { opts } = base((async () => scores) as Scorer);
       const r = await rerank(input, opts);
       expect(r.items).toBe(input);
       expect(r.outcome).toMatchObject({ applied: false, reason: "bad_scores" });
@@ -129,7 +137,7 @@ describe("rerank", () => {
 
     test("the deadline wins against a scorer that ignores its signal, and aborts that signal", async () => {
       let signal: AbortSignal | undefined;
-      let rejectLate: ((e: unknown) => void) | undefined;
+      let rejectLate: ((e: Error) => void) | undefined;
       const { time, opts } = base((_q, _cs, s) => {
         signal = s;
         return new Promise((_resolve, reject) => {
@@ -141,7 +149,9 @@ describe("rerank", () => {
       expect(signal?.aborted).toBe(false);
       time.advance(1);
       const r = await pending;
-      expect(signal?.aborted).toBe(true);
+      expect(signal?.reason).toMatchObject({
+        message: expect.stringContaining("1500 ms deadline"),
+      });
       expect(r.items).toBe(input);
       expect(r.outcome).toMatchObject({ applied: false, reason: "timeout", ms: 1500 });
       expect(time.pending()).toBe(0);
@@ -158,12 +168,23 @@ describe("rerank", () => {
         return new Promise(() => {});
       });
       const pending = rerank(input, { ...opts, signal: caller.signal });
-      caller.abort(new Error("request deadline"));
+      const why = new Error("request deadline");
+      caller.abort(why);
       const r = await pending;
-      expect(signal?.aborted).toBe(true);
+      expect(signal?.reason).toBe(why);
       expect(r.items).toBe(input);
       expect(r.outcome).toMatchObject({ applied: false, reason: "aborted" });
       expect(time.pending()).toBe(0);
+    });
+
+    test("an abort raised while the scorer is being called still counts", async () => {
+      const caller = new AbortController();
+      const { opts } = base(() => {
+        caller.abort();
+        return new Promise(() => {});
+      });
+      const r = await rerank(input, { ...opts, signal: caller.signal });
+      expect(r.outcome).toMatchObject({ applied: false, reason: "aborted" });
     });
 
     test("a signal already aborted never calls the scorer", async () => {
@@ -178,10 +199,46 @@ describe("rerank", () => {
     });
   });
 
-  test("a scorer that finishes in time cancels the deadline timer", async () => {
-    const { time, opts } = base(byTable({ a: 1 }));
-    await rerank(hits("a"), opts);
+  test("a scorer that finishes in time leaves no timer and no abort listener", async () => {
+    let signal: AbortSignal | undefined;
+    const caller = new AbortController();
+    const { time, opts } = base(async (_q, cs, s) => {
+      signal = s;
+      return cs.map(() => 1);
+    });
+    await rerank(hits("a"), { ...opts, signal: caller.signal });
     expect(time.pending()).toBe(0);
+    const settled = signal?.reason;
+    caller.abort(new Error("after the fact"));
+    expect(signal?.reason).toBe(settled);
+  });
+
+  test("defaults: the query goes through, 100 items are scored, the deadline is 1,500 ms", async () => {
+    let asked: { query: string; n: number } | undefined;
+    const { time, opts } = base((query, cs) => {
+      asked = { query, n: cs.length };
+      return new Promise(() => {});
+    });
+    const many = hits(...Array.from({ length: RERANK_DEFAULT_DEPTH + 1 }, (_, i) => `h${i}`));
+    const pending = rerank(many, opts);
+    expect(asked).toEqual({ query: "q", n: 100 });
+    time.advance(RERANK_DEFAULT_TIMEOUT_MS);
+    expect((await pending).outcome).toMatchObject({ reason: "timeout", ms: 1500 });
+  });
+
+  test("ms is measured on the default monotonic clock when none is given", async () => {
+    const { time } = base(byTable({}));
+    const r = await rerank(hits("a"), {
+      query: "q",
+      candidate,
+      timers: time,
+      scorer: async () => {
+        await Bun.sleep(5);
+        return [1];
+      },
+    });
+    expect(r.outcome.ms).toBeGreaterThan(0);
+    expect(r.outcome.ms).toBeLessThan(5000);
   });
 
   test("refuses a bad depth or timeout before scoring", async () => {
@@ -211,5 +268,6 @@ describe("moves", () => {
   test("an unchanged list has no moves; n of 0 has none", () => {
     expect(moves(["a", "b"], ["a", "b"], 2)).toEqual([]);
     expect(moves(["a", "b"], ["b", "a"], 0)).toEqual([]);
+    expect(moves(["a", "b"], ["b", "a"], -1)).toEqual([]);
   });
 });

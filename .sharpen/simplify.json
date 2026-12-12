@@ -5,6 +5,16 @@
       "path": "src/source/drive/paced-model.ts",
       "metric": "any_unknown",
       "reason": "isModelRateLimit and the onTransient hook take a caught value, which TypeScript types as unknown (pacedRetry's classifyError and onTransient pass it as unknown); there is no narrower honest type for a thrown value."
+    },
+    {
+      "path": "src/rerank/rerank.ts",
+      "metric": "any_unknown",
+      "reason": "The error a scorer throws or rejects with is carried to the caller as it was thrown (RerankOutcome.error); TypeScript types a thrown value as unknown and there is no narrower honest type."
+    },
+    {
+      "path": "src/rerank/scorers/http.ts",
+      "metric": "any_unknown",
+      "reason": "teiScores is the validator of a parsed HTTP body: the answer and each rank's fields are unknown until it has checked them."
     }
   ]
 }

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { RerankCandidate } from "../rerank.ts";
-import { httpReranker, RerankHttpError, teiScores } from "./http.ts";
+import { httpReranker, RerankHttpError, TEI_DEFAULT_MAX_BATCH, teiScores } from "./http.ts";
 
 const cands = (n: number): RerankCandidate[] =>
   Array.from({ length: n }, (_, i) => ({ id: `d${i}`, text: `passage ${i}` }));
@@ -21,7 +21,7 @@ function teiServer(seen: Seen[], status = 200) {
       .map((t: string, index: number) => ({ index, score: Number(t.split(" ")[1]) / 100 }))
       .sort((a: { score: number }, b: { score: number }) => b.score - a.score);
     return Response.json(ranks);
-  }) as unknown as typeof fetch;
+  }) as typeof fetch;
 }
 
 describe("httpReranker, tei shape", () => {
@@ -53,6 +53,9 @@ describe("httpReranker, tei shape", () => {
     const scores = await scorer("q", cands(70), new AbortController().signal);
     expect(seen.map((s) => s.body.texts.length)).toEqual([32, 32, 6]);
     expect(scores).toEqual(Array.from({ length: 70 }, (_, i) => i / 100));
+    seen.length = 0;
+    await scorer("q", cands(2 * TEI_DEFAULT_MAX_BATCH), new AbortController().signal);
+    expect(seen).toHaveLength(2); // an exact multiple sends no empty batch
   });
 
   test("sends truncate and raw_scores only when set", async () => {
@@ -66,6 +69,32 @@ describe("httpReranker, tei shape", () => {
     });
     await scorer("q", cands(1), new AbortController().signal);
     expect(seen[0]?.body).toMatchObject({ truncate: true, raw_scores: false });
+    const off = httpReranker({ fetch: teiServer(seen), shape: "tei", url: "u", truncate: false });
+    await off("q", cands(1), new AbortController().signal);
+    expect(seen[1]?.body).toEqual({ query: "q", texts: ["passage 0"], truncate: false });
+  });
+
+  test.each([
+    ["4 by default", undefined, 4],
+    ["what is asked for", 2, 2],
+  ])("requests in flight: %s", async (_label, concurrency, expected) => {
+    let inFlight = 0;
+    let peak = 0;
+    const slow = (async (_url: string) => {
+      peak = Math.max(peak, ++inFlight);
+      await Bun.sleep(1);
+      inFlight--;
+      return Response.json([{ index: 0, score: 1 }]);
+    }) as typeof fetch;
+    const scorer = httpReranker({
+      fetch: slow,
+      shape: "tei",
+      url: "u",
+      maxBatch: 1,
+      ...(concurrency === undefined ? {} : { concurrency }),
+    });
+    await scorer("q", cands(8), new AbortController().signal);
+    expect(peak).toBe(expected);
   });
 
   test("no candidates, no request", async () => {
@@ -83,12 +112,23 @@ describe("httpReranker, tei shape", () => {
     expect(err.message).toContain("Batch size error");
   });
 
+  test("an error body that cannot be read still reports the status", async () => {
+    const broken = (async (_url: string) => {
+      const body = new ReadableStream({ start: (c) => c.error(new Error("reset")) });
+      return new Response(body, { status: 502 });
+    }) as typeof fetch;
+    const scorer = httpReranker({ fetch: broken, shape: "tei", url: "u" });
+    const err = await scorer("q", cands(1), new AbortController().signal).catch((e) => e);
+    expect(err).toBeInstanceOf(RerankHttpError);
+    expect(err.status).toBe(502);
+  });
+
   test("hands the signal to fetch, and an aborted signal sends nothing more", async () => {
     let signal: AbortSignal | undefined | null;
     const fetchFn = (async (_u: string, init: RequestInit) => {
       signal = init.signal;
       return Response.json([{ index: 0, score: 1 }]);
-    }) as unknown as typeof fetch;
+    }) as typeof fetch;
     const controller = new AbortController();
     await httpReranker({ fetch: fetchFn, shape: "tei", url: "u" })(
       "q",
@@ -111,6 +151,12 @@ describe("httpReranker, tei shape", () => {
     expect(() => httpReranker({ fetch: f, shape: "tei", url: "u", concurrency: 0 })).toThrow(
       /concurrency/,
     );
+    expect(() => httpReranker({ fetch: f, shape: "tei", url: "u", maxBatch: 1.5 })).toThrow(
+      /maxBatch/,
+    );
+    expect(() => httpReranker({ fetch: f, shape: "tei", url: "u", concurrency: 1.5 })).toThrow(
+      /concurrency/,
+    );
   });
 });
 
@@ -127,13 +173,17 @@ describe("teiScores (the TEI /rerank response fixture)", () => {
 
   test.each([
     ["not an array", { results: [] }, 1],
-    ["an index out of range", [{ index: 2, score: 1 }], 1],
+    ["an index one past the end", [{ index: 1, score: 1 }], 1],
+    ["a negative index", [{ index: -1, score: 1 }], 1],
+    ["a fractional index", [{ index: 0.5, score: 1 }], 1],
+    ["a null rank", [null], 1],
     ["a missing index", [{ index: 0, score: 1 }], 2],
     [
       "a repeated index",
       [
         { index: 0, score: 1 },
         { index: 0, score: 2 },
+        { index: 1, score: 3 },
       ],
       2,
     ],

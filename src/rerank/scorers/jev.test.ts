@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import type { JevAnswer, JevCallOptions, JevClient, JevQuestion } from "../../llm/jev.ts";
+import {
+  type JevAnswer,
+  type JevCallOptions,
+  type JevClient,
+  type JevQuestion,
+  noul,
+} from "../../llm/jev.ts";
 import type { RerankCandidate } from "../rerank.ts";
 import { JEV_RELEVANCE_QUESTION, jevScorer } from "./jev.ts";
 
@@ -7,7 +13,7 @@ const cands = (...texts: string[]): RerankCandidate[] =>
   texts.map((text, i) => ({ id: `d${i}`, text }));
 
 interface Call {
-  state: unknown;
+  state: { query: string; passage: string };
   questions: Record<string, JevQuestion>;
   options: JevCallOptions | undefined;
 }
@@ -17,8 +23,9 @@ function fakeJev(answer: (passage: string, attempt: number) => JevAnswer, calls:
   const attempts = new Map<string, number>();
   const client: JevClient = {
     async evaluate(state, questions, options) {
-      calls.push({ state, questions, options });
-      const passage = (state as { passage: string }).passage;
+      const pair = state as Call["state"];
+      calls.push({ state: pair, questions, options });
+      const { passage } = pair;
       const attempt = (attempts.get(passage) ?? 0) + 1;
       attempts.set(passage, attempt);
       const a = answer(passage, attempt);
@@ -62,6 +69,21 @@ describe("jevScorer", () => {
       model: "small",
       abortSignal: controller.signal,
     });
+  });
+
+  test("asks the app's own question when given one", async () => {
+    const calls: Call[] = [];
+    const question = noul("Is it about invoices?");
+    const scorer = jevScorer({ jev: fakeJev(() => yes(1), calls), question });
+    await scorer("q", cands("a"), new AbortController().signal);
+    expect(calls[0]?.questions).toEqual({ relevant: question });
+  });
+
+  test("refuses an answer of another type", async () => {
+    const jev = fakeJev(() => ({ type: "score", score: 1 }) as JevAnswer);
+    await expect(jevScorer({ jev })("q", cands("a"), new AbortController().signal)).rejects.toThrow(
+      /of type score/,
+    );
   });
 
   test("asks a failed pair once more: a thrown call or an error answer", async () => {
@@ -116,5 +138,8 @@ describe("jevScorer", () => {
 
   test("refuses a bad concurrency at build time", () => {
     expect(() => jevScorer({ jev: fakeJev(() => yes(1)), concurrency: 0 })).toThrow(/concurrency/);
+    expect(() => jevScorer({ jev: fakeJev(() => yes(1)), concurrency: 1.5 })).toThrow(
+      /concurrency/,
+    );
   });
 });

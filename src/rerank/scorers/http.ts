@@ -63,7 +63,6 @@ export function httpReranker(o: HttpRerankerOptions): Scorer {
     );
   }
   return async (query, candidates, signal) => {
-    if (candidates.length === 0) return [];
     const batches: (readonly RerankCandidate[])[] = [];
     for (let i = 0; i < candidates.length; i += maxBatch) {
       batches.push(candidates.slice(i, i + maxBatch));
@@ -76,13 +75,20 @@ export function httpReranker(o: HttpRerankerOptions): Scorer {
   };
 }
 
+interface TeiRequest {
+  query: string;
+  texts: string[];
+  truncate?: boolean;
+  raw_scores?: boolean;
+}
+
 async function teiBatch(
   o: HttpRerankerOptions,
   query: string,
   batch: readonly RerankCandidate[],
   signal: AbortSignal,
 ): Promise<number[]> {
-  const body: Record<string, unknown> = { query, texts: batch.map((c) => c.text) };
+  const body: TeiRequest = { query, texts: batch.map((c) => c.text) };
   if (o.truncate !== undefined) body.truncate = o.truncate;
   if (o.rawScores !== undefined) body.raw_scores = o.rawScores;
   const res = await o.fetch(o.url, {
@@ -108,8 +114,7 @@ export function teiScores(json: unknown, expected: number): number[] {
   }
   const scores = new Array<number | undefined>(expected).fill(undefined);
   for (const rank of json) {
-    const index = (rank as { index?: unknown } | null)?.index;
-    const score = (rank as { score?: unknown } | null)?.score;
+    const { index, score } = (rank ?? {}) as { index?: unknown; score?: unknown };
     if (!Number.isInteger(index) || (index as number) < 0 || (index as number) >= expected) {
       throw new RerankHttpError(`rootstock httpReranker: tei rank has index ${String(index)}`);
     }

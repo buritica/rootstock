@@ -2,6 +2,7 @@
 // reordered by one injected scorer, with the scores. No tables, no model
 // client, no logging: the scorer, the clock and the timers are the caller's.
 
+import { raceDeadline } from "../serve/deadline.ts";
 import type { Timers } from "../serve/types.ts";
 
 /** What the scorer sees of one item: an id the caller can trace, and the text to score. */
@@ -159,7 +160,7 @@ function cmp(a: number | undefined, b: number | undefined): number {
   return (a as number) - (b as number);
 }
 
-function badScores(scores: unknown, expected: number): string | undefined {
+function badScores(scores: readonly number[], expected: number): string | undefined {
   if (!Array.isArray(scores)) return `scorer returned ${typeof scores}, not an array`;
   if (scores.length !== expected) {
     return `scorer returned ${scores.length} scores for ${expected} candidates`;
@@ -175,44 +176,33 @@ async function scoreWithin<T>(
   timeoutMs: number,
 ): Promise<Settled> {
   const controller = new AbortController();
-  let cancelTimer: (() => void) | undefined;
-  let onAbort: (() => void) | undefined;
-  let work: Promise<readonly number[]>;
+  const { signal } = o;
+  const aborted = Promise.withResolvers<Settled>();
+  const onAbort = () => {
+    aborted.resolve({ kind: "aborted" });
+    controller.abort(signal?.reason);
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+  // Async, so a scorer that throws before its first await settles like one
+  // that rejects. Both outcomes are handled here, so a settlement after the
+  // race is lost is swallowed.
+  const run = async () => o.scorer(o.query, candidates, controller.signal);
+  const scored = run().then<Settled, Settled>(
+    (value) => ({ kind: "scores", value }),
+    (error: unknown) => ({ kind: "error", error }),
+  );
   try {
-    work = Promise.resolve(o.scorer(o.query, candidates, controller.signal));
-  } catch (error) {
-    return { kind: "error", error };
-  }
-  // The race may be won by the deadline or the abort: the scorer's own
-  // settlement after that must not surface as an unhandled rejection.
-  work.catch(() => {});
-  try {
-    return await Promise.race<Settled>([
-      work.then(
-        (value) => ({ kind: "scores", value }),
-        (error: unknown) => ({ kind: "error", error }),
-      ),
-      new Promise<Settled>((resolve) => {
-        cancelTimer = o.timers.set(timeoutMs, () => {
-          controller.abort(
-            new Error(`rootstock rerank: scorer passed its ${timeoutMs} ms deadline`),
-          );
-          resolve({ kind: "timeout" });
-        });
-      }),
-      new Promise<Settled>((resolve) => {
-        const signal = o.signal;
-        if (signal === undefined) return;
-        onAbort = () => {
-          controller.abort(signal.reason);
-          resolve({ kind: "aborted" });
-        };
-        signal.addEventListener("abort", onAbort, { once: true });
-      }),
-    ]);
+    const raced = await raceDeadline(
+      o.timers,
+      timeoutMs,
+      Promise.race([scored, aborted.promise]),
+      () => {
+        controller.abort(new Error(`rootstock rerank: scorer passed its ${timeoutMs} ms deadline`));
+      },
+    );
+    return raced === "timeout" ? { kind: "timeout" } : raced.value;
   } finally {
-    cancelTimer?.();
-    if (onAbort !== undefined) o.signal?.removeEventListener("abort", onAbort);
+    signal?.removeEventListener("abort", onAbort);
   }
 }
 
