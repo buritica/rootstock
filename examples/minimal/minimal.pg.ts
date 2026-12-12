@@ -384,6 +384,14 @@ describe("day one", () => {
     );
     expect(tight.documents).toEqual([]);
     expect(tight.truncated.documents).toBe(true);
+    // Its `truncated` key is taken, so an extra leg cannot use the name.
+    await expect(
+      searchTool(
+        packDeps(tx, c),
+        { query: "ventilation" },
+        { extraLegs: async () => ({ documents: [] }) },
+      ),
+    ).rejects.toThrow(/extra leg "documents"/);
     // Off by default: no documents field at all.
     const { documents: _off, ...plain } = packDeps(tx, c);
     expect("documents" in (await searchTool(plain, { query: "ventilation" }))).toBe(false);

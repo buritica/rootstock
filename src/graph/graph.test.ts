@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import type { Sql } from "../db/index.ts";
 import { paragraphChunker } from "./chunks.ts";
-import { fuse, type Hit } from "./read.ts";
+import { fuse, type Hit, readEntity } from "./read.ts";
 import { defineVocabulary } from "./vocabulary.ts";
 
 const hit = (entityId: string, passage?: string): Hit => ({
@@ -58,6 +59,33 @@ describe("paragraphChunker", () => {
     ]);
     expect(c.cut("  \n\n \n")).toEqual([]);
     for (const p of c.cut("x".repeat(50))) expect(p.text.length).toBeLessThanOrEqual(12);
+  });
+});
+
+describe("readEntity", () => {
+  test("refuses a bad body window before it reaches the SQL", async () => {
+    const spec = {
+      schema: "t",
+      vocabulary: defineVocabulary({ kinds: [], edges: [], surfaces: ["notes"] }),
+      languages: [{ code: "en", config: "english" }],
+      dims: 4,
+    };
+    const unsafe = () => Promise.reject(new Error("queried"));
+    const read = (offset: number, maxChars: number) =>
+      readEntity(
+        { unsafe } as unknown as Sql,
+        spec,
+        { id: "x" },
+        { bodyWindow: { offset, maxChars } },
+      );
+    for (const [offset, maxChars] of [
+      [-1, 10],
+      [0.5, 10],
+      [0, 0],
+      [0, Number.NaN],
+    ] as const)
+      await expect(read(offset, maxChars)).rejects.toThrow(/bad bodyWindow/);
+    await expect(read(0, 10)).rejects.toThrow("queried");
   });
 });
 

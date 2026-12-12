@@ -94,7 +94,7 @@ export const DESCRIPTIONS: Readonly<Record<ToolName, string>> = Object.freeze({
 
 /** Added to search's description when the pack hands back whole documents (`PackDeps.documents`). */
 export const DOCUMENTS_NOTE =
-  " `documents` holds short results whole and the top results in full, in rank order: read them there before calling read.";
+  " `documents` holds the text of short results and of the top results, in rank order: read it there before calling read. One with `whole` false is cut: pass its `nextOffset` as read's `offset` to read on.";
 
 /** The hash of a set of descriptions, logged with every eval run so a description change shows. */
 export function descriptionsVersion(d: Readonly<Record<string, string>>): string {
@@ -122,9 +122,9 @@ export interface PackDeps {
    * Whole documents in search answers (off by default): a fused hit whose
    * body is at most `wholeBelowChars` comes back whole in `documents`, the
    * first `fullTopN` fused hits come back too (a long body as its first
-   * `limits.bodyMaxChars`, with the `offset` to read on), all within
-   * `budgetChars`. `wholeBelowChars` cannot exceed `limits.bodyMaxChars`.
-   * The public write-up that measured it used 8,000.
+   * `limits.bodyMaxChars`, with the `nextOffset` to read on), all within
+   * `budgetChars`. Set the budget: without one an answer can hold every hit's
+   * text. `wholeBelowChars` cannot exceed `limits.bodyMaxChars`.
    */
   readonly documents?: DocumentPolicy;
 }
@@ -199,6 +199,9 @@ export async function searchTool(
   for (const k of Object.keys(extra)) {
     if (Object.hasOwn(r.legs, k) || CORE_LEGS.includes(k))
       throw new Error(`search: extra leg "${k}" would replace a core leg`);
+    // `truncated` has one key per list, and the whole documents take this one.
+    if (d.documents && k === "documents")
+      throw new Error(`search: extra leg "documents" is taken while PackDeps.documents is set`);
   }
   const legs: Record<string, readonly Hit[]> = { ...r.legs, ...extra };
   if (strategies.filter) {

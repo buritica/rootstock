@@ -30,6 +30,12 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 - `read`'s body cut now happens in SQL (`substr`), not after fetching the
   whole body; the text it answers at offset 0 is the same. `read` answers a
   new `page` field. The unexported `truncateBody` helper is gone.
+- Breaking for an app that extends `read` with an input named `offset`: it is
+  a core input now, so registration refuses it; rename yours. An app that
+  `replace`s `read` should pass its own `description`, since the default one
+  now promises `page.nextOffset`.
+- With `PackDeps.documents` set, `search` refuses an extra leg named
+  `documents` (its `truncated` key is taken).
 
 ## 0.27.0 (2026-12-10)
 

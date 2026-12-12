@@ -398,7 +398,8 @@ unchanged), `search` also answers `documents`: in fused order, every hit
 whose body is at most `wholeBelowChars` whole, and the first `fullTopN` hits
 in full (a long body as its first window, with the `nextOffset` to read on),
 until `budgetChars` runs out (`truncated.documents` says one was left out).
-`wholeBelowChars` cannot exceed the window. The pieces work on an app's own
+`wholeBelowChars` cannot exceed the window, and an app's extra leg cannot be
+named `documents` while the policy is set. The pieces work on an app's own
 tables: `retrieval`'s `documentText` reads a window of any table's text by
 key, `pickDocuments` applies the policy and `pageOf` computes a page.
 
