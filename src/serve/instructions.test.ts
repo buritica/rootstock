@@ -124,6 +124,13 @@ describe("a function's result", () => {
       { reason: "threw", errorClass: "RangeError" },
     ],
     ["a promise", async () => "late", { reason: "not-a-string" }],
+    [
+      "a promise that rejects",
+      async () => {
+        throw new Error("no");
+      },
+      { reason: "not-a-string" },
+    ],
   ];
   for (const [name, instructions, line] of failures) {
     test(`${name} is not sent, is logged as an error, and the request is served`, async () => {

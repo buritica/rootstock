@@ -134,7 +134,8 @@ export function declaresContract(headers: Headers, prefix: string): string | und
 /**
  * `serve`'s `instructions` for the contract: none for a caller that declares
  * any version (its prompt has the text already), the text for every other.
- * Rendered once, so a bad option throws here.
+ * Rendered once, so a bad option throws here. Its length is checked per
+ * request (`maxInstructionBytes`), so keep a `governing` of your own short.
  */
 export function contractInstructions(
   o: ContractOptions,

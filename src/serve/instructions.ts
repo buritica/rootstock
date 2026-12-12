@@ -74,8 +74,11 @@ export function instructionsFor(
       return failed("threw", { errorClass: className(err), error: err });
     }
     if (text === undefined) return undefined;
-    // An app may hand over an async function: its promise is not a string.
-    if (typeof text !== "string") return failed("not-a-string");
+    if (typeof text !== "string") {
+      // An async function, say. Its rejection must not go unhandled: that ends the process.
+      Promise.resolve(text).catch(() => {});
+      return failed("not-a-string");
+    }
     const bytes = Buffer.byteLength(text);
     return bytes > maxBytes ? failed("too-large", { bytes, maxBytes }) : text;
   };

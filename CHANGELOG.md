@@ -15,7 +15,8 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 - `tools`: `answerContract`, one versioned text on how to answer, for a client's
   prompt or, through `contractInstructions`, `serve`'s `instructions`. Optional
   envelope fields: `guidance` (pack option, 300 bytes) and a citation's
-  `sourceDate` (`PackDeps.sourceDateOf`). All opt-in, no migration. Breaking only
+  `sourceDate` (`PackDeps.sourceDateOf`). All opt-in, no migration; but the pack's
+  output schemas name both fields, so a frozen `tools/list` changes. Breaking only
   for a tool that answers its own top-level `guidance`: rename it unless it is a
   one-line string under that size.
 - `retrieval`: `perDocument(leg, { doc, perDocument?, fetch?, cap? })` wraps any
