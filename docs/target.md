@@ -520,8 +520,10 @@ its schemas, description and answers do not change.
 Every page is cut from one ranking: each leg reads `maxDepth` rows (200 by
 default) whatever the offset, because legs read only as far as the page would
 fuse into a different order each time, and a record could come twice or never.
-Nothing is kept between calls, so pages are stable while the corpus is. Each
-leg's list, the citations and `documents` follow the page. `nextOffset` is null
+Nothing is kept between calls, so pages are stable while the corpus is, and
+each one embeds the query again. A page whose embed failed
+(`coverage.queryEmbedded: false`) is ranked by words only and can repeat or
+skip records: read it again. Each leg's list, the citations and `documents` follow the page. `nextOffset` is null
 when the list ended or reading stopped at `maxDepth`; `truncated.fused` tells
 them apart. A page past `maxDepth`, or an empty query without a filter, is an
 `isError` answer that says why; when the last page before `maxDepth` needs a

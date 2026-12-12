@@ -2,7 +2,9 @@
  * Search paging (target §7). Every page is cut from one ranking, read to
  * `maxDepth` whatever the offset: legs read only as deep as the page would
  * fuse into a different order on each page, so a record could come twice or
- * never. Stateless: pages are stable while the corpus is.
+ * never. Stateless: pages are stable while the corpus is and the query embeds.
+ * A page whose embed failed (`coverage.queryEmbedded` false) is ranked by words
+ * only, so it can repeat or skip records beside the others.
  */
 import * as z from "zod/v4";
 import type { Hit } from "../graph/index.ts";
@@ -10,12 +12,13 @@ import type { Hit } from "../graph/index.ts";
 export interface PagingOptions {
   /**
    * How many fused results can be paged through, and how many rows each leg
-   * reads on every search: 200 by default, at least `limits.searchMax`. A
+   * reads on every search: 200 by default, at least `limits.searchMax`. Each
+   * page also embeds the query again: cache it in the app's embedder. A
    * vector leg on an HNSW index returns no more than its scan finds
    * (`hnsw.ef_search`, 40 unless raised).
    */
   readonly maxDepth?: number;
-  /** The most matches `count` counts. Default 200. */
+  /** The most matches `count` reports, 200 by default. The database still finds every match first. */
   readonly countCap?: number;
 }
 
