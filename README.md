@@ -786,26 +786,14 @@ process.on("SIGTERM", async () => {
   a throttled `serve.host_refused` (reason `unroutable`); without one, the profile's 404 with the
   refusal bucket charged, even under `passUnknown`. Parse `req.url` in your
   own `fetch` with `URL.parse`, never `new URL`, for the same reason.
-- **Server instructions are opt-in and bounded** (`next`). `instructions` is
-  the text a client shows its model before any tool call, returned from
-  `initialize` and `server/discover`. Clients cut a long one (one was seen to
-  show 3,900 bytes and not 7,900), so more than `maxInstructionBytes` (3900) is
-  refused at `createMcpService`. A function gets the caller's headers, after
-  auth, on those two requests only. If it throws, or its result is too long or
-  not a string (a promise, say), the client gets none, the request is still
-  served, and `serve.instructions_failed` {reason, caller} logs it at error.
-  To serve the tool pack's answer contract:
-
-  ```ts
-  import { answerContract, contractInstructions } from "@buritica/rootstock/tools";
-
-  const contract = { prefix: "lib", form: "brief" } as const;
-  createMcpService({ ...options, instructions: contractInstructions(contract) });
-  registerGraphTools(server, { prefix: "lib", tools, deps, contract: answerContract(contract) });
-  ```
-
-  A client whose own prompt already holds `answerContract(contract).text`
-  sends its `version` in the `x-lib-answer-contract` header and gets none.
+- **Server instructions are opt-in and bounded** (`next`). `instructions` (text,
+  or a function of the caller's headers) goes out on `initialize` and
+  `server/discover`. Clients cut a long one, so more than `maxInstructionBytes`
+  (3900) is refused at `createMcpService`; a function that throws or answers
+  too much costs the client the text, never the request, and logs
+  `serve.instructions_failed` {reason, caller}. `examples/minimal` serves the
+  tool pack's answer contract this way; a client whose own prompt holds that
+  text sends its version in `x-<prefix>-answer-contract` and gets none.
 - **Limits are per process.** Buckets, concurrency groups and turn budgets
   live in memory: N instances allow N times the rate. Build the `Limits`
   object once; a fresh object per request starts every bucket full.

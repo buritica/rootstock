@@ -299,7 +299,7 @@ describe("registered tools", () => {
   });
 
   test("the pack's guidance option writes guidance; appFields cannot", async () => {
-    const seen: unknown[] = [];
+    const seen: [string, string[]][] = [];
     const read = (guidance?: () => string | null | undefined) =>
       handlerOf({
         tools: ["read"],

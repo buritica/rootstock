@@ -20,6 +20,11 @@
       "path": "src/rerank/scorers/jev.ts",
       "metric": "any_unknown",
       "reason": "JevPairError, the onRetry hook and the retry check carry a caught value as it was thrown; TypeScript types a thrown value as unknown and there is no narrower honest type."
+    },
+    {
+      "metric": "any_unknown",
+      "path": "src/serve/instructions.ts",
+      "reason": "instructionsFor reads the method of a parsed HTTP body before the MCP SDK has validated it; the body is unknown until then, as in the service's own entry."
     }
   ]
 }

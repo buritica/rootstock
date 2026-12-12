@@ -25,10 +25,9 @@ export interface InstructionOptions {
 const DEFAULT_MAX_INSTRUCTION_BYTES = 3_900;
 
 /** The two requests whose result carries the instructions. */
-const CARRIERS: readonly unknown[] = ["initialize", "server/discover"];
+const CARRIERS = ["initialize", "server/discover"];
 
-const carriesInstructions = (parsed: unknown): boolean =>
-  (Array.isArray(parsed) ? parsed : [parsed]).some((m) => CARRIERS.includes(m?.method));
+type LogFields = Parameters<LogEvent>[1];
 
 /**
  * Checks the options (throws `ERR_ROOTSTOCK_SERVE_CONFIG`) and returns what a
@@ -38,11 +37,7 @@ const carriesInstructions = (parsed: unknown): boolean =>
 export function instructionsFor(
   o: InstructionOptions,
   log: LogEvent,
-): (
-  parsed: unknown,
-  headers: Headers,
-  fields: Readonly<Record<string, unknown>>,
-) => string | undefined {
+): (parsed: unknown, headers: Headers, fields: LogFields) => string | undefined {
   const { instructions, maxInstructionBytes: maxBytes = DEFAULT_MAX_INSTRUCTION_BYTES } = o;
   if (!isPositiveInteger(maxBytes)) {
     throw configError("createMcpService", "maxInstructionBytes must be an integer > 0", maxBytes);
@@ -66,18 +61,20 @@ export function instructionsFor(
     );
   }
   return (parsed, headers, fields) => {
-    if (!carriesInstructions(parsed)) return undefined;
-    const failed = (reason: string, detail: Readonly<Record<string, unknown>> = {}) => {
+    const messages = Array.isArray(parsed) ? parsed : [parsed];
+    if (!messages.some((m) => CARRIERS.includes(m?.method))) return undefined;
+    const failed = (reason: string, detail: LogFields = {}) => {
       log("serve.instructions_failed", { ...fields, reason, ...detail });
       return undefined;
     };
-    let text: unknown;
+    let text: string | undefined;
     try {
       text = instructions({ headers });
     } catch (err) {
       return failed("threw", { errorClass: className(err), error: err });
     }
     if (text === undefined) return undefined;
+    // An app may hand over an async function: its promise is not a string.
     if (typeof text !== "string") return failed("not-a-string");
     const bytes = Buffer.byteLength(text);
     return bytes > maxBytes ? failed("too-large", { bytes, maxBytes }) : text;

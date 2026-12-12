@@ -175,12 +175,15 @@ export interface SearchStrategies {
   rerank?(query: string, fused: readonly Hit[]): Promise<readonly Hit[]>;
 }
 
+/** A tool's answer as the extension hooks see it: its own fields beside the envelope's. */
+export type ToolResult = Readonly<Record<string, unknown>>;
+
 export interface ToolExtension {
   /** Extra inputs, delivered to strategies and `appFields` as `app`. Core inputs cannot be redefined. */
   readonly inputs?: Readonly<Record<string, z.ZodType>>;
   /** Fills the envelope's `app` area. */
   readonly appFields?: (
-    result: Readonly<Record<string, unknown>>,
+    result: ToolResult,
     app: Readonly<Record<string, unknown>>,
   ) => Promise<Record<string, unknown>> | Record<string, unknown>;
   /** Search only. */
@@ -609,10 +612,7 @@ export interface PackOptions {
    * The answer's `guidance`: one line the app's server wrote for this result,
    * or null or undefined for none. Never build it from ingested text.
    */
-  readonly guidance?: (
-    tool: ToolName,
-    result: Readonly<Record<string, unknown>>,
-  ) => string | null | undefined;
+  readonly guidance?: (tool: ToolName, result: ToolResult) => string | null | undefined;
   /**
    * Hears an answer that broke the envelope; the handler still returns it.
    * Pass the app's logger in production. Without it the call fails, which is
@@ -625,6 +625,19 @@ export interface PackOptions {
    * top-level key the answer lacks, or a `guidance` that is too long.
    */
   readonly onEnvelopeViolation?: (tool: string, problems: readonly string[]) => void;
+}
+
+/** A tool's result with the parts the app adds: its `app` fields, then its `guidance`. */
+async function withAppParts(
+  o: PackOptions,
+  tool: ToolName,
+  result: ToolResult,
+  app: Parameters<NonNullable<ToolExtension["appFields"]>>[1],
+): Promise<ToolResult> {
+  const ext = o.extend?.[tool];
+  const answer = ext?.appFields ? { ...result, app: await ext.appFields(result, app) } : result;
+  const guidance = o.guidance?.(tool, answer);
+  return guidance === undefined ? answer : { ...answer, guidance };
 }
 
 type Registrar = {
@@ -703,11 +716,7 @@ export function registerGraphTools(
             ],
             isError: true,
           };
-        const extended = ext.appFields
-          ? { ...result, app: await ext.appFields(result, app) }
-          : result;
-        const guidance = o.guidance?.(tool, extended);
-        const answer = guidance === undefined ? extended : { ...extended, guidance };
+        const answer = await withAppParts(o, tool, result, app);
         const problems = checkEnvelope(answer, { tier: TIER[tool] ?? "full" });
         if (problems.length > 0) {
           if (!o.onEnvelopeViolation)

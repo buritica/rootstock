@@ -9,33 +9,15 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ### Added
 
-- `serve`: `instructions`, the MCP server's instructions, returned from both
-  `initialize` and `server/discover`: a string, or a function of the caller's
-  headers that may answer undefined for none. `maxInstructionBytes` (default
-  3900, UTF-8) bounds it, because clients cut what they show the model: a
-  longer string is refused when the service is built. A function's result that
-  is too long or not a string, or a throw, is not sent; the request is served
-  and `serve.instructions_failed` (new, in `ERROR_EVENTS`) says why. Absent:
-  no instructions, as before.
-- `tools`: the answer contract. `answerContract({ prefix, form?, governing?,
-  paging? })` renders one versioned text on how to answer from the pack's
-  results and returns `{ text, version, params }`; `version` names rootstock's
-  wording and no option moves it. `contractInstructions(o)` is that text as
-  `serve`'s `instructions`, silent for a caller that declares a version in the
-  `contractHeader(prefix)` header (`x-<prefix>-answer-contract`, read by
-  `declaresContract`). `registerGraphTools` takes `contract` and returns
-  `contractVersion`. Set `paging` only when your search can be paged or
-  reports a count.
-- `tools`: two optional envelope fields. `guidance`, one server-written line
-  of at most 300 bytes (`GUIDANCE_MAX_BYTES`), written only by the pack's new
-  `guidance(tool, result)` option. `sourceDate` on citations, filled when the
-  app passes `PackDeps.sourceDateOf`, a trusted SQL expression over the
-  entity's row (alias `e`), at the cost of one read per answer that cites.
-  Without the options no answer changes. Breaking only for a tool that already
-  answers a top-level `guidance` of another shape, over 300 bytes or listed as
-  untrusted: rename it, or pass `exemptions: { guidance }` to `checkEnvelope`
-  (the exemption does not reach tools registered through the pack). Tool
-  output schemas gain both optional fields. No migration.
+- `serve`: `instructions` (text, or a function of the caller's headers), sent on
+  `initialize` and `server/discover`, at most `maxInstructionBytes` (3900); a
+  function's bad result is not sent and logs `serve.instructions_failed` (error).
+- `tools`: `answerContract`, one versioned text on how to answer, for a client's
+  prompt or, through `contractInstructions`, `serve`'s `instructions`. Optional
+  envelope fields: `guidance` (pack option, 300 bytes) and a citation's
+  `sourceDate` (`PackDeps.sourceDateOf`). All opt-in, no migration. Breaking only
+  for a tool that answers its own top-level `guidance`: rename it unless it is a
+  one-line string under that size.
 - `retrieval`: `perDocument(leg, { doc, perDocument?, fetch?, cap? })` wraps any
   `runLegs` leg so at most `perDocument` rows (default 1) per document reach
   its list: it asks the leg for `fetch(take)` rows (default `take * 4`) and

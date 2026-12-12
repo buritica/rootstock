@@ -57,15 +57,15 @@ const build = (over: Over, profile: ServeProfile = TRANSPORT_TEXT) =>
   });
 async function ask(
   { service }: ReturnType<typeof makeService>,
-  body: unknown,
+  body: object,
   headers: Record<string, string> = {},
-): Promise<Record<string, unknown>> {
+): Promise<{ instructions?: string; serverInfo?: object }> {
   const res = await service.handle(
     mcpRequest(body, { headers: { host: "app.example.test", ...headers } }),
     {},
   );
   expect(res?.status).toBe(200);
-  const rpc = (await rpcOf(res as Response)) as { result?: Record<string, unknown> };
+  const rpc = (await rpcOf(res as Response)) as { result?: Awaited<ReturnType<typeof ask>> };
   if (!rpc.result) throw new Error(`no result: ${JSON.stringify(rpc)}`);
   return rpc.result;
 }
@@ -114,7 +114,7 @@ describe("instructions at build", () => {
 });
 
 describe("a function's result", () => {
-  const failures: [string, () => unknown, Record<string, unknown>][] = [
+  const failures: [string, () => string | Promise<string>, Record<string, string | number>][] = [
     ["too long", () => "x".repeat(11), { reason: "too-large", bytes: 11, maxBytes: 10 }],
     [
       "a throw",
