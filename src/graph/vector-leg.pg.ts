@@ -63,14 +63,15 @@ afterAll(async () => {
   await db.close();
 });
 
-const run = async (take: number, kinds?: readonly string[], candidates?: (t: number) => number) => {
-  const leg = vectorLeg(spec, embedder, undefined, candidates ? { candidates } : undefined);
-  const out = await leg.run(
+const answer = (take: number, kinds?: readonly string[], candidates?: (t: number) => number) =>
+  vectorLeg(spec, embedder, undefined, candidates ? { candidates } : {}).run(
     { db: db.transactor.sql, query: "q", ...(kinds ? { kinds } : {}) },
     take,
   );
-  return out?.rows.map((h) => h.slug) ?? [];
-};
+const run = async (...args: Parameters<typeof answer>) =>
+  (await answer(...args))?.rows.map((h) => h.slug) ?? [];
+const incomplete = async (...args: Parameters<typeof answer>) =>
+  (await answer(...args))?.side.incomplete;
 
 describe("vectorLeg", () => {
   test("nearest first; archived, stale, other-model rows are dropped", async () => {
@@ -79,6 +80,11 @@ describe("vectorLeg", () => {
 
   test("the run's kinds filter after the nearest cut", async () => {
     expect(await run(10, ["event"])).toEqual(["event"]);
+    expect(await incomplete(10, ["event"])).toBe(false);
+    // The event is fourth nearest: a cut at 3 starves the filter, and the side says so.
+    expect(await run(1, ["event"], () => 3)).toEqual([]);
+    expect(await incomplete(1, ["event"], () => 3)).toBe(true);
+    expect(await run(1, ["event"], () => 4)).toEqual(["event"]);
   });
 
   test("filters run after the cut: a tight candidate count can leave the list short", async () => {
@@ -114,10 +120,26 @@ describe("vectorLeg", () => {
     // bound. enable_seqscan off picks the index whenever the shape allows it,
     // which is what this checks (the old join-first shape never did).
     await q("SET enable_seqscan = off");
+    await q("DISCARD PLANS"); // a driver's prepared statement keeps the plan it had
     try {
       const plan = await q<{ "QUERY PLAN": string }>(`EXPLAIN (GENERIC_PLAN) ${statement}`);
       expect(plan.map((r) => r["QUERY PLAN"]).join("\n")).toContain("ce_hnsw");
+      // Rows through the index, and a scan that stops at its own ceiling.
+      expect(await run(10)).toEqual(["near", "event", "mid", "far"]);
+      await q("SET hnsw.ef_search = 3");
+      expect(await run(10, ["event"])).toEqual([]);
+      // Another model's nearer vector took one of the 3 places, which the side cannot see.
+      expect(await incomplete(10, ["event"])).toBe(false);
+      await q(`DELETE FROM ${T("chunk_embeddings")} WHERE model = 'other'`);
+      await q(`REINDEX INDEX "${sc}".ce_hnsw`);
+      expect(await run(10, ["event"])).toEqual([]);
+      expect(await incomplete(10, ["event"])).toBe(true);
+      await q("SET hnsw.iterative_scan = strict_order");
+      expect(await run(10, ["event"])).toEqual(["event"]);
+      expect(await incomplete(10, ["event"])).toBe(false);
     } finally {
+      await q("RESET hnsw.iterative_scan");
+      await q("RESET hnsw.ef_search");
       await q("RESET enable_seqscan");
     }
   });

@@ -37,8 +37,8 @@ type Event =
   | { readonly kind: "embed"; readonly texts: readonly string[] };
 
 function classify(text: string): Kind {
+  if (text.includes("<=>")) return "vector";
   if (text.includes("count(*)")) return "coverage";
-  if (text.includes('"chunk_embeddings"')) return "vector";
   if (text.includes('"chunks"')) return "passages";
   if (text.includes('"entities"')) return "entities";
   throw new Error(`unexpected statement: ${text}`);
@@ -49,6 +49,9 @@ interface FakeOptions {
   readonly rows?: Partial<Record<"entities" | "passages" | "vector", number>>;
   /** Legs whose `all` form answers nothing, so `all-then-any` falls back. */
   readonly emptyAll?: readonly ("entities" | "passages")[];
+  /** What the vector statement says it looked at, and an HNSW scan's ceiling. */
+  readonly nearest?: number;
+  readonly scanCap?: number;
 }
 
 function fakeDb(log: Event[], o: FakeOptions = {}): Sql {
@@ -59,12 +62,15 @@ function fakeDb(log: Event[], o: FakeOptions = {}): Sql {
     if (kind === "coverage") return [{ chunks: 7, embedded: 5 }];
     if (form === "all" && o.emptyAll?.includes(kind as "entities" | "passages")) return [];
     const n = o.rows?.[kind] ?? 1;
+    const counts = { nearest: o.nearest ?? n, scan_cap: o.scanCap ?? null };
+    if (kind === "vector" && n === 0) return [{ entity_id: null, ...counts }];
     return Array.from({ length: n }, (_, i) => ({
       entity_id: `${kind}-${i}`,
       kind: "tool",
       slug: `${kind}-${i}`,
       name: `${kind} ${i}`,
       score: 1 - i / 10,
+      ...(kind === "vector" ? counts : {}),
       ...(kind === "entities" ? {} : { idx: i, text: `t${i}`, char_start: 0, char_end: 2 }),
     }));
   };
@@ -322,6 +328,10 @@ test("graphPoolLeg refuses a spec the graph does not have, when it is built", ()
 });
 
 describe("vectorLeg: statement shape", () => {
+  const incomplete = async (take: number, o: FakeOptions) => {
+    const out = await vectorLeg(spec, embedderOf([])).run({ db: fakeDb([], o), query: "q" }, take);
+    return out?.side.incomplete;
+  };
   const sent = async (take: number, options?: VectorLegOptions) => {
     const log: Event[] = [];
     const leg = vectorLeg(spec, embedderOf(log), undefined, options);
@@ -333,7 +343,7 @@ describe("vectorLeg: statement shape", () => {
 
   test("orders the embeddings table alone by distance, and joins chunks and entities after the cut", async () => {
     const { text, params } = await sent(11);
-    const inner = text.slice(text.indexOf("FROM (") + 6, text.indexOf(") n"));
+    const inner = text.slice(text.indexOf("MATERIALIZED (") + 14, text.indexOf("), hits AS"));
     // The inner scan names no other table and orders by distance alone, so an index can serve it.
     expect(inner).toContain('"chunk_embeddings" v');
     expect(inner).not.toContain('"chunks"');
@@ -341,16 +351,44 @@ describe("vectorLeg: statement shape", () => {
     expect(inner).toMatch(/ORDER BY v\.embedding <=> \$\d+::halfvec\n LIMIT \$4$/);
     expect(params[3]).toBe(44);
     // Filters and the tiebreak sit outside, after the cut.
-    const outer = text.slice(text.indexOf(") n"));
+    const outer = text.slice(text.indexOf("), hits AS"));
     expect(outer).toContain("e.archived_at IS NULL");
     expect(outer).toContain("ORDER BY n.distance, e.id, c.idx");
-    expect(outer).toMatch(/LIMIT \$7$/);
+    expect(outer).toMatch(/LIMIT \$7\n/);
     expect(params[6]).toBe(11);
     expect(params).toContain("fake-model");
   });
 
   test("candidates sets the inner limit and is checked", async () => {
     expect((await sent(5, { candidates: (t) => t + 100 })).params[3]).toBe(105);
-    await expect(sent(5, { candidates: () => 2 })).rejects.toThrow(/candidates/);
+    const log: Event[] = [];
+    for (const bad of [2, 5.5, Number.NaN]) {
+      const leg = vectorLeg(spec, embedderOf(log), undefined, { candidates: () => bad });
+      await expect(leg.run({ db: fakeDb(log), query: "q" }, 5)).rejects.toThrow(/candidates\(5\)/);
+    }
+    expect(log).toEqual([]); // refused before the paid embed
+  });
+
+  test("incomplete: the list is short and the nearest vectors ran out", async () => {
+    const rows = { vector: 2 };
+    expect(await incomplete(5, { rows, nearest: 20 })).toBe(true);
+    expect(await incomplete(5, { rows, nearest: 19 })).toBe(false);
+    expect(await incomplete(2, { rows, nearest: 8 })).toBe(false);
+    expect(await incomplete(5, { rows: { vector: 0 }, nearest: 20 })).toBe(true);
+    // An HNSW scan stopped at its own ceiling, below what was asked.
+    expect(await incomplete(11, { rows, nearest: 40, scanCap: 40 })).toBe(true);
+    expect(await incomplete(11, { rows, nearest: 40 })).toBe(false);
+  });
+
+  test("search says truncated.vector when the nearest vectors ran out, and takes candidates", async () => {
+    const log: Event[] = [];
+    const db = fakeDb(log, { rows: { vector: 0 }, nearest: 99 });
+    const embedder = embedderOf(log);
+    const r = await search(db, spec, "q", { limit: 3, embedder, candidates: () => 99 });
+    expect(r.legs.vector).toEqual([]);
+    expect(r.truncated.vector).toBe(true);
+    expect(statements(log).at(-1)?.params[3]).toBe(99);
+    const enough = await search(db, spec, "q", { limit: 3, embedder, candidates: () => 100 });
+    expect(enough.truncated.vector).toBe(false);
   });
 });

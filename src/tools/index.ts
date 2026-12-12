@@ -26,6 +26,7 @@ import {
   RESOLVE_CANDIDATES,
   readEntity,
   resolve,
+  type SearchOptions,
   type SearchResult,
   search,
 } from "../graph/read.ts";
@@ -114,6 +115,8 @@ export interface PackDeps {
   readonly embedder: Embedder | null;
   /** Hears a query the search could not embed (it answers lexically); log it. */
   readonly onEmbedError?: (error: unknown) => void;
+  /** Nearest vectors `search` takes before its filters (`SearchOptions.candidates`). */
+  readonly candidates?: SearchOptions["candidates"];
   readonly limits: {
     readonly searchMax: number;
     readonly bodyMaxChars: number;
@@ -266,6 +269,7 @@ export async function searchTool(
     limit,
     embedder: d.embedder,
     ...(d.onEmbedError ? { onEmbedError: d.onEmbedError } : {}),
+    ...(d.candidates ? { candidates: d.candidates } : {}),
     ...(input.kinds ? { kinds: input.kinds } : {}),
   });
   const extra = strategies.extraLegs

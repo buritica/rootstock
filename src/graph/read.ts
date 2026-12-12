@@ -6,7 +6,13 @@
 import type { Sql } from "../db/index.ts";
 import { type LexicalForm, reciprocalRankFusion, runLegs } from "../retrieval/index.ts";
 import type { Embedder } from "./chunks.ts";
-import { entityLexicalLeg, type GraphLegInput, passageLexicalLeg, vectorLeg } from "./legs.ts";
+import {
+  entityLexicalLeg,
+  type GraphLegInput,
+  passageLexicalLeg,
+  type VectorLegOptions,
+  vectorLeg,
+} from "./legs.ts";
 import { type GraphSpec, graphSpec, table } from "./schema.ts";
 import { iso, parseJson } from "./sql.ts";
 import type { EntityKey } from "./write.ts";
@@ -53,6 +59,12 @@ export interface SearchOptions {
    * `queryEmbedded: false`. Log it: a revoked key looks exactly like this.
    */
   readonly onEmbedError?: (error: unknown) => void;
+  /**
+   * How many nearest vectors the vector leg takes before its filters
+   * (`VectorLegOptions.candidates`). Raise it when `truncated.vector` is true
+   * on a list shorter than `limit`.
+   */
+  readonly candidates?: VectorLegOptions["candidates"];
 }
 
 export interface SearchResult {
@@ -60,6 +72,10 @@ export interface SearchResult {
   readonly legs: Readonly<Record<string, readonly Hit[]>>;
   /** Reciprocal rank fusion over the legs, by entity. */
   readonly fused: readonly Hit[];
+  /**
+   * Whether a cap cut each list. `vector` is also true when the list is short
+   * because its nearest vectors ran out before the filters (`VectorSide.incomplete`).
+   */
   readonly truncated: Readonly<Record<string, boolean>>;
   /** The lexical form each lexical leg ran: `any` is the weaker signal. */
   readonly lexicalMode: Readonly<Record<string, "all" | "any">>;
@@ -121,7 +137,12 @@ export async function search(
           c.coverage = await corpusCoverage(c.db, spec, opts.embedder?.model ?? "");
         },
       },
-      vector: vectorLeg(spec, opts.embedder, opts.onEmbedError),
+      vector: vectorLeg(
+        spec,
+        opts.embedder,
+        opts.onEmbedError,
+        opts.candidates ? { candidates: opts.candidates } : {},
+      ),
     },
     { limit: opts.limit },
   );
@@ -139,7 +160,7 @@ export async function search(
   const vector = legs.vector;
   if (vector?.side.queryEmbedded) {
     lists.vector = vector.items;
-    truncated.vector = vector.truncated;
+    truncated.vector = vector.truncated || vector.side.incomplete === true;
   }
   return {
     legs: lists,

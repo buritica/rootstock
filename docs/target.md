@@ -316,20 +316,25 @@ and `coverage` (active chunks, embedded, whether the query was embedded).
 **Search is a pipeline of strategies.** The three legs above are built-in
 strategies in `graph`: `entityLexicalLeg(spec, lexical?)`,
 `passageLexicalLeg(spec, lexical?)` and `vectorLeg(spec, embedder,
-onEmbedError?, { candidates? })` are built from what stays fixed for a pipeline and read the
-per-query `db`, `query` and `kinds` from the run's ctx (`GraphLegInput`), so
+onEmbedError?, { candidates? })` are built from what stays fixed for a
+pipeline and read the per-query `db`, `query` and `kinds` from the run's ctx (`GraphLegInput`), so
 a pipeline built once with them runs every query. The vector leg takes the
 nearest vectors from `chunk_embeddings` alone, so an HNSW index on the
 halfvec column serves it, and applies the chunk, archive and kind filters
-after that cut; a narrow filter needs a larger `candidates` and a matching
-`hnsw.ef_search`. `search` runs them with
+after that cut. A narrow filter can so leave the list short, index or not:
+the side's `incomplete` says it, and `search` reports it as
+`truncated.vector`. The remedy is a larger `candidates` (also on
+`SearchOptions` and `PackDeps`) and an `hnsw.ef_search` at least as high, or
+an iterative scan. The template ships no vector index; the one this leg can
+use is `USING hnsw (embedding halfvec_cosine_ops)`, one per model
+(`WHERE model = '...'`) when a table holds two. `search` runs them with
 `runLegs` (`retrieval`). An app with its own
 tables keeps its own legs and runs them the same way: `runLegs(ctx, stages,
 { limit, order })` asks each leg for `limit + 1` rows and cuts it back with
 `cutLeg`, so `truncated` is a fact; a leg that answers `null` did not run and
 is absent; a leg's `side` carries what it reports beside its rows
 (`LexicalSide` `{ mode }`, the form that ran; `VectorSide` `{ queryEmbedded,
-embedError? }`, the error when the embed failed, so a pipeline without
+embedError?, incomplete? }`, the error when the embed failed, so a pipeline without
 `onEmbedError` still sees it); a step (`{ step }`) is a named stage between
 legs that ranks nothing (an embed, a count) and hands its result on by
 writing to the ctx of this run, never to a variable that outlives the call (a

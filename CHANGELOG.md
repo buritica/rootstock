@@ -10,12 +10,12 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 ### Changed
 
 - `graph`: `vectorLeg` (and so `search`) takes the nearest `candidates(take)`
-  vectors (new fourth argument, default `take * 4`) from `chunk_embeddings`
-  alone, then applies the chunk, archive and kind filters, so an HNSW index
-  can serve it (about 30 ms on 719k vectors; joining first took about 5 s).
-  **The filters now run after the cut:** a narrow kind filter or many archived
-  or stale rows can leave the list short, with or without an index. Raise
-  `candidates`, and `hnsw.ef_search` with it. No migration.
+  vectors (default `take * 4`) from `chunk_embeddings` alone, then filters, so
+  an HNSW index can serve it (719k vectors: about 30 ms, was 5 s). **A narrow
+  kind filter, or many archived or stale rows, can now leave the list short,
+  index or not:** the side's `incomplete` and `truncated.vector` say so. Raise
+  `candidates` (on the leg, `SearchOptions` or `PackDeps`) and
+  `hnsw.ef_search`. `perDocument` believes such a side. No migration.
 
 ### Added
 

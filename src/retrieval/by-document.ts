@@ -16,7 +16,8 @@ export interface PerDocumentSide<S> {
    * False is proof of a full list only for a leg that returns every row it is
    * asked for, or up to a `cap` it was given. A leg that filters after a
    * capped scan (an HNSW scan with a `where`) returns fewer rows than its cap
-   * and reads as finished: turn on iterative scans or raise the setting.
+   * and reads as finished: turn on iterative scans or raise the setting. A
+   * leg whose own side says `incomplete: true` is believed.
    */
   readonly incomplete: boolean;
   /** Rows asked of the wrapped leg. */
@@ -64,6 +65,10 @@ function documentOf<Row>(caller: string, doc: (row: Row) => string): (row: Row) 
   };
 }
 
+/** A leg that drops rows after a cut of its own (`vectorLeg`) returns fewer than asked and says so. */
+const saysIncomplete = <S>(side: S): boolean =>
+  typeof side === "object" && side !== null && "incomplete" in side && side.incomplete === true;
+
 /**
  * Wraps a leg so its list holds at most `perDocument` rows per document, in
  * the wrapped leg's order: it over-fetches, keeps each document's first rows,
@@ -106,7 +111,7 @@ export function perDocument<Ctx, Row, Side>(
         rows.push(row);
       }
       const returned = answer.rows.length;
-      const incomplete = returned >= asked && rows.length < take;
+      const incomplete = (returned >= asked || saysIncomplete(answer.side)) && rows.length < take;
       return { rows, side: { inner: answer.side, incomplete, asked, returned } };
     },
   };
