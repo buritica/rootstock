@@ -793,6 +793,20 @@ describe("driveConnector stamps", () => {
     expect(reads).toHaveLength(5);
   });
 
+  test("a file whose listing cannot show an edit is never stamped", async () => {
+    const { client, edit } = corpus();
+    const { store, held } = memoryStamps();
+    edit("doc", { modifiedTime: "" });
+    edit("big", { modifiedTime: "" });
+    edit("scan", { modifiedTime: "" });
+    await run(
+      driveConnector({ client, roots: [{ folderId: "r", label: "R" }], stamps: store }),
+      new Map(),
+    );
+    // The scan still lists an md5, which changes with its bytes.
+    expect([...held.keys()]).toEqual(["scan"]);
+  });
+
   test("the headings option is part of the version", async () => {
     const { client } = corpus();
     const { store } = memoryStamps();

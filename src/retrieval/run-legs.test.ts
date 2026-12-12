@@ -367,6 +367,8 @@ describe("runLegs", () => {
       {
         quick: {
           run: async () => {
+            // Past this leg's synchronous part, so the slow leg has started too.
+            await Promise.resolve();
             ac.abort(reason);
             setTimeout(releaseSlow, 5);
             return { rows: [], side: undefined };
@@ -387,6 +389,35 @@ describe("runLegs", () => {
     });
     await expect(run).rejects.toBe(reason);
     expect(events).toEqual(["slow:settled:true", "run:rejected"]);
+  });
+
+  test("an abort while a wrapper is still opening its span starts no stage", async () => {
+    for (const order of ["serial", "concurrent"] as const) {
+      const log: string[] = [];
+      const ac = new AbortController();
+      const reason = new Error("left early");
+      let openSpan = () => {};
+      const opened = new Promise<void>((r) => {
+        openSpan = r;
+      });
+      const run = runLegs(
+        {},
+        { a: leg("a", 1, log) },
+        {
+          limit: 1,
+          order,
+          signal: ac.signal,
+          around: async (_stage, fn) => {
+            await opened;
+            return fn();
+          },
+        },
+      );
+      ac.abort(reason);
+      openSpan();
+      await expect(run).rejects.toBe(reason);
+      expect(log).toEqual([]);
+    }
   });
 
   test("a signal that never fires changes nothing", async () => {

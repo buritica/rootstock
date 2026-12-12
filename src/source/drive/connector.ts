@@ -32,7 +32,8 @@
  * a stamp only when fetching the same version again cannot change its
  * record: text, `unreadable`, or a PDF with no text layer and no reader for
  * it (`scanTextless`). A Google Doc that came back with no headings is not
- * stamped, since a failed Docs read looks the same. The stamp covers the
+ * stamped, since a failed Docs read looks the same, nor is a file listed with
+ * neither `modifiedTime` nor `md5Checksum`. The stamp covers the
  * file, not the client's configuration: after adding a model reader or
  * raising a limit, clear the store so settled files are fetched once more.
  */
@@ -99,6 +100,9 @@ function recordMeta(
     ...(pageStarts === undefined ? {} : { pageStarts }),
   } satisfies DriveRecordMeta;
 }
+
+/** True when an edit to the file shows in its listing: without either fact a stamp would hold forever. */
+const isDated = (file: DriveFile) => Boolean(file.modifiedTime) || file.md5Checksum !== undefined;
 
 /** The file as listed, and the option that changes what its fetch reads, hashed (sorted-key JSON, sha256). */
 const versionOf = (file: DriveFile, headings: boolean) =>
@@ -180,7 +184,7 @@ export function driveConnector(o: DriveConnectorOptions): Connector {
         meta,
       };
       const contentHash = contentHashOf(fields);
-      if (o.stamps !== undefined && settled) {
+      if (o.stamps !== undefined && settled && isDated(file)) {
         await o.stamps.write(ref.externalId, { version: versionOf(file, headings), contentHash });
       }
       return { nativeId: ref.externalId, contentHash, ...fields };

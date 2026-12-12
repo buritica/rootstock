@@ -71,7 +71,8 @@ section becomes a release is in AGENTS.md, "Docs discipline".
   before fetch counts it `unchanged` without downloading it; the stored hash
   still decides. A stamp is written only for an outcome a refetch of the same
   version cannot change: text (except a Google Doc with no headings, which a
-  failed Docs read looks like), `unreadable`, or a text-less scan. Off by
+  failed Docs read looks like), `unreadable`, or a text-less scan; never for
+  a file listed with neither `modifiedTime` nor `md5Checksum`. Off by
   default because it needs the app's storage and lowers the run's `fetched`
   count and model reads. The stamp does not cover the client's
   configuration: clear the store after adding a reader or raising a limit.

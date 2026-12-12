@@ -117,6 +117,7 @@ async function runSerial(runs: readonly StageRun[], signal?: AbortSignal) {
       results.push(await run());
     } catch (e) {
       // A stage that failed because of the abort: the run rejects with its reason.
+      // ponytail: a stage's own failure after the abort is dropped too; log it here if an aborted run ever hides one that mattered
       signal?.throwIfAborted();
       throw e;
     }
@@ -151,6 +152,8 @@ export async function runLegs<Ctx, L extends Readonly<Record<string, Stage<Ctx>>
   const { around, signal } = opts;
   signal?.throwIfAborted();
   const runStage = async (stage: Stage<Ctx>): Promise<StageAnswer> => {
+    // Checked here, not only between stages: a wrapper may await before it calls `fn`.
+    signal?.throwIfAborted();
     if (isStep(stage)) {
       await stage.step(ctx, signal);
       return null;
