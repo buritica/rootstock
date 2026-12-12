@@ -7,6 +7,39 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+- `retrieval`: `runLegs` takes `around(stage, fn)`, a wrapper per leg and step
+  (tracing spans), and `signal`, an `AbortSignal`: already aborted, the run is
+  refused before any stage; aborted mid-run, no further stage starts, the
+  running stages get the signal as their last argument
+  (`LegStrategy.run(ctx, take, signal?)`, `StepStrategy.step(ctx, signal?)`)
+  and the run rejects with the signal's reason once they settle (it still
+  never answers while a stage it started runs). `searchPipeline` takes
+  `around`, and the function it returns takes `{ signal }` per call, passed to
+  `prepare` and `finish` too. New types `StageWrapper`, `PipelineCall`. The
+  built-in graph legs ignore the signal. Without either option nothing
+  changes.
+- `tools`: an untrusted path whose top-level key the answer lacks is now a
+  violation (`untrusted path "x.y" names "x", which the answer does not
+  have`): `checkEnvelope` and the conformance kit report it, and a registered
+  tool fails the call or tells `onEnvelopeViolation`, as for any other
+  violation. A typo there used to mark nothing untrusted, silently. Deeper
+  keys are not checked (they may be optional). Breaking for an app that lists
+  a path for a top-level field it sometimes leaves out (or sets `undefined`):
+  answer `null` instead, or list the path only when the field is there.
+- `tools`: `searchTool` refuses an extra leg named `citations` (it throws, as
+  for a core leg's name): its `truncated` key would overwrite
+  `truncated.citations`, the citation cut.
+- `tools`: `onEnvelopeViolation` is documented for what it does: it hears
+  every violation, but the SDK's output schema still fails a call whose
+  envelope fields have the wrong shape; only problems the schema cannot see
+  (a malformed or unknown untrusted path) are served. No behaviour change.
+- New subpath `severity`: `eventSeverity` and `ERROR_EVENTS`, loading no
+  package (`serve` loads the MCP SDK). `serve` and `usage` still re-export
+  both.
+- Peer range: `unpdf` is `^1.8.1 || ^2.0.0` (the calls `office-extract` makes,
+  `getDocumentProxy` and `extractText`, pass its tests on unpdf 2.1.0 and
+  2.2.3).
+
 ## 0.27.0 (2026-12-10)
 
 Search as a pipeline of strategies: rootstock runs the legs, apps supply them.

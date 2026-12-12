@@ -73,6 +73,7 @@ describe("runConformance", () => {
       bare: wire({ hits: [] }),
       image: { content: [{ type: "image" }] },
       list: { content: [{ type: "text", text: "[]" }] },
+      typo: wire({ ...answer, untrusted: { fields: ["hit[].name"], notice: "n" } }),
     };
     const call = async (tool: string) => answers[tool] ?? { isError: true };
     expect(
@@ -86,6 +87,7 @@ describe("runConformance", () => {
         { tool: "image", args: {} },
         { tool: "list", args: {} },
         { tool: "absent", args: {} },
+        { tool: "typo", args: {} },
       ]),
     ).toEqual([
       "drift: structuredContent differs from content[0]",
@@ -95,6 +97,7 @@ describe("runConformance", () => {
       "image: content[0] is not text",
       "list: content[0] is not a JSON object",
       "absent: answered isError",
+      'typo: untrusted path "hit[].name" names "hit", which the answer does not have',
     ]);
   });
 });

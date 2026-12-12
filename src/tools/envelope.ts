@@ -209,7 +209,17 @@ function checkUntrusted(answer: Answer): string[] {
   if (!Array.isArray(fields) || !fields.every((f): f is string => typeof f === "string"))
     return [...problems, "untrusted.fields is not a list of paths"];
   // Any JSON under a path is text to read (an ingested attrs tree, say), however deep.
-  for (const f of fields) if (!PATH.test(f)) problems.push(`untrusted path "${f}" is malformed`);
+  for (const f of fields) {
+    if (!PATH.test(f)) {
+      problems.push(`untrusted path "${f}" is malformed`);
+      continue;
+    }
+    // A typo in the top-level key marks nothing untrusted. Deeper keys are not
+    // checked: an optional field (a hit's passage) is absent from some answers.
+    const top = f.split(/[.[]/, 1)[0] ?? f;
+    if (!Object.hasOwn(answer, top))
+      problems.push(`untrusted path "${f}" names "${top}", which the answer does not have`);
+  }
   return problems;
 }
 

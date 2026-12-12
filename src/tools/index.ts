@@ -177,6 +177,9 @@ export async function searchTool(
   for (const k of Object.keys(extra)) {
     if (Object.hasOwn(r.legs, k) || CORE_LEGS.includes(k))
       throw new Error(`search: extra leg "${k}" would replace a core leg`);
+    // Each leg gets a key in `truncated`, where `citations` is the citation cut's.
+    if (k === "citations")
+      throw new Error('search: extra leg "citations" would collide with truncated.citations');
   }
   const legs: Record<string, readonly Hit[]> = { ...r.legs, ...extra };
   if (strategies.filter) {
@@ -423,11 +426,13 @@ export interface PackOptions {
   /**
    * Hears an answer that broke the envelope; the handler still returns it.
    * Pass the app's logger in production. Without it the call fails, which is
-   * what tests want. The MCP SDK then checks the answer against the tool's
-   * output schema, which types the envelope: a broken envelope field
-   * (citations, coverage, truncated, untrusted) still fails the call there,
-   * so only problems that schema cannot see (a malformed untrusted path, say)
-   * are served.
+   * what tests want. The listener does not make every broken answer
+   * servable: the MCP SDK then checks the answer against the tool's output
+   * schema, which types the envelope, so a wrong-shaped envelope field
+   * (citations, coverage, truncated, untrusted, app) is heard here and the
+   * call still fails, as the SDK's output validation error. Only problems
+   * that schema cannot see are served: a malformed untrusted path, or one
+   * whose top-level key the answer lacks.
    */
   readonly onEnvelopeViolation?: (tool: string, problems: readonly string[]) => void;
 }

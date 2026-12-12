@@ -469,6 +469,8 @@ const W5_RULES: readonly ImportRule[] = [
   { prefix: "src/serve/types.ts", own: null, targets: [], packages: [] },
   // Event severity: `usage` re-exports it, so it loads nothing either.
   { prefix: "src/serve/severity.ts", own: null, targets: [], packages: [] },
+  // The `severity` subpath: severity's light home, never `serve`'s barrel.
+  { prefix: "src/severity/", own: null, targets: ["src/serve/severity.ts"], packages: [] },
   {
     prefix: "src/serve/auth/",
     own: "src/serve/auth/",
@@ -608,6 +610,7 @@ describe("serve, serve/auth and usage", () => {
       ["src/usage/index.ts", "./sinks.ts"],
       ["src/usage/index.ts", "../serve/types.ts"],
       ["src/usage/index.ts", "../serve/severity.ts"],
+      ["src/severity/index.ts", "../serve/severity.ts"],
       ["src/usage/index.ts", "../db/index.ts"],
       ["src/usage/index.ts", "../runs/index.ts"],
       ["src/usage/index.ts", "../internal/slice.ts"],

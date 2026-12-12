@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { type LegAnswer, type LegStrategy, runLegs, searchPipeline } from "./run-legs.ts";
+import {
+  type LegAnswer,
+  type LegStrategy,
+  runLegs,
+  type StageWrapper,
+  searchPipeline,
+} from "./run-legs.ts";
 
 type Row = { id: string };
 const rows = (n: number): Row[] => Array.from({ length: n }, (_, i) => ({ id: `r${i}` }));
@@ -235,6 +241,164 @@ describe("runLegs", () => {
     expect(ctx.seen).toEqual(["a", "s"]);
   });
 
+  test("around wraps every stage by name, in run order, and sees each stage's result", async () => {
+    const log: string[] = [];
+    const spans: string[] = [];
+    const a = await runLegs(
+      {},
+      {
+        fts: leg("fts", 3, log),
+        embed: { step: async () => void log.push("embed") },
+        vector: leg("vector", 1, log),
+      },
+      {
+        limit: 2,
+        around: async (stage, fn) => {
+          spans.push(`open:${stage}`);
+          const r = await fn();
+          spans.push(`close:${stage}:${r === null ? "null" : "answer"}`);
+          return r;
+        },
+      },
+    );
+    expect(spans).toEqual([
+      "open:fts",
+      "close:fts:answer",
+      "open:embed",
+      "close:embed:null",
+      "open:vector",
+      "close:vector:answer",
+    ]);
+    expect(a.fts?.truncated).toBe(true);
+  });
+
+  test("concurrent: a wrapper that throws at once still lets every other leg settle first", async () => {
+    const events: string[] = [];
+    const run = runLegs(
+      {},
+      {
+        a: leg("a", 1, events),
+        b: leg("b", 1, events),
+      },
+      {
+        limit: 1,
+        order: "concurrent",
+        around: ((stage: string, fn: () => Promise<unknown>) => {
+          if (stage === "a") throw new Error("span failed");
+          return fn();
+        }) as StageWrapper,
+      },
+    ).catch((e: unknown) => {
+      events.push("run:rejected");
+      throw e;
+    });
+    await expect(run).rejects.toThrow("span failed");
+    expect(events).toEqual(["b:start:2", "b:end", "run:rejected"]);
+  });
+
+  test("an already aborted signal is refused before any stage runs", async () => {
+    const log: string[] = [];
+    const reason = new Error("gone");
+    for (const order of ["serial", "concurrent"] as const) {
+      await expect(
+        runLegs(
+          {},
+          { a: leg("a", 1, log) },
+          { limit: 1, order, signal: AbortSignal.abort(reason) },
+        ),
+      ).rejects.toBe(reason);
+    }
+    expect(log).toEqual([]);
+  });
+
+  test("serial: an abort mid-run starts no further stage and rejects with the reason", async () => {
+    const log: string[] = [];
+    const ac = new AbortController();
+    const reason = new Error("client left");
+    const seen: (AbortSignal | undefined)[] = [];
+    const run = runLegs(
+      {},
+      {
+        first: {
+          run: async (_c, _t, signal) => {
+            seen.push(signal);
+            log.push("first");
+            ac.abort(reason);
+            return { rows: [], side: undefined };
+          },
+        },
+        second: leg("second", 1, log),
+      },
+      { limit: 1, signal: ac.signal },
+    );
+    await expect(run).rejects.toBe(reason);
+    expect(log).toEqual(["first"]);
+    expect(seen).toEqual([ac.signal]);
+  });
+
+  test("serial: a stage that fails because of the abort rejects with the abort's reason", async () => {
+    const ac = new AbortController();
+    const reason = new Error("deadline");
+    const run = runLegs(
+      {},
+      {
+        s: {
+          step: async (_c, signal) => {
+            ac.abort(reason);
+            signal?.throwIfAborted();
+          },
+        },
+      },
+      { limit: 1, signal: ac.signal },
+    );
+    await expect(run).rejects.toBe(reason);
+  });
+
+  test("concurrent: an abort rejects the run once every started leg settled", async () => {
+    const ac = new AbortController();
+    const reason = new Error("stop");
+    const events: string[] = [];
+    let releaseSlow = () => {};
+    const slowGate = new Promise<void>((r) => {
+      releaseSlow = r;
+    });
+    const run = runLegs(
+      {},
+      {
+        quick: {
+          run: async () => {
+            ac.abort(reason);
+            setTimeout(releaseSlow, 5);
+            return { rows: [], side: undefined };
+          },
+        },
+        slow: {
+          run: async (_c, _t, signal) => {
+            await slowGate;
+            events.push(`slow:settled:${signal?.aborted}`);
+            return { rows: [], side: undefined };
+          },
+        },
+      },
+      { limit: 1, order: "concurrent", signal: ac.signal },
+    ).catch((e: unknown) => {
+      events.push("run:rejected");
+      throw e;
+    });
+    await expect(run).rejects.toBe(reason);
+    expect(events).toEqual(["slow:settled:true", "run:rejected"]);
+  });
+
+  test("a signal that never fires changes nothing", async () => {
+    const log: string[] = [];
+    const a = await runLegs(
+      {},
+      { a: leg("a", 2, log) },
+      { limit: 1, signal: new AbortController().signal },
+    );
+    expect(a.a).toEqual({ items: [{ id: "r0" }], truncated: true, side: undefined });
+  });
+
   test("a leg's failure rejects the run: a best-effort leg catches its own errors", async () => {
     await expect(
       runLegs({}, { bad: { run: async () => Promise.reject(new Error("boom")) } }, { limit: 1 }),
@@ -278,6 +442,55 @@ describe("searchPipeline", () => {
     expect(r.truncated).toEqual({ fts: true, trgm: false });
     expect(r.mode).toBe("all");
     expect(r.from).toBe("ctx");
+  });
+
+  test("around wraps the legs; a call's signal reaches prepare, the legs and finish", async () => {
+    const spans: string[] = [];
+    const ac = new AbortController();
+    const signals: (AbortSignal | undefined)[] = [];
+    const search = searchPipeline({
+      prepare: async (q: string, signal?: AbortSignal) => {
+        signals.push(signal);
+        return { ctx: { q }, limit: 1 };
+      },
+      legs: {
+        only: {
+          run: async (_c: { q: string }, _t: number, signal?: AbortSignal) => {
+            signals.push(signal);
+            return { rows: rows(1), side: undefined };
+          },
+        },
+      },
+      around: async (stage, fn) => {
+        spans.push(stage);
+        return fn();
+      },
+      finish: async (_ctx, legs, signal) => {
+        signals.push(signal);
+        return legs.only?.items.length;
+      },
+    });
+    expect(await search("q", { signal: ac.signal })).toBe(1);
+    expect(spans).toEqual(["only"]);
+    expect(signals).toEqual([ac.signal, ac.signal, ac.signal]);
+    // Without a call signal, nothing is passed and nothing changes.
+    expect(await search("q")).toBe(1);
+    expect(signals.slice(3)).toEqual([undefined, undefined, undefined]);
+  });
+
+  test("an aborted call is refused before prepare", async () => {
+    let prepared = false;
+    const search = searchPipeline({
+      prepare: async (q: string) => {
+        prepared = true;
+        return { ctx: { q }, limit: 1 };
+      },
+      legs: {},
+      finish: async () => "done",
+    });
+    const reason = new Error("aborted");
+    await expect(search("q", { signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
+    expect(prepared).toBe(false);
   });
 
   test("a pipeline built once keeps each call's step result in that call's ctx", async () => {
