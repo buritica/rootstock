@@ -7,6 +7,27 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+## 0.29.0 (2026-12-12)
+
+The follow-ups release: tracing and abort for search legs, stricter envelope checks, a light `severity` subpath, a lock fence that cannot overwrite another run, a clock-proof queue ack, and Drive version stamps.
+
+**Who should upgrade:** apps that run `runLegs`/`searchPipeline` and want
+tracing spans or cancellation; apps that ship rootstock events to a log
+backend without loading the MCP SDK (`severity`); every app on the run lock
+or work queue (the fence and ack fixes close real races, #41 and #39); apps
+that pull a large Drive corpus with `driveConnector` and want unchanged files
+and text-less scans skipped (`stamps`, opt-in); apps on unpdf 2.
+
+**Breaking:** three narrow cases. (1) `tools`: an untrusted path that names a
+top-level field the answer lacks is now a violation, so a registered tool
+fails the call (or tells `onEnvelopeViolation`) where it used to mark
+nothing; answer `null` for a field you sometimes leave out, or list the path
+only when the field is there. Run your envelope conformance tests before
+adopting. (2) `lock`: the fence statement text changes, so goldens that
+freeze it change. (3) `source/drive`: a hand-written full `DriveHttpClient`
+must add `scanTextless`. Nothing else changes without the new options.
+Migrations: none.
+
 - `retrieval`: `runLegs` takes `around(stage, fn)`, a wrapper per leg and step
   (tracing spans), and `signal`, an `AbortSignal`: already aborted, the run is
   refused before any stage; aborted mid-run, no further stage starts, the
