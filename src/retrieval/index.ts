@@ -9,6 +9,14 @@ export {
   decideBm25,
 } from "./bm25-scoped.ts";
 export {
+  type FuseByDocumentOptions,
+  type FusedDocument,
+  fuseByDocument,
+  type PerDocumentOptions,
+  type PerDocumentSide,
+  perDocument,
+} from "./by-document.ts";
+export {
   charLength,
   checkDocumentPolicy,
   type DocumentPolicy,
