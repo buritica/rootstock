@@ -88,6 +88,9 @@ section becomes a release is in AGENTS.md, "Docs discipline".
   only for a hand-written `DriveHttpClient` implementation (not a
   `driveConnector` client fake, where it is optional): it must add
   `scanTextless`. No migration.
+
+### Added
+
 - `tools`: whole-document reads (plan item Q2). `read` takes an optional
   `offset` and answers one window of `limits.bodyMaxChars` with
   `page: { offset, chars, length, nextOffset }`, so an agent reads a long
@@ -103,6 +106,8 @@ section becomes a release is in AGENTS.md, "Docs discipline".
   same reads.
 - `graph`: `readEntity` takes `{ bodyWindow: { offset, maxChars } }` and then
   reports `bodyLength`.
+
+### Changed
 
 - `read`'s body cut now happens in SQL (`substr`), not after fetching the
   whole body; the text it answers at offset 0 is the same. `read` answers a
