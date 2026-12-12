@@ -4,7 +4,12 @@
  * served. Every function takes the autocommit `Sql` and runs read-only.
  */
 import type { Sql } from "../db/index.ts";
-import { type LexicalForm, reciprocalRankFusion, runLegs } from "../retrieval/index.ts";
+import {
+  type Fragment,
+  type LexicalForm,
+  reciprocalRankFusion,
+  runLegs,
+} from "../retrieval/index.ts";
 import type { Embedder } from "./chunks.ts";
 import {
   entityLexicalLeg,
@@ -48,6 +53,8 @@ export interface Citation {
 export interface SearchOptions {
   readonly limit: number;
   readonly kinds?: readonly string[];
+  /** One more predicate over the entity row (alias `e`), applied in every leg. */
+  readonly filter?: Fragment;
   /**
    * `all-then-any` (default): every word must match, and when nothing does,
    * any word is enough; the result says which ran. `all` and `any` pin one form.
@@ -128,6 +135,7 @@ export async function search(
     db,
     query,
     ...(opts.kinds ? { kinds: opts.kinds } : {}),
+    ...(opts.filter ? { filter: opts.filter } : {}),
     coverage: { chunks: 0, embedded: 0 },
   };
   const legs = await runLegs(

@@ -37,6 +37,7 @@ import {
   checkEnvelope,
   contextPackTool,
   contractHeader,
+  type JsonObject,
   neighborhoodTool,
   type PackDeps,
   poolExtraLeg,
@@ -531,7 +532,8 @@ describe("day one", () => {
       await runConformance(call, [
         {
           tool: "lib_search",
-          args: { query: "ventilation fan shelving quotes" },
+          args: { query: "ventilation fan shelving quotes", since: "2026-01-01", count: true },
+          check: { paging: true },
           citations: {
             idPaths: ["fused[].entityId", "legs.*[].entityId", "documents[].entityId"],
           },
@@ -590,7 +592,7 @@ describe("day one", () => {
   });
 
   test("10c. an app's source date reaches every citation, as ISO 8601 or null", async () => {
-    const deps = packDeps(tx, c);
+    const { sourceDateOf: _app, ...deps } = packDeps(tx, c);
     const key = { kind: "artifact", slug: "notes-workshop-move-md" };
     const set = (attrs: object) =>
       tx.sql.unsafe(`UPDATE ${T("entities")} SET attrs = $1::text::jsonb WHERE slug = $2`, [
@@ -600,6 +602,8 @@ describe("day one", () => {
     const dated = { ...deps, sourceDateOf: sql`e.attrs->>${"edited"}::text` };
     const dateIn = async (d: PackDeps) => (await readTool(d, key)).citations[0]?.sourceDate;
     expect((await readTool(deps, key)).citations[0]).not.toHaveProperty("sourceDate");
+    expect(await dateIn(packDeps(tx, c))).toBe("2026-03-01T00:00:00.000Z");
+    await set({});
     expect(await dateIn(dated)).toBeNull();
     await set({ edited: "2026-03-01T10:00:00+02:00" });
     expect(await dateIn(dated)).toBe("2026-03-01T08:00:00.000Z");
@@ -622,7 +626,42 @@ describe("day one", () => {
       expect(r.citations.every((x) => "sourceDate" in x)).toBe(true);
       expect(checkEnvelope(r)).toEqual([]);
     }
-    await set({});
+    await set({ edited: "2026-03-01T00:00:00.000Z" });
+  });
+
+  test("10d. search pages through the corpus, filters by date, counts, and says how to read on", async () => {
+    const service = minimalService(packDeps(tx, c), []);
+    type Answer = Awaited<ReturnType<typeof searchTool>> & {
+      page: { nextOffset: number | null };
+      count?: { matched: number; capped: boolean; basis: string };
+      guidance: string;
+    };
+    const ask = async (args: JsonObject) =>
+      ((await callTool(service, "lib_search", args)) as { result: ToolAnswer }).result;
+    const page = async (args: JsonObject) => (await ask(args)).structuredContent as Answer;
+    const all = await page({ query: "workshop tools", limit: 20 });
+    const seen: string[] = [];
+    for (let offset: number | null = 0; offset !== null; ) {
+      const r = await page({ query: "workshop tools", limit: 2, offset });
+      seen.push(...r.fused.map((h) => h.entityId));
+      offset = r.page.nextOffset;
+    }
+    expect(seen.slice(0, 20)).toEqual(all.fused.map((h) => h.entityId));
+    expect(new Set(seen).size).toBe(seen.length);
+
+    const dated = await page({ query: "", since: "2026-03-01", count: true, limit: 2 });
+    expect(dated.count?.matched).toBe(
+      await count("entities", "attrs->>'edited' IS NOT NULL AND archived_at IS NULL"),
+    );
+    expect(dated.count?.basis).toBe("filters");
+    expect(dated.guidance).toBe(
+      `${dated.count?.matched} pass the filters; 2 shown; pass offset 2 to read on.`,
+    );
+    expect((await page({ query: "", until: "2026-02-28" })).fused).toEqual([]);
+    const refused = await ask({ query: "workshop", offset: 195 });
+    expect(refused.isError).toBe(true);
+    expect(refused.content?.[0]?.text).toContain("use a limit of at most 5");
+    expect(answerContract(CONTRACT).text).toContain("page the search until it reports no more");
   });
 
   test("11. three eval questions: each answer's source is in the fused top 3", async () => {

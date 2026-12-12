@@ -509,6 +509,40 @@ client that owns its prompt includes the text and declares its version in the
 server's instructions, through `serve`'s `instructions`. It is off by default:
 an app turns it on, and records `contractVersion` with its eval runs.
 
+**Paging, filters and a count.** Opt-in, search only; with both options unset
+its schemas, description and answers do not change.
+
+| Option | Inputs | Outputs |
+|---|---|---|
+| `PackDeps.paging` | `offset`; `count` (true to count) | `page: { offset, nextOffset }`, `truncated.fused`, and with `count`, `count: { matched, capped, basis }` |
+| `PackDeps.filters` | one per filter; `query` may then be empty | with an empty query, `fused` lists the records that pass, with `legs: {}` |
+
+Every page is cut from one ranking: each leg reads `maxDepth` rows (200 by
+default) whatever the offset, because legs read only as far as the page would
+fuse into a different order each time, and a record could come twice or never.
+Nothing is kept between calls, so pages are stable while the corpus is. Each
+leg's list, the citations and `documents` follow the page. `nextOffset` is null
+when the list ended or reading stopped at `maxDepth`; `truncated.fused` tells
+them apart. A page past `maxDepth`, or an empty query without a filter, is an
+`isError` answer that says why. The app's `rerank` reorders within a page.
+
+`matched` counts distinct records up to `countCap` (200), and `capped` says
+there are more. `basis` is the form that ran (`lexical-all`, or `lexical-any`
+when no record holds every word), or `filters` with no query. The vector leg
+has no threshold, so it is never counted; nor are an extra leg's hits.
+
+A filter is an input and an SQL predicate over the entity row, applied in
+every core leg and handed to `extraLegs` as `filters`. `surfaceFilter` and
+`dateRangeFilter` (`since`, `until`) ship with the pack. Without a query the
+newest `sourceDateOf` comes first, undated records last. Dates are compared in
+SQL, which needs Postgres 16.
+
+With paging on, `search` writes `guidance` itself, from numbers and fixed
+words: "47 match (every word); 20 shown; pass offset 20 to read on." The app's
+`guidance` option still wins. `PAGING_NOTE` joins search's default
+description, so `descriptionsVersion` changes; an app with its own description
+adds it itself.
+
 These five names are reserved at the top level of an answer. Fields beside
 them are free (an app's legacy fields, `serve`'s `turnBudget`). Two tiers:
 any answer holding ingested text carries `untrusted`; retrieval answers

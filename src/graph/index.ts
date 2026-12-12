@@ -20,6 +20,7 @@ export {
   type VectorSide,
   vectorLeg,
 } from "./legs.ts";
+export { countMatches, type EntitySelection, listEntities } from "./matches.ts";
 export {
   type ContextPack,
   type ContextPackOptions,

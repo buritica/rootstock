@@ -29,6 +29,13 @@ section becomes a release is in AGENTS.md, "Docs discipline".
   output schemas name both fields, so a frozen `tools/list` changes. Breaking only
   for a tool that answers its own top-level `guidance`: rename it unless it is a
   one-line string under that size.
+- `tools`: search in pages (`PackDeps.paging`: `offset`, `count`, `page`, a
+  `guidance` line) and search filters (`PackDeps.filters`, with `surfaceFilter`
+  and `dateRangeFilter`; an empty query lists what passes). Off by default:
+  search is then byte for byte what it was. Paging reads `maxDepth` (200) rows
+  per leg on every search, so it can reorder the first page: measure it first.
+  Dates need Postgres 16. No migration, nothing breaks. `graph`: a `filter` on
+  `search` and every leg, `listEntities`, `countMatches`.
 - `retrieval`: `perDocument(leg, { doc, perDocument?, fetch?, cap? })` wraps any
   `runLegs` leg so at most `perDocument` rows (default 1) per document reach
   its list: it asks the leg for `fetch(take)` rows (default `take * 4`) and
