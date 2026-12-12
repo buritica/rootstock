@@ -10,6 +10,7 @@ import {
   testDatabaseUrlFor,
   testTransactorKind,
 } from "../db/test-client.pg-support.ts";
+import { locksHeld } from "./probe.ts";
 
 /**
  * Lock-session fixtures for the lock DB suites. Under kind `bun-sql` the lock
@@ -95,6 +96,26 @@ export async function killBackend(admin: Sql, pid: number): Promise<void> {
     const rows = await admin.unsafe("SELECT 1 FROM pg_stat_activity WHERE pid = $1", [pid]);
     if (rows.length === 0) return;
     if (Date.now() > deadline) throw new Error(`backend ${pid} did not exit`);
+    await Bun.sleep(10);
+  }
+}
+
+/**
+ * Polls `locksHeld` from `admin` until `name` reads `held`, or `ms` passes,
+ * and answers the last reading. A closed client's backend frees its locks as
+ * it exits, a few ms after the close returns, so a check right after an
+ * `end()` waits for that instead of reading once (#97).
+ */
+export async function lockHeldWithin(
+  admin: Sql,
+  name: string,
+  held: boolean,
+  ms = 5_000,
+): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const now = (await locksHeld(admin, [name])).get(name) === true;
+    if (now === held || Date.now() > deadline) return now;
     await Bun.sleep(10);
   }
 }
