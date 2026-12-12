@@ -341,13 +341,25 @@ by one injected `Scorer` call over the whole candidate set, and returns the
 raw scores beside the list. It reads no table, so it runs on a fused list or
 on one leg of an app that never fuses. It is all or nothing: a failed or late
 scorer, the caller's abort, or a wrong or non-finite score returns the input
-unchanged with the reason and the error. It is an ordering by one relevance
+unchanged with the reason (and the error, when the scorer or its scores were
+at fault). It is an ordering by one relevance
 number, not a screen: candidate text is untrusted, and injection screening,
 drop thresholds and shadow logging (`moves`) stay with the app.
 `rerank/scorers` ships `httpReranker` (shape `tei`, a locally served
-cross-encoder) and `jevScorer` (one Jev relevance question per pair). Whether
-it becomes a default is decided by measurement (rootstock-bench), never by
-this layer.
+cross-encoder) and `jevScorer` (one Jev relevance question per pair; size its
+`concurrency` with `depth` and `timeoutMs`). Whether it becomes a default is
+decided by measurement (rootstock-bench), never by this layer.
+
+```ts
+const { items, outcome } = await rerank(fused, {
+  query,
+  scorer: httpReranker({ fetch, shape: "tei", url, truncate: true }),
+  candidate: (hit) => ({ id: hit.slug, text: hit.passage }),
+  timers: { set: (ms, fn) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); } },
+  signal: request.signal,
+});
+if (!outcome.applied) log("rerank_skipped", { reason: outcome.reason, ms: outcome.ms });
+```
 
 **Builders for an app's own tables** (`@buritica/rootstock/retrieval`). An
 app that has not moved onto the target schema still builds its legs from

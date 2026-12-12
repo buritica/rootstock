@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { RerankCandidate } from "../rerank.ts";
+import { fakeTime } from "../../serve/fakes.test-support.ts";
+import { type RerankCandidate, rerank } from "../rerank.ts";
 import { httpReranker, RerankHttpError, TEI_DEFAULT_MAX_BATCH, teiScores } from "./http.ts";
 
 const cands = (n: number): RerankCandidate[] =>
@@ -121,6 +122,45 @@ describe("httpReranker, tei shape", () => {
     const err = await scorer("q", cands(1), new AbortController().signal).catch((e) => e);
     expect(err).toBeInstanceOf(RerankHttpError);
     expect(err.status).toBe(502);
+  });
+
+  test("a 2xx that is not JSON throws RerankHttpError with the status", async () => {
+    const html = (async (_url: string) => new Response("<html>proxy</html>")) as typeof fetch;
+    const scorer = httpReranker({ fetch: html, shape: "tei", url: "u" });
+    const err = await scorer("q", cands(1), new AbortController().signal).catch((e) => e);
+    expect(err).toBeInstanceOf(RerankHttpError);
+    expect(err.status).toBe(200);
+    expect(err.message).toContain("not JSON");
+    expect(err.cause).toBeInstanceOf(SyntaxError);
+  });
+
+  test("a 2xx body that breaks off is not reported as the server's answer", async () => {
+    const reset = new Error("reset");
+    const broken = (async (_url: string) =>
+      new Response(new ReadableStream({ start: (c) => c.error(reset) }))) as typeof fetch;
+    const scorer = httpReranker({ fetch: broken, shape: "tei", url: "u" });
+    const err = await scorer("q", cands(1), new AbortController().signal).catch((e) => e);
+    expect(err).not.toBeInstanceOf(RerankHttpError);
+  });
+
+  test("through rerank, a failed batch stops the batches not yet sent", async () => {
+    const seen: Seen[] = [];
+    const scorer = httpReranker({
+      fetch: teiServer(seen, 500),
+      shape: "tei",
+      url: "u",
+      maxBatch: 1,
+      concurrency: 2,
+    });
+    const r = await rerank(cands(50), {
+      query: "q",
+      scorer,
+      candidate: (c) => c,
+      timers: fakeTime(),
+    });
+    await Bun.sleep(5);
+    expect(r.outcome).toMatchObject({ applied: false, reason: "scorer_error" });
+    expect(seen.length).toBeLessThanOrEqual(4);
   });
 
   test("hands the signal to fetch, and an aborted signal sends nothing more", async () => {

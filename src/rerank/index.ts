@@ -8,6 +8,7 @@ export {
   type RerankMove,
   type RerankOptions,
   type RerankOutcome,
+  type RerankRefusal,
   type RerankResult,
   rerank,
   type Scorer,

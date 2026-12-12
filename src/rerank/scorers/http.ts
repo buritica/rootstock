@@ -29,18 +29,20 @@ export interface HttpRerankerOptions {
   readonly concurrency?: number;
   /**
    * TEI's `truncate`: cut inputs past the model's limit instead of refusing
-   * them. Unset leaves the server's `--auto-truncate` (on unless changed).
+   * them. Unset leaves the server's `--auto-truncate`, whose default differs
+   * between TEI versions. One refused passage fails the whole call, so set
+   * this unless you know the server's setting.
    */
   readonly truncate?: boolean;
   /** TEI's `raw_scores`: logits instead of the default sigmoid scores. */
   readonly rawScores?: boolean;
 }
 
-/** A request the server answered with a non-2xx status or a body of the wrong shape. */
+/** A request the server answered with a non-2xx status, or a body that is not JSON or has the wrong shape. */
 export class RerankHttpError extends Error {
   readonly status: number | undefined;
-  constructor(message: string, status?: number) {
-    super(message);
+  constructor(message: string, status?: number, options?: ErrorOptions) {
+    super(message, options);
     this.name = "RerankHttpError";
     this.status = status;
   }
@@ -104,7 +106,16 @@ async function teiBatch(
       res.status,
     );
   }
-  return teiScores(await res.json(), batch.length);
+  const answer = await res.json().catch((cause: Error) => {
+    // Only a parse failure is the server's answer; an abort or a reset is not.
+    if (!(cause instanceof SyntaxError)) throw cause;
+    throw new RerankHttpError(
+      `rootstock httpReranker: ${o.shape} answered ${res.status} with a body that is not JSON`,
+      res.status,
+      { cause },
+    );
+  });
+  return teiScores(answer, batch.length);
 }
 
 /** TEI's answer, ranked by score, back in candidate order. Exported for its fixture test. */

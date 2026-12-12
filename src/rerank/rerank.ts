@@ -42,7 +42,7 @@ export interface RerankOptions<T> {
   readonly depth?: number;
   /** The scorer's deadline, in milliseconds. Default 1,500. */
   readonly timeoutMs?: number;
-  /** The value items are ordered by, higher first. Default: the raw score. */
+  /** The value items are ordered by, higher first; must be finite. Default: the raw score. */
   readonly combine?: (c: RerankCombineInput) => number;
   /** The injected timer shape `serve` uses; the deadline fires on it. */
   readonly timers: Timers;
@@ -52,17 +52,19 @@ export interface RerankOptions<T> {
   readonly signal?: AbortSignal;
 }
 
-export type RerankFailure = "timeout" | "scorer_error" | "bad_scores" | "aborted";
+export type RerankFailure = RerankRefusal["reason"];
+
+/** Why a rerank was not applied. Only a failing scorer or bad values carry an error. */
+export type RerankRefusal =
+  /** `error` is what the scorer threw or rejected with. */
+  | { readonly reason: "scorer_error"; readonly error: unknown }
+  /** `error` says what was wrong with the scores, or with what `combine` returned or threw. */
+  | { readonly reason: "bad_scores"; readonly error: Error }
+  | { readonly reason: "timeout" | "aborted" };
 
 export type RerankOutcome =
   | { readonly applied: true; readonly scored: number; readonly ms: number }
-  | {
-      readonly applied: false;
-      readonly reason: RerankFailure;
-      /** The scorer's error, or what was wrong with its scores. */
-      readonly error?: unknown;
-      readonly ms: number;
-    };
+  | (RerankRefusal & { readonly applied: false; readonly ms: number });
 
 export interface RerankResult<T> {
   readonly items: readonly T[];
@@ -76,17 +78,20 @@ export const RERANK_DEFAULT_TIMEOUT_MS = 1500;
 
 type Settled =
   | { readonly kind: "scores"; readonly value: readonly number[] }
-  | { readonly kind: "error"; readonly error: unknown }
-  | { readonly kind: "timeout" }
-  | { readonly kind: "aborted" };
+  | { readonly kind: "refused"; readonly why: RerankRefusal };
+
+/** The longest delay `setTimeout` keeps; past it the timer fires at once. */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
 /**
  * Reorders the first `depth` items of `items` by one scorer call. All or
  * nothing: a thrown or rejected scorer, the deadline, the caller's abort, a
- * wrong number of scores or a non-finite score (or `combine` value) returns
- * `items` unchanged, with `applied: false`, the reason and the error. The
- * deadline aborts the scorer's signal and wins even against a scorer that
- * ignores it; the scorer's late settlement is swallowed.
+ * wrong number of scores, a non-finite score or a `combine` that throws or
+ * returns a non-finite value gives back `items` unchanged, with
+ * `applied: false`, the reason and, for `scorer_error` and `bad_scores`, the
+ * error. The deadline aborts the scorer's signal and wins even against a
+ * scorer that ignores it; the scorer's late settlement is swallowed. A failed
+ * scorer's signal is aborted too, so the calls it still had going stop.
  *
  * Throws only for a bad `depth` or `timeoutMs`, or when `candidate` throws:
  * those are the caller's bugs, not a scorer failing.
@@ -100,55 +105,40 @@ export async function rerank<T>(
   if (!Number.isInteger(depth) || depth < 1) {
     throw new RangeError(`rootstock rerank: depth must be a positive integer, got ${depth}`);
   }
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    throw new RangeError(`rootstock rerank: timeoutMs must be a positive number, got ${timeoutMs}`);
+  if (!(timeoutMs > 0 && timeoutMs <= MAX_TIMEOUT_MS)) {
+    throw new RangeError(
+      `rootstock rerank: timeoutMs must be above 0 and at most ${MAX_TIMEOUT_MS}, got ${timeoutMs}`,
+    );
   }
   const now = o.now ?? (() => performance.now());
   const started = now();
-  const unchanged = (reason: RerankFailure, error?: unknown): RerankResult<T> => ({
+  const unchanged = (why: RerankRefusal): RerankResult<T> => ({
     items,
     scores: [],
-    outcome:
-      error === undefined
-        ? { applied: false, reason, ms: now() - started }
-        : { applied: false, reason, error, ms: now() - started },
+    outcome: { applied: false, ...why, ms: now() - started },
   });
 
   const head = items.slice(0, depth);
   if (head.length === 0) {
     return { items, scores: [], outcome: { applied: true, scored: 0, ms: now() - started } };
   }
-  if (o.signal?.aborted) return unchanged("aborted");
+  if (o.signal?.aborted) return unchanged({ reason: "aborted" });
   const candidates = head.map(o.candidate);
 
   const settled = await scoreWithin(o, candidates, timeoutMs);
-  if (settled.kind === "timeout") return unchanged("timeout");
-  if (settled.kind === "aborted") return unchanged("aborted");
-  if (settled.kind === "error") return unchanged("scorer_error", settled.error);
+  if (settled.kind === "refused") return unchanged(settled.why);
 
   const scores = settled.value;
   const problem = badScores(scores, head.length);
-  if (problem !== undefined) return unchanged("bad_scores", new Error(problem));
+  if (problem !== undefined) return unchanged({ reason: "bad_scores", error: new Error(problem) });
 
-  const byScore = head.map((_, i) => i).sort((a, b) => cmp(scores[b], scores[a]) || a - b);
-  const scoreRank = new Array<number>(head.length);
-  byScore.forEach((index, rank) => {
-    scoreRank[index] = rank + 1;
-  });
-  const combined = head.map((_, i) => {
-    const score = scores[i] as number;
-    return o.combine === undefined
-      ? score
-      : o.combine({ score, scoreRank: scoreRank[i] as number, priorRank: i + 1 });
-  });
-  const badCombine = combined.findIndex((v) => !Number.isFinite(v));
-  if (badCombine !== -1) {
-    return unchanged(
-      "bad_scores",
-      new Error(`combine returned ${combined[badCombine]} for item ${badCombine}`),
-    );
+  let order: number[];
+  try {
+    order = rankBy(orderValues(scores, o.combine));
+  } catch (cause) {
+    const error = new Error(`combine failed: ${String(cause)}`, { cause });
+    return unchanged({ reason: "bad_scores", error });
   }
-  const order = head.map((_, i) => i).sort((a, b) => cmp(combined[b], combined[a]) || a - b);
   return {
     items: [...order.map((i) => head[i] as T), ...items.slice(head.length)],
     scores: order.map((i) => scores[i] as number),
@@ -156,8 +146,26 @@ export async function rerank<T>(
   };
 }
 
-function cmp(a: number | undefined, b: number | undefined): number {
-  return (a as number) - (b as number);
+/** Indices of `values`, highest value first; equal values keep their order. */
+function rankBy(values: readonly number[]): number[] {
+  return values
+    .map((value, index) => ({ value, index }))
+    .sort((a, b) => b.value - a.value || a.index - b.index)
+    .map((e) => e.index);
+}
+
+/** What items are ordered by: the raw scores, or `combine` over them. Throws what `combine` throws. */
+function orderValues(
+  scores: readonly number[],
+  combine: ((c: RerankCombineInput) => number) | undefined,
+): readonly number[] {
+  if (combine === undefined) return scores;
+  const scoreRank = new Map(rankBy(scores).map((index, rank) => [index, rank + 1]));
+  return scores.map((score, i) => {
+    const value = combine({ score, scoreRank: scoreRank.get(i) as number, priorRank: i + 1 });
+    if (!Number.isFinite(value)) throw new Error(`returned ${value} for item ${i}`);
+    return value;
+  });
 }
 
 function badScores(scores: readonly number[], expected: number): string | undefined {
@@ -179,7 +187,7 @@ async function scoreWithin<T>(
   const { signal } = o;
   const aborted = Promise.withResolvers<Settled>();
   const onAbort = () => {
-    aborted.resolve({ kind: "aborted" });
+    aborted.resolve({ kind: "refused", why: { reason: "aborted" } });
     controller.abort(signal?.reason);
   };
   signal?.addEventListener("abort", onAbort, { once: true });
@@ -189,7 +197,10 @@ async function scoreWithin<T>(
   const run = async () => o.scorer(o.query, candidates, controller.signal);
   const scored = run().then<Settled, Settled>(
     (value) => ({ kind: "scores", value }),
-    (error: unknown) => ({ kind: "error", error }),
+    (error: unknown) => {
+      controller.abort(error);
+      return { kind: "refused", why: { reason: "scorer_error", error } };
+    },
   );
   try {
     const raced = await raceDeadline(
@@ -200,7 +211,7 @@ async function scoreWithin<T>(
         controller.abort(new Error(`rootstock rerank: scorer passed its ${timeoutMs} ms deadline`));
       },
     );
-    return raced === "timeout" ? { kind: "timeout" } : raced.value;
+    return raced === "timeout" ? { kind: "refused", why: { reason: "timeout" } } : raced.value;
   } finally {
     signal?.removeEventListener("abort", onAbort);
   }
@@ -218,6 +229,7 @@ export interface RerankMove {
  * an app that reranks in shadow and logs. Lists the ids of `after`'s first
  * `n` in order, then ids that left `before`'s first `n`. An id outside a
  * list's first `n` reads -1 there; an id that kept its position is left out.
+ * Ids must be unique within each list: a repeated one reads as a move.
  */
 export function moves(
   before: readonly string[],

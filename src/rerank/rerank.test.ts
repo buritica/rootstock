@@ -125,7 +125,8 @@ describe("rerank", () => {
       const r = await rerank(input, opts);
       expect(r.items).toBe(input);
       expect(r.outcome).toMatchObject({ applied: false, reason: "bad_scores" });
-      expect((r.outcome as { error: Error }).error).toBeInstanceOf(Error);
+      if (r.outcome.applied || r.outcome.reason !== "bad_scores") throw new Error("narrow");
+      expect(r.outcome.error.message).not.toBe("");
     });
 
     test("a non-finite combine value: bad_scores", async () => {
@@ -133,6 +134,40 @@ describe("rerank", () => {
       const r = await rerank(input, { ...opts, combine: () => Number.NaN });
       expect(r.items).toBe(input);
       expect(r.outcome).toMatchObject({ applied: false, reason: "bad_scores" });
+    });
+
+    test("a combine that throws: bad_scores with the throw as its cause", async () => {
+      const boom = new Error("bug");
+      const { opts } = base(byTable({ a: 1, b: 2, c: 3 }));
+      const r = await rerank(input, {
+        ...opts,
+        combine: () => {
+          throw boom;
+        },
+      });
+      expect(r.items).toBe(input);
+      expect(r.outcome).toMatchObject({
+        applied: false,
+        reason: "bad_scores",
+        error: { cause: boom },
+      });
+    });
+
+    test("a failed scorer's signal aborts with its error; a good one's does not", async () => {
+      const signals: AbortSignal[] = [];
+      const boom = new Error("revoked key");
+      const failing = base(async (_q, _cs, s) => {
+        signals.push(s);
+        throw boom;
+      });
+      await rerank(input, failing.opts);
+      const good = base(async (_q, cs, s) => {
+        signals.push(s);
+        return cs.map(() => 1);
+      });
+      await rerank(input, good.opts);
+      expect(signals[0]?.reason).toBe(boom);
+      expect(signals[1]?.aborted).toBe(false);
     });
 
     test("the deadline wins against a scorer that ignores its signal, and aborts that signal", async () => {
@@ -249,6 +284,9 @@ describe("rerank", () => {
     await expect(rerank(hits("a"), { ...opts, timeoutMs: Number.NaN })).rejects.toThrow(
       /timeoutMs/,
     );
+    await expect(rerank(hits("a"), { ...opts, timeoutMs: 3e9 })).rejects.toThrow(/timeoutMs/);
+    const max = await rerank(hits("a"), { ...opts, timeoutMs: 2 ** 31 - 1 });
+    expect(max.outcome.applied).toBe(true);
   });
 });
 

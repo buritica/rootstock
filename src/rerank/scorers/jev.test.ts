@@ -3,10 +3,12 @@ import {
   type JevAnswer,
   type JevCallOptions,
   type JevClient,
+  JevError,
   type JevQuestion,
   noul,
 } from "../../llm/jev.ts";
-import type { RerankCandidate } from "../rerank.ts";
+import { fakeTime } from "../../serve/fakes.test-support.ts";
+import { type RerankCandidate, rerank } from "../rerank.ts";
 import { JEV_RELEVANCE_QUESTION, jevScorer } from "./jev.ts";
 
 const cands = (...texts: string[]): RerankCandidate[] =>
@@ -104,7 +106,73 @@ describe("jevScorer", () => {
     );
   });
 
-  test("an aborted signal asks nothing and does not retry", async () => {
+  test.each([
+    ["a 401", Object.assign(new Error("key"), { statusCode: 401 }), 1],
+    ["a 429", Object.assign(new Error("slow down"), { statusCode: 429 }), 1],
+    ["a refused request", new JevError("state too long"), 1],
+    ["a 503", Object.assign(new Error("down"), { statusCode: 503 }), 2],
+    ["a timeout", new DOMException("late", "TimeoutError"), 2],
+  ])("retries only what may pass: %s", async (_label, error, asks) => {
+    const calls: Call[] = [];
+    const jev = fakeJev(() => {
+      throw error;
+    }, calls);
+    const failed = jevScorer({ jev })("q", cands("a"), new AbortController().signal);
+    await expect(failed).rejects.toBe(error);
+    expect(calls).toHaveLength(asks);
+  });
+
+  test("through rerank, one failed pair stops the pairs not yet asked", async () => {
+    const calls: Call[] = [];
+    const jev = fakeJev((p) => {
+      if (p === "p0") throw new JevError("refused");
+      return yes(0.5);
+    }, calls);
+    const r = await rerank(cands(...Array.from({ length: 100 }, (_, i) => `p${i}`)), {
+      query: "q",
+      scorer: jevScorer({ jev, concurrency: 4 }),
+      candidate: (c) => c,
+      timers: fakeTime(),
+    });
+    await Bun.sleep(5);
+    expect(r.outcome).toMatchObject({ applied: false, reason: "scorer_error" });
+    expect(calls.length).toBeLessThan(30);
+  });
+
+  test("an abort during a call does not ask again", async () => {
+    const calls: Call[] = [];
+    const controller = new AbortController();
+    const jev = fakeJev(() => {
+      controller.abort(new Error("enough"));
+      throw new Error("blip");
+    }, calls);
+    await expect(jevScorer({ jev })("q", cands("a"), controller.signal)).rejects.toThrow(/enough/);
+    expect(calls).toHaveLength(1);
+  });
+
+  test("attemptTimeoutMs ends a hung attempt, and the pair is asked again", async () => {
+    let asks = 0;
+    const jev: JevClient = {
+      async evaluate(_state, _questions, options) {
+        if (++asks === 1) {
+          await new Promise((_resolve, reject) => {
+            const s = options?.abortSignal;
+            s?.addEventListener("abort", () => reject(s.reason), { once: true });
+          });
+        }
+        return {
+          answers: { relevant: yes(0.7) } as never,
+          usage: { latencyMs: 1, inputTokens: 0, outputTokens: 0, marketCostUsd: null },
+          model: null,
+        };
+      },
+    };
+    const scorer = jevScorer({ jev, attemptTimeoutMs: 5 });
+    expect(await scorer("q", cands("a"), new AbortController().signal)).toEqual([0.7]);
+    expect(asks).toBe(2);
+  });
+
+  test("an already aborted signal asks nothing", async () => {
     const calls: Call[] = [];
     await expect(
       jevScorer({ jev: fakeJev(() => yes(1), calls) })("q", cands("a", "b"), AbortSignal.abort()),

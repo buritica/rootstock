@@ -2,13 +2,25 @@
 // (query, passage) pair, scored by its calibrated probability.
 
 import { mapWithConcurrency } from "../../concurrency/map-with-concurrency.ts";
-import { type JevClient, type JevNoulQuestion, noul } from "../../llm/jev.ts";
+import { classifyFailure } from "../../llm/call.ts";
+import { type JevClient, JevError, type JevNoulQuestion, noul } from "../../llm/jev.ts";
 import type { Scorer } from "../rerank.ts";
 
 export interface JevScorerOptions {
   readonly jev: JevClient;
-  /** Pairs in flight at once. Default 16. */
+  /**
+   * Pairs in flight at once. Default 16. Size it with `rerank`'s `depth` and
+   * `timeoutMs`: 100 pairs at 16 are 7 rounds, so a 1,500 ms deadline leaves
+   * about 214 ms a call. Slower calls time out after being paid for.
+   */
   readonly concurrency?: number;
+  /**
+   * Abort one attempt at a pair after this long, so a hung one is asked again
+   * instead of using up the rerank's deadline. The client's own `timeoutMs`
+   * does not apply here: this scorer passes its signal, which replaces it.
+   * Default: none, only the rerank's deadline.
+   */
+  readonly attemptTimeoutMs?: number;
   /** The relevance question. Default `JEV_RELEVANCE_QUESTION`. */
   readonly question?: JevNoulQuestion;
   /** Model slug per call; default the client's. */
@@ -32,9 +44,12 @@ export const JEV_RELEVANCE_QUESTION: JevNoulQuestion = noul(
 
 /**
  * A `Scorer` that asks the Jev model one question per pair, `concurrency` at
- * a time, and scores each by P(yes). A pair whose call throws or whose answer
- * is unusable is asked once more; a second failure fails the whole call. The
- * signal is checked before each call and handed to the client.
+ * a time, and scores each by P(yes). A pair whose answer is unusable or whose
+ * call failed in a way that may pass (a timeout, a 5xx, a dropped connection)
+ * is asked once more, at once; a second failure fails the whole call. A
+ * refused request, a 4xx and a 429 are not asked again: waiting one out is the
+ * client's `retry`, which runs inside each ask. The signal is checked before
+ * each call and handed to the client.
  */
 export function jevScorer(o: JevScorerOptions): Scorer {
   const concurrency = o.concurrency ?? 16;
@@ -43,6 +58,7 @@ export function jevScorer(o: JevScorerOptions): Scorer {
       `rootstock jevScorer: concurrency must be a positive integer, got ${concurrency}`,
     );
   }
+  const { attemptTimeoutMs } = o;
   const question = o.question ?? JEV_RELEVANCE_QUESTION;
   const purpose = o.purpose ?? "rerank";
   const ask = async (query: string, passage: string, signal: AbortSignal): Promise<number> => {
@@ -50,7 +66,14 @@ export function jevScorer(o: JevScorerOptions): Scorer {
     const result = await o.jev.evaluate(
       { query, passage },
       { relevant: question },
-      { purpose, model: o.model, abortSignal: signal },
+      {
+        purpose,
+        model: o.model,
+        abortSignal:
+          attemptTimeoutMs === undefined
+            ? signal
+            : AbortSignal.any([signal, AbortSignal.timeout(attemptTimeoutMs)]),
+      },
     );
     const answer = result.answers.relevant;
     if (answer.type !== "noul") {
@@ -65,8 +88,15 @@ export function jevScorer(o: JevScorerOptions): Scorer {
       try {
         return await ask(query, c.text, signal);
       } catch (first) {
-        if (signal.aborted) throw first;
+        if (!mayPass(first)) throw first;
         return ask(query, c.text, signal);
       }
     });
+}
+
+/** Whether asking again at once could help: not a refused request, and of the statuses only a 5xx. */
+function mayPass(error: unknown): boolean {
+  if (error instanceof JevError) return false;
+  const failure = classifyFailure(error);
+  return failure.kind !== "status" || failure.status >= 500;
 }
