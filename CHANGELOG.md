@@ -88,6 +88,24 @@ section becomes a release is in AGENTS.md, "Docs discipline".
   only for a hand-written `DriveHttpClient` implementation (not a
   `driveConnector` client fake, where it is optional): it must add
   `scanTextless`. No migration.
+
+## 0.28.0 (2026-12-12)
+
+Whole-document reads: `read` pages a long body, and `search` can hand back short results whole and the top N in full.
+
+**Who should upgrade:** apps that serve the default tool pack and want agents
+to read whole documents (the rootstock bench app first), and apps that want
+the same reads on their own tables through `retrieval`'s `documentText`.
+Apps that use only the envelope helpers (mycel, sendas-graph) see no change.
+
+**Breaking:** only for an app that extends `read` with its own `offset`
+input (registration now refuses it) or replaces `read` without its own
+description. `search` answers are unchanged unless `PackDeps.documents` is
+set; `read` answers gain a `page` field. The pack's descriptions version
+changes because `read`'s description changed. No migration.
+
+### Added
+
 - `tools`: whole-document reads (plan item Q2). `read` takes an optional
   `offset` and answers one window of `limits.bodyMaxChars` with
   `page: { offset, chars, length, nextOffset }`, so an agent reads a long
@@ -103,6 +121,8 @@ section becomes a release is in AGENTS.md, "Docs discipline".
   same reads.
 - `graph`: `readEntity` takes `{ bodyWindow: { offset, maxChars } }` and then
   reports `bodyLength`.
+
+### Changed
 
 - `read`'s body cut now happens in SQL (`substr`), not after fetching the
   whole body; the text it answers at offset 0 is the same. `read` answers a
