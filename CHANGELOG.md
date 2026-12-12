@@ -7,6 +7,35 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+### Added
+
+- `rerank` (new subpath): `rerank(items, { query, scorer, candidate, depth?,
+  timeoutMs?, combine?, timers, now?, signal? })` reorders the first `depth`
+  items (default 100) of a ranked list by one `Scorer` call and returns
+  `{ items, scores, outcome }`. All or nothing: a thrown or rejected scorer,
+  the deadline (default 1,500 ms, on injected `Timers`), the caller's abort,
+  a wrong count, a non-finite score or a `combine` that throws returns the
+  input list unchanged with `outcome.applied: false` and the reason
+  (`scorer_error` and `bad_scores` with their error, `timeout`, `aborted`).
+  The deadline wins against a scorer that ignores its signal, and the signal
+  aborts on the deadline, the caller's abort and a failure, so the calls a
+  failed scorer still had going stop. `moves(before, after, n)` lists
+  position changes for shadow logging. Types `RerankCandidate`, `Scorer`,
+  `RerankOptions`, `RerankOutcome`, `RerankResult`, `RerankMove`,
+  `RerankCombineInput`, `RerankFailure`, `RerankRefusal`. Opt-in: the tool pack does not call
+  it, and no app's answer changes. Experimental and unmeasured: the bench
+  decides whether it stays (and becomes a pack strategy) or is removed.
+- `rerank/scorers` (new subpath): `httpReranker` with shape `tei` (Text
+  Embeddings Inference `/rerank`; batches of `maxBatch`, default 32, scores
+  stitched back in candidate order; `RerankHttpError` with the status) and
+  `jevScorer` (one Jev `noul` relevance question per pair, scored by P(yes),
+  `concurrency` default 16 per rerank; an unusable answer, timeout, 5xx or
+  dropped connection asked once more, anything else not; `onRetry` reports
+  each retry, the client's own included; `JevPairError` names the candidate).
+  Either one stops its remaining requests when one fails. Give the Jev client
+  a `retry`: its `timeoutMs` does not apply here, and the AI SDK's default
+  retries wait longer than the default deadline.
+
 ## 0.29.0 (2026-12-12)
 
 The follow-ups release: tracing and abort for search legs, stricter envelope checks, a light `severity` subpath, a lock fence that cannot overwrite another run, a clock-proof queue ack, and Drive version stamps.
