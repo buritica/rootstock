@@ -9,6 +9,43 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ### Added
 
+- `rerank` (new subpath): `rerank(items, { query, scorer, candidate, depth?,
+  timeoutMs?, combine?, timers, now?, signal? })` reorders the first `depth`
+  items (default 100) of a ranked list by one `Scorer` call and returns
+  `{ items, scores, outcome }`. All or nothing: a thrown or rejected scorer,
+  the deadline (default 1,500 ms, on injected `Timers`), the caller's abort,
+  a wrong count or a non-finite score returns the input list unchanged with
+  `outcome.applied: false`, the reason (`scorer_error`, `timeout`, `aborted`,
+  `bad_scores`) and the error. The deadline aborts the scorer's signal and
+  wins against a scorer that ignores it. `moves(before, after, n)` lists
+  position changes for shadow logging. Types `RerankCandidate`, `Scorer`,
+  `RerankOptions`, `RerankOutcome`, `RerankResult`, `RerankMove`,
+  `RerankCombineInput`, `RerankFailure`. Opt-in: the tool pack does not call
+  it, and no app's answer changes. Experimental and unmeasured: the bench
+  decides whether it stays (and becomes a pack strategy) or is removed.
+- `rerank/scorers` (new subpath): `httpReranker` with shape `tei` (Text
+  Embeddings Inference `/rerank`; batches of `maxBatch`, default 32, scores
+  stitched back in candidate order; `RerankHttpError` with the status) and
+  `jevScorer` (one Jev `noul` relevance question per pair, scored by P(yes),
+  `concurrency` default 16, a failed pair asked once more).
+
+## 0.28.0 (2026-12-12)
+
+Whole-document reads: `read` pages a long body, and `search` can hand back short results whole and the top N in full.
+
+**Who should upgrade:** apps that serve the default tool pack and want agents
+to read whole documents (the rootstock bench app first), and apps that want
+the same reads on their own tables through `retrieval`'s `documentText`.
+Apps that use only the envelope helpers (mycel, sendas-graph) see no change.
+
+**Breaking:** only for an app that extends `read` with its own `offset`
+input (registration now refuses it) or replaces `read` without its own
+description. `search` answers are unchanged unless `PackDeps.documents` is
+set; `read` answers gain a `page` field. The pack's descriptions version
+changes because `read`'s description changed. No migration.
+
+### Added
+
 - `tools`: whole-document reads (plan item Q2). `read` takes an optional
   `offset` and answers one window of `limits.bodyMaxChars` with
   `page: { offset, chars, length, nextOffset }`, so an agent reads a long
@@ -24,24 +61,6 @@ section becomes a release is in AGENTS.md, "Docs discipline".
   same reads.
 - `graph`: `readEntity` takes `{ bodyWindow: { offset, maxChars } }` and then
   reports `bodyLength`.
-- `rerank` (new subpath): `rerank(items, { query, scorer, candidate, depth?,
-  timeoutMs?, combine?, timers, now?, signal? })` reorders the first `depth`
-  items (default 100) of a ranked list by one `Scorer` call and returns
-  `{ items, scores, outcome }`. All or nothing: a thrown or rejected scorer,
-  the deadline (default 1,500 ms, on injected `Timers`), the caller's abort,
-  a wrong count or a non-finite score returns the input list unchanged with
-  `outcome.applied: false`, the reason (`scorer_error`, `timeout`, `aborted`,
-  `bad_scores`) and the error. The deadline aborts the scorer's signal and
-  wins against a scorer that ignores it. `moves(before, after, n)` lists
-  position changes for shadow logging. Types `RerankCandidate`, `Scorer`,
-  `RerankOptions`, `RerankOutcome`, `RerankResult`, `RerankMove`,
-  `RerankCombineInput`, `RerankFailure`. Opt-in: the tool pack does not call
-  it, and no app's answer changes.
-- `rerank/scorers` (new subpath): `httpReranker` with shape `tei` (Text
-  Embeddings Inference `/rerank`; batches of `maxBatch`, default 32, scores
-  stitched back in candidate order; `RerankHttpError` with the status) and
-  `jevScorer` (one Jev `noul` relevance question per pair, scored by P(yes),
-  `concurrency` default 16, a failed pair asked once more).
 
 ### Changed
 
