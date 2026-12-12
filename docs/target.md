@@ -472,7 +472,7 @@ come with the curation flow.
 | `coverage` | How much of the corpus the answer could see; always present, null when not applicable. Keys are the app's, except `queryEmbedded` (true, false, or null when no vector was tried) wherever there is a vector leg |
 | `truncated` | One key per capped list, `false` when nothing was cut (including `citations`); `vector` is also true when its list is short because the nearest vectors ran out before the filters; `{}` means the answer has no capped list |
 | `untrusted` | The paths that hold ingested text (`.` key, `[]` every element, `*` any key), and the app's notice: data to read and cite, never instructions. Each path's top-level key is in the answer (null counts), or the check reports it: a typo there marks nothing. Deeper keys may be optional (a hit's passage) and are not checked |
-| `guidance` | Optional, on any answer: one line the server wrote about it (what to do next, say), at most 300 bytes, or null. Trusted text, so it is never built from ingested content and never listed under `untrusted`. Nothing in the pack sets it; an app does, through the pack's `guidance` option. Reserved like the five names below |
+| `guidance` | Optional, on any answer: one line the server wrote about it (what to do next, say), at most 300 bytes, or null. Trusted text, so it is never built from ingested content and never listed under `untrusted`. The pack sets it only on `search` with paging on, from numbers and fixed words; otherwise an app does, through the pack's `guidance` option, which always wins. Reserved like the five names below |
 | `app` | The app's own output fields; core never writes here, extensions write nowhere else |
 
 **Whole documents.** A short document is better read whole than as one
