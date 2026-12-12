@@ -84,7 +84,7 @@ export type ToolName = (typeof TOOL_NAMES)[number];
 export const DESCRIPTIONS: Readonly<Record<ToolName, string>> = Object.freeze({
   search:
     "Find records and entities by words or a question. Returns one ranked list per leg (`legs`), a fused list (`fused`), `lexicalMode` (any = no record matched every word, a weaker signal) and `coverage` (how much of the corpus has vectors).",
-  read: "Read one entity by kind and slug: its name, description, body and sources. A long body comes in pages: pass `page.nextOffset` as `offset` to read on.",
+  read: "Read one entity by kind and slug: its name, description, body and sources. A long body comes in pages: pass `page.nextOffset` as `offset` to read on, and start over if `entity.updatedAt` changed between pages.",
   neighborhood: "The entities one or two edges from an entity, and the edges between them.",
   context_pack: "One entity with its body (cut to a limit), its direct neighbors and its sources.",
   resolve:
@@ -124,7 +124,9 @@ export interface PackDeps {
    * first `fullTopN` fused hits come back too (a long body as its first
    * `limits.bodyMaxChars`, with the `nextOffset` to read on), all within
    * `budgetChars`. Set the budget: without one an answer can hold every hit's
-   * text. `wholeBelowChars` cannot exceed `limits.bodyMaxChars`.
+   * text. `wholeBelowChars` cannot exceed `limits.bodyMaxChars`. Search's
+   * default description gains {@link DOCUMENTS_NOTE}; an app with its own
+   * description adds it itself.
    */
   readonly documents?: DocumentPolicy;
 }

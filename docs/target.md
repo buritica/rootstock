@@ -393,11 +393,16 @@ passage, and a long one page by page. `read` takes an `offset` (characters,
 as Postgres counts them) and answers one window of `limits.bodyMaxChars`
 with `page: { offset, chars, length, nextOffset }`; `nextOffset` is null on
 the last page, and `truncated.body` is true whenever the window is not the
-whole body. With `PackDeps.documents` set (off by default, so answers are
+whole body. Offsets belong to one version of the body: if
+`entity.updatedAt` changed between pages, start over. Each page is one tool
+call against `serve`'s buckets and turn budget, so size `bodyMaxChars` for
+the longest body worth paging. With `PackDeps.documents` set (off by default, so answers are
 unchanged), `search` also answers `documents`: in fused order, every hit
 whose body is at most `wholeBelowChars` whole, and the first `fullTopN` hits
 in full (a long body as its first window, with the `nextOffset` to read on),
 until `budgetChars` runs out (`truncated.documents` says one was left out).
+Search's default description then gains `DOCUMENTS_NOTE`; an app with its own
+description adds it itself.
 `wholeBelowChars` cannot exceed the window, and an app's extra leg cannot be
 named `documents` while the policy is set. The pieces work on an app's own
 tables: `retrieval`'s `documentText` reads a window of any table's text by
