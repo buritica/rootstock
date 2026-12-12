@@ -137,6 +137,7 @@ describe("guidance", () => {
   const line = (o: Partial<Parameters<typeof pagingGuidance>[0]>) =>
     pagingGuidance({
       page: { offset: 0, nextOffset: 20 },
+      window: { offset: 0, limit: 20, depth: 200 },
       shown: 20,
       more: true,
       filters: true,
@@ -159,6 +160,16 @@ describe("guidance", () => {
     expect(line({ ...ended, shown: 0, count: { ...count, matched: 0 } })).toBe(
       "0 match (every word); none shown; end of the list.",
     );
+  });
+
+  test("names the limit that fits when the same one would be refused", () => {
+    const window = { offset: 150, limit: 30, depth: 200 };
+    const page = { offset: 150, nextOffset: 180 };
+    expect(line({ window, page, shown: 30 })).toBe(
+      "30 shown; pass offset 180 with limit 20 to read on.",
+    );
+    expect(pageWindow(180, 20, 200).offset).toBe(180);
+    expect(() => pageWindow(180, 30, 200)).toThrow("use a limit of at most 20");
   });
 
   test("never passes the envelope's limit", () => {

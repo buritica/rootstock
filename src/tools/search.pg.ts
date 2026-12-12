@@ -20,6 +20,7 @@ import {
   searchTool,
   surfaceFilter,
 } from "./index.ts";
+import { isoDate, sourceInstant } from "./source-date.ts";
 
 const db = openTestTransactor();
 const sc = `paged_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
@@ -178,6 +179,44 @@ describe("filters", () => {
     expect(slugs((await run({ query: "glaze firing" })).legs.entities ?? [])).toEqual([
       "glaze-firing-log",
     ]);
+  });
+
+  test("a source counts only while its reference is active", async () => {
+    const id = await entity("moved-record", { surface: "chat" });
+    const chat = async () =>
+      slugs((await run({ query: "", limit: 20, filters: { surface: "chat" } })).fused);
+    expect(await chat()).toContain("moved-record");
+    await q(`UPDATE ${T("surface_refs")} SET archived_at = now() WHERE entity_id = $1::uuid`, [id]);
+    expect(await chat()).not.toContain("moved-record");
+  });
+
+  test("the SQL date and the code's agree on what is a date, and when", async () => {
+    for (const text of [
+      "2026-03-01",
+      " 2026-03-01 ",
+      "2026-03-01T10:00",
+      "2026-03-01 10:00:30",
+      "2026-03-01T10:00:30.125Z",
+      "2026-03-01T10:00+05",
+      "2026-03-01T10:00-0330",
+      "2026-03-01T10:00:00+05:30",
+      "2026-02-29",
+      "2026-13-01",
+      "2026-03-01T25:00",
+      "2026-03",
+      "yesterday",
+      "infinity",
+      "",
+    ]) {
+      const iso = isoDate(text);
+      const code = iso === null ? null : new Date(/T.*[^Z]$/.test(iso) ? `${iso}Z` : iso).getTime();
+      const at = sourceInstant(sql`${text}::text`);
+      const [row] = await q<{ ms: number | null }>(
+        `SELECT (extract(epoch FROM ${at.text}) * 1000)::float8 AS ms`,
+        at.params,
+      );
+      expect([text, row?.ms ?? null]).toEqual([text, code]);
+    }
   });
 
   test("reach an extra leg as values and a predicate; the pooling leg filters documents, not pages", async () => {

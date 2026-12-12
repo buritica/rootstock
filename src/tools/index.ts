@@ -171,8 +171,10 @@ export interface PackDeps {
    * Search in pages (off by default): `offset` and `count` inputs, `page` and
    * `count` in the answer, and a `guidance` line. Every search then reads
    * `maxDepth` rows per leg, so the first page can rank differently from an
-   * unpaged search: measure it like a ranking change. Search's default
-   * description gains {@link PAGING_NOTE}; an app with its own adds it itself.
+   * unpaged search: measure it like a ranking change. `count` leaves out what
+   * `filters` do, but not what the `filter` strategy drops: never hide a
+   * record with that strategy alone when its existence is a secret. Search's
+   * default description gains {@link PAGING_NOTE}; an app with its own adds it itself.
    */
   readonly paging?: PagingOptions;
   /**

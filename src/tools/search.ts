@@ -226,18 +226,19 @@ function cutTo(window: PageWindow | null, limit: number, found: Found) {
 /** What paging adds to the answer: the page, the count it asked for, and a line saying how to go on. */
 function pagingFields(
   d: PackDeps,
+  window: PageWindow | null,
   cut: ReturnType<typeof cutTo>,
   shown: number,
   count: SearchCount | undefined,
 ): { readonly page?: SearchPage; readonly count?: SearchCount; readonly guidance?: string } {
-  if (!("page" in cut)) return {};
+  if (!window || !("page" in cut)) return {};
   const counted = count ? { count } : {};
   const more = cut.truncated.fused === true;
   const filters = d.filters !== undefined;
   return {
     page: cut.page,
     ...counted,
-    guidance: pagingGuidance({ page: cut.page, shown, more, filters, ...counted }),
+    guidance: pagingGuidance({ page: cut.page, window, shown, more, filters, ...counted }),
   };
 }
 
@@ -294,7 +295,7 @@ export async function searchTool(
     fused,
     lexicalMode: found.lexicalMode,
     ...(docs ? { documents: docs.documents } : {}),
-    ...pagingFields(d, cut, fused.length, count),
+    ...pagingFields(d, window, cut, fused.length, count),
     ...env(
       d,
       await citationsOf(d, ids),

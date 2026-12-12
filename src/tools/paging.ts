@@ -26,7 +26,11 @@ export class SearchRefusedError extends Error {
 
 export interface SearchPage {
   readonly offset: number;
-  /** Pass it as `offset` to read on; null when the list ended or reading stopped at `maxDepth`. */
+  /**
+   * Pass it as `offset` to read on; null when the list ended or reading
+   * stopped at `maxDepth`. The last page before `maxDepth` may need a smaller
+   * `limit`, which `guidance` names.
+   */
   readonly nextOffset: number | null;
 }
 
@@ -148,6 +152,7 @@ function countLine(c: SearchCount): string {
 /** The answer's `guidance`: how much this page is of what there is. Numbers and fixed words only. */
 export function pagingGuidance(o: {
   readonly page: SearchPage;
+  readonly window: PageWindow;
   readonly shown: number;
   /** The list goes on, read or not (`truncated.fused`). */
   readonly more: boolean;
@@ -155,15 +160,19 @@ export function pagingGuidance(o: {
   /** The app declared filters, so the line may suggest one. */
   readonly filters: boolean;
 }): string {
-  const { page, shown, count } = o;
+  const { page, window, shown, count } = o;
   const parts = count ? [countLine(count)] : [];
   // The vector and any-word legs also return records the count leaves out.
   const beyond = count && !count.capped && page.offset + shown > count.matched;
   parts.push(
     shown === 0 ? "none shown" : `${shown} shown${beyond ? ", near matches included" : ""}`,
   );
-  if (page.nextOffset !== null) parts.push(`pass offset ${page.nextOffset} to read on`);
-  else
+  if (page.nextOffset !== null) {
+    // Near the depth the same limit would be refused, so name the one that fits.
+    const left = window.depth - page.nextOffset;
+    const fits = left < window.limit ? ` with limit ${left}` : "";
+    parts.push(`pass offset ${page.nextOffset}${fits} to read on`);
+  } else
     parts.push(
       o.more ? "search reads no further, so narrow the query for more" : "end of the list",
     );

@@ -524,12 +524,15 @@ Nothing is kept between calls, so pages are stable while the corpus is. Each
 leg's list, the citations and `documents` follow the page. `nextOffset` is null
 when the list ended or reading stopped at `maxDepth`; `truncated.fused` tells
 them apart. A page past `maxDepth`, or an empty query without a filter, is an
-`isError` answer that says why. The app's `rerank` reorders within a page.
+`isError` answer that says why; when the last page before `maxDepth` needs a
+smaller `limit`, `guidance` names it. The app's `rerank` reorders within a page.
 
 `matched` counts distinct records up to `countCap` (200), and `capped` says
 there are more. `basis` is the form that ran (`lexical-all`, or `lexical-any`
 when no record holds every word), or `filters` with no query. The vector leg
-has no threshold, so it is never counted; nor are an extra leg's hits.
+has no threshold, so it is never counted; nor are an extra leg's hits. The
+count does include records the app's `filter` strategy then drops, so an app
+that hides records must do it with a predicate, not with that strategy alone.
 
 A filter is an input and an SQL predicate over the entity row, applied in
 every core leg and handed to `extraLegs` as `filters`. `surfaceFilter` and
@@ -539,7 +542,8 @@ SQL, which needs Postgres 16.
 
 With paging on, `search` writes `guidance` itself, from numbers and fixed
 words: "47 match (every word); 20 shown; pass offset 20 to read on." The app's
-`guidance` option still wins. `PAGING_NOTE` joins search's default
+`guidance` option still wins. `checkEnvelope` checks `page` and `count` when it
+is passed `paging: true`. `PAGING_NOTE` joins search's default
 description, so `descriptionsVersion` changes; an app with its own description
 adds it itself.
 
