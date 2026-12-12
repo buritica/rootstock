@@ -631,11 +631,7 @@ describe("day one", () => {
 
   test("10d. search pages through the corpus, filters by date, counts, and says how to read on", async () => {
     const service = minimalService(packDeps(tx, c), []);
-    type Answer = Awaited<ReturnType<typeof searchTool>> & {
-      page: { nextOffset: number | null };
-      count?: { matched: number; capped: boolean; basis: string };
-      guidance: string;
-    };
+    type Answer = Awaited<ReturnType<typeof searchTool>>;
     const ask = async (args: JsonObject) =>
       ((await callTool(service, "lib_search", args)) as { result: ToolAnswer }).result;
     const page = async (args: JsonObject) => (await ask(args)).structuredContent as Answer;
@@ -644,7 +640,7 @@ describe("day one", () => {
     for (let offset: number | null = 0; offset !== null; ) {
       const r = await page({ query: "workshop tools", limit: 2, offset });
       seen.push(...r.fused.map((h) => h.entityId));
-      offset = r.page.nextOffset;
+      offset = r.page?.nextOffset ?? null;
     }
     expect(seen.slice(0, 20)).toEqual(all.fused.map((h) => h.entityId));
     expect(new Set(seen).size).toBe(seen.length);

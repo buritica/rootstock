@@ -36,7 +36,12 @@ import {
 } from "../retrieval/index.ts";
 import { citationsOf, env } from "./answer.ts";
 import { checkPrefix } from "./contract.ts";
-import { type CitationLimits, checkEnvelope, type EnvelopeTier } from "./envelope.ts";
+import {
+  type CitationLimits,
+  checkEnvelope,
+  type EnvelopeTier,
+  type JsonObject,
+} from "./envelope.ts";
 import { type AppliedFilters, checkFilterNames, type SearchFilter } from "./filters.ts";
 import {
   PAGING_INPUTS,
@@ -474,14 +479,11 @@ function inputsOf(tool: ToolName, d: PackDeps): Record<string, z.ZodType> {
 }
 
 /** The core function's input from the call's arguments: what was given, with search's filters together. */
-function coreArgsOf(
-  core: object,
-  filters: PackDeps["filters"],
-  args: Readonly<Record<string, unknown>>,
-): Record<string, unknown> {
+function coreArgsOf(core: object, filters: PackDeps["filters"], args: JsonObject): JsonObject {
   const given = Object.keys(core).filter((k) => args[k] !== undefined);
   const isFilter = (k: string) => filters !== undefined && Object.hasOwn(filters, k);
-  const pick = (keys: string[]) => Object.fromEntries(keys.map((k) => [k, args[k]]));
+  const pick = (keys: string[]): JsonObject =>
+    Object.fromEntries(keys.map((k) => [k, args[k] ?? null]));
   const named = given.filter(isFilter);
   return {
     ...pick(given.filter((k) => !isFilter(k))),
@@ -528,12 +530,15 @@ export interface PackOptions {
   readonly onEnvelopeViolation?: (tool: string, problems: readonly string[]) => void;
 }
 
+/** The values of an extension's own inputs. */
+type AppInputs = Parameters<NonNullable<ToolExtension["appFields"]>>[1];
+
 /** A tool's result with the parts the app adds: its `app` fields, then its `guidance`. */
 async function withAppParts(
   o: PackOptions,
   tool: ToolName,
   result: ToolResult,
-  app: Parameters<NonNullable<ToolExtension["appFields"]>>[1],
+  app: AppInputs,
 ): Promise<ToolResult> {
   const ext = o.extend?.[tool];
   const answer = ext?.appFields ? { ...result, app: await ext.appFields(result, app) } : result;
@@ -545,9 +550,36 @@ type Registrar = {
   registerTool(
     name: string,
     config: Record<string, unknown>,
-    cb: (args: Record<string, unknown>) => Promise<unknown>,
+    cb: (args: JsonObject) => Promise<unknown>,
   ): unknown;
 };
+
+/** The tool's own result (the app's replacement, or the core function's), or the reason search refused the call. */
+async function resultOf(
+  o: PackOptions,
+  tool: ToolName,
+  core: object,
+  args: JsonObject,
+  app: AppInputs,
+) {
+  const ext = o.extend?.[tool];
+  try {
+    if (ext?.replace) return await ext.replace(args);
+    const filters = tool === "search" ? o.deps.filters : undefined;
+    const input = coreArgsOf(core, filters, args) as never;
+    return await CORE[tool](o.deps, input, ext?.strategies, app);
+  } catch (error) {
+    if (error instanceof SearchRefusedError) return error;
+    throw error;
+  }
+}
+
+/** Fails a bad search option at registration, not on the first search. */
+function checkSearchOptions({ documents, paging, filters, limits }: PackDeps): void {
+  if (documents) checkDocumentPolicy(documents, limits.bodyMaxChars);
+  if (paging) pagingPolicy(paging, limits.searchMax);
+  if (filters) checkFilterNames(filters);
+}
 
 /**
  * Registers the chosen pack tools on `server` (inside `serve`'s
@@ -559,10 +591,7 @@ export function registerGraphTools(
   o: PackOptions,
 ): { names: string[]; descriptionsVersion: string; contractVersion?: string } {
   checkPrefix("registerGraphTools", o.prefix);
-  // A bad document policy fails at registration, not on the first search.
-  if (o.deps.documents) checkDocumentPolicy(o.deps.documents, o.deps.limits.bodyMaxChars);
-  if (o.deps.paging) pagingPolicy(o.deps.paging, o.deps.limits.searchMax);
-  if (o.deps.filters) checkFilterNames(o.deps.filters);
+  checkSearchOptions(o.deps);
   const reg = server as unknown as Registrar;
   const names: string[] = [];
   const descriptions: Record<string, string> = {};
@@ -571,7 +600,6 @@ export function registerGraphTools(
     if (ext.strategies && tool !== "search")
       throw new Error(`registerGraphTools: strategies apply to search only, not ${tool}`);
     const core = inputsOf(tool, o.deps);
-    const filters = tool === "search" ? o.deps.filters : undefined;
     const paging = tool === "search" && o.deps.paging !== undefined;
     for (const k of Object.keys(ext.inputs ?? {})) {
       if (Object.hasOwn(core, k))
@@ -600,20 +628,8 @@ export function registerGraphTools(
       },
       async (args) => {
         const app = Object.fromEntries(Object.keys(ext.inputs ?? {}).map((k) => [k, args[k]]));
-        let result: Record<string, unknown>;
-        try {
-          result = ext.replace
-            ? await ext.replace(args)
-            : await CORE[tool](
-                o.deps,
-                coreArgsOf(core, filters, args) as never,
-                ext.strategies,
-                app,
-              );
-        } catch (error) {
-          if (error instanceof SearchRefusedError) return errorAnswer(error.message);
-          throw error;
-        }
+        const result = await resultOf(o, tool, core, args, app);
+        if (result instanceof SearchRefusedError) return errorAnswer(result.message);
         const subject = SUBJECT[tool];
         if (subject !== undefined && result[subject] === null)
           return errorAnswer(`${String(args.kind)}/${String(args.slug)} not found`);

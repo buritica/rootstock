@@ -28,6 +28,7 @@ import {
   pagingGuidance,
   pagingPolicy,
   type SearchCount,
+  type SearchPage,
   SearchRefusedError,
 } from "./paging.ts";
 import { sourceInstant } from "./source-date.ts";
@@ -104,6 +105,9 @@ function withExtraLegs(
   return { legs, truncated };
 }
 
+/** The values of the extension's own inputs, as the strategies take them. */
+type AppInputs = Parameters<NonNullable<SearchStrategies["rewrite"]>>[1];
+
 export interface SearchInput {
   readonly query: string;
   readonly kinds?: string[];
@@ -146,7 +150,7 @@ async function ranked(
   s: CallSelection,
   limit: number,
   strategies: SearchStrategies,
-  app: Readonly<Record<string, unknown>>,
+  app: AppInputs,
 ): Promise<Found> {
   const r = await search(d.sql, d.spec, query, {
     limit,
@@ -210,6 +214,44 @@ function keepHits(found: Found, keep: (h: Hit) => boolean): Found {
   };
 }
 
+/** The lists as the answer holds them: the call's page with paging on, all of them without. */
+function cutTo(window: PageWindow | null, limit: number, found: Found) {
+  const { legs, truncated } = found;
+  if (!window)
+    return { legs, truncated: { ...truncated }, fused: found.listed ?? fuse(legs, limit) };
+  const fused = found.listed ?? fuse(legs, window.depth + 1);
+  return cutPage(window, { legs, truncated, fused });
+}
+
+/** What paging adds to the answer: the page, the count it asked for, and a line saying how to go on. */
+function pagingFields(
+  d: PackDeps,
+  cut: ReturnType<typeof cutTo>,
+  shown: number,
+  count: SearchCount | undefined,
+): { readonly page?: SearchPage; readonly count?: SearchCount; readonly guidance?: string } {
+  if (!("page" in cut)) return {};
+  const counted = count ? { count } : {};
+  const more = cut.truncated.fused === true;
+  const filters = d.filters !== undefined;
+  return {
+    page: cut.page,
+    ...counted,
+    guidance: pagingGuidance({ page: cut.page, shown, more, filters, ...counted }),
+  };
+}
+
+/** Where ingested text is in a search's answer. */
+const UNTRUSTED_FIELDS = [
+  "legs.*[].name",
+  "legs.*[].slug",
+  "legs.*[].passage.text",
+  "fused[].name",
+  "fused[].slug",
+  "fused[].passage.text",
+];
+const UNTRUSTED_DOCUMENTS = ["documents[].name", "documents[].slug", "documents[].text"];
+
 /**
  * The default search. Throws {@link SearchRefusedError} for a call the client
  * can correct (too deep, or neither a query nor a filter). `count` counts
@@ -220,29 +262,27 @@ export async function searchTool(
   d: PackDeps,
   input: SearchInput,
   strategies: SearchStrategies = {},
-  app: Readonly<Record<string, unknown>> = {},
+  app: AppInputs = {},
 ) {
   const limit = Math.min(input.limit ?? 10, d.limits.searchMax);
   const window = windowOf(d, input, limit);
   const filters = appliedFilters(d.filters, input.filters);
   const browse = d.filters !== undefined && input.query.trim() === "";
   if (browse && !filters) throw new SearchRefusedError("give a query, or at least one filter");
-  const query = strategies.rewrite && !browse ? strategies.rewrite(input.query, app) : input.query;
+  // A listing has no query to rewrite, run or rerank by.
+  const { filter } = strategies;
+  const steps: SearchStrategies = browse ? {} : strategies;
+  const query = steps.rewrite ? steps.rewrite(input.query, app) : input.query;
   const selection = selectionOf(input, filters);
   const depth = window?.depth ?? limit;
-  let found = browse
+  const all = browse
     ? await listed(d, selection, depth)
     : await ranked(d, query, selection, depth, strategies, app);
-  const keep = strategies.filter;
-  if (keep) found = keepHits(found, (h) => keep(h, app));
-  const list = found.listed ?? fuse(found.legs, window ? depth + 1 : limit);
-  const cut = window
-    ? cutPage(window, { legs: found.legs, truncated: found.truncated, fused: list })
-    : { legs: found.legs, truncated: { ...found.truncated }, fused: list };
+  const found = filter ? keepHits(all, (h) => filter(h, app)) : all;
+  const cut = cutTo(window, limit, found);
   const { legs, truncated } = cut;
-  let fused = cut.fused;
   // A page's reranking stays on the page, so no record moves to another one.
-  if (strategies.rerank && !browse) fused = (await strategies.rerank(query, fused)).slice(0, limit);
+  const fused = steps.rerank ? (await steps.rerank(query, cut.fused)).slice(0, limit) : cut.fused;
   const count = input.count ? await countOf(d, query, selection, found) : undefined;
   const docs = d.documents ? await documentsFor(d, d.documents, fused) : null;
   // Fused hits are cited first, so a citation cap falls on the legs' tail.
@@ -254,32 +294,15 @@ export async function searchTool(
     fused,
     lexicalMode: found.lexicalMode,
     ...(docs ? { documents: docs.documents } : {}),
-    ...("page" in cut
-      ? {
-          page: cut.page,
-          ...(count ? { count } : {}),
-          guidance: pagingGuidance({
-            page: cut.page,
-            shown: fused.length,
-            more: truncated.fused === true,
-            ...(count ? { count } : {}),
-            filters: d.filters !== undefined,
-          }),
-        }
-      : {}),
+    ...pagingFields(d, cut, fused.length, count),
     ...env(
       d,
       await citationsOf(d, ids),
       ids,
       truncated,
       [
-        "legs.*[].name",
-        "legs.*[].slug",
-        "legs.*[].passage.text",
-        "fused[].name",
-        "fused[].slug",
-        "fused[].passage.text",
-        ...(docs ? ["documents[].name", "documents[].slug", "documents[].text"] : []),
+        ...UNTRUSTED_FIELDS,
+        ...(docs ? UNTRUSTED_DOCUMENTS : []),
         "citations[].nativeId",
         "citations[].url",
       ],

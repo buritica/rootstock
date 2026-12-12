@@ -303,24 +303,29 @@ function checkGuidance(answer: Answer): string[] {
 const isCount = (v: Json | undefined): v is number =>
   typeof v === "number" && Number.isInteger(v) && v >= 0;
 
-/** A paged search's `page` and `count`, where the answer has them. */
-function checkPaging({ page, count }: Answer): string[] {
+function checkPage(page: Json): string[] {
+  const { offset, nextOffset } = isObject(page) ? page : {};
+  if (!isCount(offset)) return ["page.offset is not a whole number"];
+  return nextOffset === null || (isCount(nextOffset) && nextOffset > offset)
+    ? []
+    : ["page.nextOffset is not null or a whole number past page.offset"];
+}
+
+function checkCount(count: Json): string[] {
+  const { matched, capped, basis } = isObject(count) ? count : {};
   const problems: string[] = [];
-  if (page !== undefined) {
-    const { offset, nextOffset } = isObject(page) ? page : {};
-    if (!isCount(offset)) problems.push("page.offset is not a whole number");
-    else if (nextOffset !== null && !(isCount(nextOffset) && nextOffset > offset))
-      problems.push("page.nextOffset is not null or a whole number past page.offset");
-  }
-  if (count !== undefined) {
-    const { matched, capped, basis } = isObject(count) ? count : {};
-    if (!isCount(matched)) problems.push("count.matched is not a whole number");
-    if (typeof capped !== "boolean") problems.push("count.capped is not a boolean");
-    if (typeof basis !== "string" || !/^(lexical-all|lexical-any|filters)$/.test(basis))
-      problems.push("count.basis is not lexical-all, lexical-any or filters");
-  }
+  if (!isCount(matched)) problems.push("count.matched is not a whole number");
+  if (typeof capped !== "boolean") problems.push("count.capped is not a boolean");
+  if (typeof basis !== "string" || !/^(lexical-all|lexical-any|filters)$/.test(basis))
+    problems.push("count.basis is not lexical-all, lexical-any or filters");
   return problems;
 }
+
+/** A paged search's `page` and `count`, where the answer has them. */
+const checkPaging = ({ page, count }: Answer): string[] => [
+  ...(page === undefined ? [] : checkPage(page)),
+  ...(count === undefined ? [] : checkCount(count)),
+];
 
 /** The full-tier checks, by the envelope field each one owns. */
 const FULL_CHECKS: readonly [(typeof RESERVED_NAMES)[number], (a: Answer) => string[]][] = [

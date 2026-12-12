@@ -127,7 +127,7 @@ describe("pages", () => {
         const r = await run({ query: "glaze firing", limit, offset });
         expect(checkEnvelope(r, { paging: true })).toEqual([]);
         seen.push(...slugs(r.fused));
-        offset = "page" in r && r.page ? r.page.nextOffset : null;
+        offset = r.page?.nextOffset ?? null;
       }
       return seen;
     };
@@ -260,8 +260,7 @@ describe("browsing without a query", () => {
 
 describe("count", () => {
   const count = async (query: string, over: Partial<SearchInput> = {}, countCap = 200) => {
-    const r = await run({ query, count: true, ...over }, { paging: { countCap } });
-    return "count" in r ? r.count : undefined;
+    return (await run({ query, count: true, ...over }, { paging: { countCap } })).count;
   };
   test("counts each record once, by words or name, in the form that ran", async () => {
     const every = { capped: false, basis: "lexical-all" } as const;
