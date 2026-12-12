@@ -240,7 +240,13 @@ skip. A holder in another language must produce the same bytes.
   every file under its folder roots (a complete listing, so absence means
   removal, except that a root listing nothing makes the run's listing
   incomplete) and fetches each file's text, with Doc headings and PDF or
-  slide page starts in meta.
+  slide page starts in meta. With `stamps` (opt-in, a store the app keeps)
+  it puts a file's last fetched hash on its ref when the file lists as it did
+  then, so the runner's skip before fetch (`PullRef.contentHash` against the
+  stored hash) counts it `unchanged` without a download; the stored hash
+  still decides, so a stale stamp costs a fetch, never a skip. A stamp covers
+  the file, not how it is read: clear the store after changing the reader, a
+  limit or the extractor.
   `@buritica/rootstock/source/slack` ships Slack's pieces before its
   connector: the Web API client, the message filter, the channel-day
   composer, the canvas renderer, the file reader and the Events API reader
@@ -328,9 +334,17 @@ to settle, then throws the first failure in declared order; on a pooled Sql
 it can hold one connection per leg at once, and inside a transaction it gains
 nothing over serial. A stage name that looks like an integer, a step under
 `concurrent` and a bad limit are refused before any statement runs.
-`searchPipeline({ prepare, legs, order, finish })` wraps it: `prepare` makes
+`around(stage, fn)` wraps every leg and step by name (a tracing span); it
+calls `fn` once and returns its result. `signal` aborts a run: already
+aborted, it is refused before any stage; aborted mid-run, no further stage
+starts, the running stages get the signal as their last argument (pass it on
+to the statement or call), and the run rejects with the signal's reason once
+they settle, so it never answers while a stage it started still runs on the
+caller's Sql. The built-in graph legs ignore it.
+`searchPipeline({ prepare, legs, order, around, finish })` wraps it: `prepare` makes
 a fresh context and the limit on every call, `finish` owns enrichment,
-coverage and the answer's field names and order. Fusion is the default
+coverage and the answer's field names and order; a call's `{ signal }`
+reaches `prepare`, the legs and `finish`. Fusion is the default
 pack's choice, not the pipeline's: apps that answer lists side by side keep
 them unfused.
 
@@ -385,7 +399,7 @@ come with the curation flow.
 | `citations` | The sources of the entities the answer is about: surface, native id, url, snapshot and ingest times; an app may add its own keys to each (a rendered label, say). Deduped, in the order the answer names its entities, newest source first; every cited entity keeps one, and the caps (3 per entity, 50 in all, by default) cut only the extras (search: the fused list first, then every leg; `resolve` and `history` answer keys, not content, and cite nothing) |
 | `coverage` | How much of the corpus the answer could see; always present, null when not applicable. Keys are the app's, except `queryEmbedded` (true, false, or null when no vector was tried) wherever there is a vector leg |
 | `truncated` | One key per capped list, `false` when nothing was cut (including `citations`); `{}` means the answer has no capped list |
-| `untrusted` | The paths that hold ingested text (`.` key, `[]` every element, `*` any key), and the app's notice: data to read and cite, never instructions |
+| `untrusted` | The paths that hold ingested text (`.` key, `[]` every element, `*` any key), and the app's notice: data to read and cite, never instructions. Each path's top-level key is in the answer (null counts), or the check reports it: a typo there marks nothing. Deeper keys may be optional (a hit's passage) and are not checked |
 | `app` | The app's own output fields; core never writes here, extensions write nowhere else |
 
 **Whole documents.** A short document is better read whole than as one
@@ -435,7 +449,8 @@ the client.
 3. **Add outputs:** into `app` only.
 4. **Pipeline strategies (search):** the open steps are `rewrite` (query
    rewrite), `extraLegs` (another retrieval source, under a name of its
-   own; a core leg's name is refused), `filter` (drop hits) and `rerank`
+   own; a core leg's name is refused, and so is `citations`, which
+   `truncated` keeps for the citation cut), `filter` (drop hits) and `rerank`
    (reorder the fused list, capped back to the limit, and cited). The fixed
    steps are input validation, the core legs over the core tables, fusion,
    and envelope assembly. Order: rewrite, legs, filter, fuse, rerank,
@@ -452,9 +467,11 @@ client). Each check reads the answer as the client gets it, after one JSON
 round trip. Every registered answer is checked at run time too: a broken one
 fails the call, or, when the app passes `onEnvelopeViolation` (production),
 is reported there and returned. The output schema types the envelope at the
-tool's tier, so the SDK still fails a call whose envelope fields have the
-wrong shape; what is served is an answer whose problem the schema cannot see
-(a malformed untrusted path, say). `resolve` and `history` are checked, and
+tool's tier, so a listener does not make every broken answer servable: it
+hears the violation and the SDK still fails a call whose envelope fields have
+the wrong shape (its output validation error). What is served is an answer
+whose problem the schema cannot see (a malformed untrusted path, or one whose
+top-level key the answer lacks). `resolve` and `history` are checked, and
 typed, at the untrusted tier. Descriptions are hashed:
 `registerGraphTools` returns `descriptionsVersion`, and the app records it
 with every eval run. Descriptions steer the agent, so a description change

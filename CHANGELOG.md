@@ -7,6 +7,88 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+- `retrieval`: `runLegs` takes `around(stage, fn)`, a wrapper per leg and step
+  (tracing spans), and `signal`, an `AbortSignal`: already aborted, the run is
+  refused before any stage; aborted mid-run, no further stage starts, the
+  running stages get the signal as their last argument
+  (`LegStrategy.run(ctx, take, signal?)`, `StepStrategy.step(ctx, signal?)`)
+  and the run rejects with the signal's reason once they settle (it still
+  never answers while a stage it started runs). `searchPipeline` takes
+  `around`, and the function it returns takes `{ signal }` per call, passed to
+  `prepare` and `finish` too. New types `StageWrapper`, `PipelineCall`. The
+  built-in graph legs ignore the signal. Without either option nothing
+  changes.
+- `tools`: an untrusted path whose top-level key the answer lacks is now a
+  violation (`untrusted path "x.y" names "x", which the answer does not
+  have`): `checkEnvelope` and the conformance kit report it, and a registered
+  tool fails the call or tells `onEnvelopeViolation`, as for any other
+  violation. A typo there used to mark nothing untrusted, silently. Deeper
+  keys are not checked (they may be optional). Breaking for an app that lists
+  a path for a top-level field it sometimes leaves out (or sets `undefined`):
+  answer `null` instead, or list the path only when the field is there.
+- `tools`: `searchTool` refuses an extra leg named `citations` (it throws, as
+  for a core leg's name): its `truncated` key would overwrite
+  `truncated.citations`, the citation cut.
+- `tools`: `onEnvelopeViolation` is documented for what it does: it hears
+  every violation, but the SDK's output schema still fails a call whose
+  envelope fields have the wrong shape; only problems the schema cannot see
+  (a malformed or unknown untrusted path) are served. No behaviour change.
+- New subpath `severity`: `eventSeverity` and `ERROR_EVENTS`, loading no
+  package (`serve` loads the MCP SDK). `serve` and `usage` still re-export
+  both.
+- Peer range: `unpdf` is `^1.8.1 || ^2.0.0` (the calls `office-extract` makes,
+  `getDocumentProxy` and `extractText`, pass its tests on unpdf 2.1.0 and
+  2.2.3).
+- `lock`: the fence (L2) writes the fencing row only while its backend holds
+  the advisory key (`pg_locks` for `pg_backend_pid()`), so a session that
+  lost the key between its try-lock and its fence no longer overwrites the
+  row of the run that took the lock in that gap (#41). L2 now always answers
+  one row, `pid` and `fenced`; the acquire refuses `CONN` when the fence ran
+  on another backend (as before, now without writing) or wrote nothing on
+  its own (new message, `actualPid` equal to `expectedPid`). The statement
+  text changes: goldens over the fence statement change. No migration.
+- `lock`: `ERR_ROOTSTOCK_LOCK_MALFUNCTION` carries `answerField`
+  (`"locked" | "pid"`, also in `details`; type `MalfunctionField`) so a
+  non-boolean `locked` and an unreadable pid after `locked === true` can be
+  told apart (#41). `answer` still holds the raw value of that column. The
+  pid case has its own message.
+- `lock` tests: `stall.pg.ts` S3 waits (bounded) for the other backend to
+  free the lock after its close instead of reading `pg_locks` once (#97).
+- `queue`: `ack` deletes a row on its claimed `version` alone. The
+  wall-clock `updated_at <= claimed_at` term is gone, so a server clock that
+  steps back between an enqueue and a claim no longer turns an untouched
+  row's ack into a release (and a rerun). Rows an enqueue touched after the
+  claim still release, as before. Breaking: no. Migration: none (the
+  `version` column shipped in 0.8.0). Relies on the rule 0.8.0 set: every
+  writer of the table runs rootstock 0.8.0 or later; a pre-0.8 enqueuer does
+  not bump `version`, and its coalesce into a claimed row would now be
+  deleted by the ack instead of caught by the time check (#39).
+- `source/drive`: `driveConnector({ stamps })`, opt-in version stamps through
+  a `DriveStampStore` (`read(ids)`, `write(id, stamp)`) the app keeps. The
+  listing puts a file's last fetched content hash on its ref when the file
+  lists as it did then (every listed field, `modifiedTime` and the new
+  `md5Checksum` among them, and the `headings` option), so the runner's skip
+  before fetch counts it `unchanged` without downloading it; the stored hash
+  still decides. A stamp is written only for an outcome a refetch of the same
+  version cannot change: text (except a Google Doc with no headings, which a
+  failed Docs read looks like), `unreadable`, or a text-less scan; never for
+  a file listed with neither `modifiedTime` nor `md5Checksum`. Off by
+  default because it needs the app's storage and lowers the run's `fetched`
+  count and model reads. The stamp does not cover the client's
+  configuration: clear the store after adding a reader, raising a
+  limit, or changing the extractor (an `unpdf` major, say) or anything else that
+  changes the record a fetch builds, or unchanged files keep their old text.
+- `source/drive`: `scanTextless(file)` on the client, true once after a PDF
+  with no text layer and no model reader for it (none, or over
+  `maxScanPdfBytes`) answered null. Its record's `meta.content` stays
+  `"none"`, so hashes do not change; with stamps it is no longer downloaded
+  every run.
+- `source/drive`: listings ask Drive for `md5Checksum` and `DriveFile` carries
+  it when Drive reports one. It is not in a record's fields or hash. Breaking
+  only for a hand-written `DriveHttpClient` implementation (not a
+  `driveConnector` client fake, where it is optional): it must add
+  `scanTextless`. No migration.
+
 ## 0.28.0 (2026-12-12)
 
 Whole-document reads: `read` pages a long body, and `search` can hand back short results whole and the top N in full.

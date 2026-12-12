@@ -67,8 +67,23 @@ JOIN jsonb_array_elements_text($1::text::jsonb) WITH ORDINALITY AS b(n, i)
   ON a.i < b.i AND a.n <> b.n AND hashtext(a.n) = hashtext(b.n)
 ORDER BY a.i, b.i`;
 
+/**
+ * "This backend holds the one-key advisory lock hashtext($1) in this
+ * database": L2's guard, so a session that no longer holds the key writes no
+ * fencing row (#41).
+ */
+const OWN_KEY_HELD = LOCK_HELD_PREDICATE.replace(
+  "WHERE ",
+  "WHERE pid = pg_backend_pid()\n    AND ",
+);
+
 export interface TableStatements {
-  /** L2 fence, params [name, holder]. */
+  /**
+   * L2 fence, params [name, holder]: one row, this backend's `pid` and
+   * whether it wrote (`fenced`). It writes only while this backend holds the
+   * advisory key (#41), so a session that lost the key between L1 and L2
+   * never overwrites the holder's row; the acquire refuses CONN either way.
+   */
   readonly fence: string;
   /** L4 recovery claim, params [name]. */
   readonly claim: string;
@@ -87,10 +102,14 @@ export interface TableStatements {
 export function tableStatements(table: { schema: string; name: string }): TableStatements {
   const t = quoteTable(table);
   return Object.freeze({
-    fence: `INSERT INTO ${t} (name, holder, acquired_at, heartbeat_at)
-VALUES ($1, $2::uuid, now(), now())
+    fence: `WITH w AS (
+INSERT INTO ${t} (name, holder, acquired_at, heartbeat_at)
+SELECT $1::text, $2::uuid, now(), now()
+WHERE ${OWN_KEY_HELD}
 ON CONFLICT (name) DO UPDATE SET holder = $2::uuid, acquired_at = now(), heartbeat_at = now()
-RETURNING pg_backend_pid() AS pid`,
+RETURNING 1
+)
+SELECT pg_backend_pid() AS pid, EXISTS (SELECT 1 FROM w) AS fenced`,
     claim: `SELECT pg_try_advisory_lock(hashtext($1)) AS locked, pg_backend_pid() AS pid,
        (SELECT holder::text FROM ${t} WHERE name = $1) AS holder`,
     heartbeat: `UPDATE ${t} SET heartbeat_at = now() WHERE name = $1 AND holder = $2::uuid RETURNING 1 AS ok`,

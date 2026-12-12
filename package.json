@@ -44,6 +44,7 @@
     "./retrieval": "./src/retrieval/index.ts",
     "./serve": "./src/serve/index.ts",
     "./serve/auth": "./src/serve/auth/index.ts",
+    "./severity": "./src/severity/index.ts",
     "./usage": "./src/usage/index.ts",
     "./graph": "./src/graph/index.ts",
     "./source": "./src/source/index.ts",
@@ -97,7 +98,7 @@
     "jszip": "~3.10.2",
     "mammoth": "^1.13.0",
     "pdf-lib": "^1.17.1",
-    "unpdf": "^1.8.1",
+    "unpdf": "^1.8.1 || ^2.0.0",
     "zod": "^4.5.4"
   },
   "peerDependenciesMeta": {

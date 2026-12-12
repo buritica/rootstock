@@ -1,19 +1,22 @@
 import { describe, expect, test } from "bun:test";
-import type { McpServer } from "@modelcontextprotocol/server";
+import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import type { Sql } from "../db/index.ts";
 import { defineVocabulary, graphSpec } from "../graph/index.ts";
+import { connectPeer } from "../serve/rpc.test-support.ts";
 import type { ToolAnswer } from "./conformance.ts";
 import {
   checkEnvelope,
   DOCUMENTS_NOTE,
   type PackDeps,
   registerGraphTools,
+  searchTool,
   TOOL_NAMES,
   UNTRUSTED_NOTICE,
 } from "./index.ts";
 
 const ok = {
+  entity: { name: "n" },
   citations: [],
   coverage: null,
   truncated: { body: false },
@@ -141,6 +144,24 @@ describe("registerGraphTools", () => {
   });
 });
 
+describe("searchTool's extra legs", () => {
+  // Every statement answers no rows: the legs, the coverage count and citations are empty.
+  const empty = Object.assign(async () => [], { unsafe: async () => [] }) as unknown as Sql;
+  const d = { ...deps, sql: empty };
+
+  test("an extra leg gets its own list and truncated key", async () => {
+    const r = await searchTool(d, { query: "q" }, { extraLegs: async () => ({ images: [] }) });
+    expect(r.legs.images).toEqual([]);
+    expect(r.truncated).toMatchObject({ images: false, citations: false });
+  });
+
+  test("an extra leg named citations is refused: truncated.citations is the citation cut", async () => {
+    await expect(
+      searchTool(d, { query: "q" }, { extraLegs: async () => ({ citations: [] }) }),
+    ).rejects.toThrow('extra leg "citations" would collide with truncated.citations');
+  });
+});
+
 describe("registered tools", () => {
   const handlerOf = (o: Omit<Parameters<typeof registerGraphTools>[1], "prefix" | "deps">) => {
     const { server, seen } = fake();
@@ -208,5 +229,44 @@ describe("registered tools", () => {
     })({ kind: "p", slug: "s" });
     expect(JSON.parse(r.content?.[0]?.text ?? "")).toEqual(answer);
     expect(r.structuredContent).toEqual(answer);
+  });
+
+  test("with a listener, a violation the output schema can see still fails the call; one it cannot is served", async () => {
+    const heard: string[][] = [];
+    const answers: Record<string, object> = {
+      // A wrong-shaped envelope field: the SDK's output schema rejects it.
+      schema: { ...ok, citations: {} },
+      // A typo in an untrusted path: no schema can see it.
+      typo: { ...ok, untrusted: { fields: ["entiy.name"], notice: "n" } },
+    };
+    const server = new McpServer({ name: "t", version: "0" });
+    registerGraphTools(server, {
+      prefix: "lib",
+      tools: ["read"],
+      deps,
+      extend: { read: { replace: async (a) => ({ ...answers[String(a.slug)] }) } },
+      onEnvelopeViolation: (_t, p) => void heard.push([...p]),
+    });
+    const peer = await connectPeer(server);
+    try {
+      const broken = (await peer.callTool("lib_read", { kind: "p", slug: "schema" })).result as {
+        isError?: boolean;
+        content: { text: string }[];
+      };
+      expect(broken.isError).toBe(true);
+      expect(broken.content[0]?.text).toMatch(/output validation/i);
+      const served = (await peer.callTool("lib_read", { kind: "p", slug: "typo" })).result as {
+        isError?: boolean;
+        structuredContent: object;
+      };
+      expect(served.isError).toBeFalsy();
+      expect(served.structuredContent).toEqual(answers.typo ?? {});
+      expect(heard).toEqual([
+        ["citations is not an array"],
+        ['untrusted path "entiy.name" names "entiy", which the answer does not have'],
+      ]);
+    } finally {
+      await peer.close();
+    }
   });
 });

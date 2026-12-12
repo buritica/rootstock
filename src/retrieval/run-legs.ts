@@ -7,11 +7,16 @@
  */
 import { cutLeg } from "./leg.ts";
 
-/** A ranked list. `null` means the leg did not run: its key is absent from the answer. */
+/**
+ * A ranked list. `null` means the leg did not run: its key is absent from the
+ * answer. `signal` is the run's (`RunLegsOptions.signal`), undefined without
+ * one: pass it on to the statement or call the leg makes so an abort stops it.
+ */
 export interface LegStrategy<Ctx, Row, Side> {
   readonly run: (
     ctx: Ctx,
     take: number,
+    signal?: AbortSignal,
   ) => Promise<{ readonly rows: readonly Row[]; readonly side: Side } | null>;
 }
 
@@ -21,10 +26,11 @@ export interface LegStrategy<Ctx, Row, Side> {
  * writing it to the ctx of this run (the object `prepare` returns fresh on
  * every call, or that the caller passes to `runLegs`), never to a variable
  * that outlives the call. A ctx or closure shared across calls races: one
- * request's value leaks into another's answer.
+ * request's value leaks into another's answer. `signal` is the run's, as for
+ * a leg.
  */
 export interface StepStrategy<Ctx> {
-  readonly step: (ctx: Ctx) => Promise<void>;
+  readonly step: (ctx: Ctx, signal?: AbortSignal) => Promise<void>;
 }
 
 /**
@@ -68,11 +74,57 @@ export interface RunLegsOptions {
    * declared order, if any (see `LegOrder`).
    */
   readonly order?: LegOrder;
+  /**
+   * Wraps every stage, leg or step, by its name: a tracing span, say
+   * (`(stage, fn) => tracer.span("search." + stage, fn)`). It must call `fn`
+   * once and return what `fn` resolves to; the cut happens inside `fn`.
+   */
+  readonly around?: StageWrapper;
+  /**
+   * Aborts the run. Already aborted: refused before any stage runs. Aborted
+   * mid-run: no further stage starts, the stages already running get the
+   * signal (as their last argument) and the run rejects with the signal's
+   * reason once they settle. The run never answers while a stage it started
+   * still runs on the caller's Sql.
+   */
+  readonly signal?: AbortSignal;
 }
+
+/** A per-stage wrapper (`RunLegsOptions.around`). */
+export type StageWrapper = <T>(stage: string, fn: () => Promise<T>) => Promise<T>;
 
 const INTEGER_KEY = /^(0|[1-9]\d*)$/;
 
 const isStep = <Ctx>(s: Stage<Ctx>): s is StepStrategy<Ctx> => "step" in s;
+
+type StageAnswer = LegAnswer<unknown, LegSide> | null;
+type StageRun = () => Promise<StageAnswer>;
+
+/** Every stage settles before this answers or throws: none still runs on the caller's Sql. */
+async function runConcurrent(runs: readonly StageRun[], signal?: AbortSignal) {
+  const settled = await Promise.allSettled(runs.map((run) => run()));
+  signal?.throwIfAborted();
+  return settled.map((r) => {
+    if (r.status === "rejected") throw r.reason;
+    return r.value;
+  });
+}
+
+async function runSerial(runs: readonly StageRun[], signal?: AbortSignal) {
+  const results: StageAnswer[] = [];
+  for (const run of runs) {
+    try {
+      results.push(await run());
+    } catch (e) {
+      // A stage that failed because of the abort: the run rejects with its reason.
+      // ponytail: a stage's own failure after the abort is dropped too; log it here if an aborted run ever hides one that mattered
+      signal?.throwIfAborted();
+      throw e;
+    }
+    signal?.throwIfAborted();
+  }
+  return results;
+}
 
 /**
  * Runs `stages` in their declared order (`serial`) or all at once
@@ -97,25 +149,26 @@ export async function runLegs<Ctx, L extends Readonly<Record<string, Stage<Ctx>>
       throw new Error(`rootstock runLegs: step "${name}" needs serial order`);
     }
   }
-  const runOne = async (stage: Stage<Ctx>) => {
+  const { around, signal } = opts;
+  signal?.throwIfAborted();
+  const runStage = async (stage: Stage<Ctx>): Promise<StageAnswer> => {
+    // Checked here, not only between stages: a wrapper may await before it calls `fn`.
+    signal?.throwIfAborted();
     if (isStep(stage)) {
-      await stage.step(ctx);
+      await stage.step(ctx, signal);
       return null;
     }
-    const r = await stage.run(ctx, take);
+    const r = await stage.run(ctx, take, signal);
     if (r === null) return null;
     const cut = cutLeg(r.rows, opts.limit);
     return { items: cut.items, truncated: cut.truncated, side: r.side };
   };
-  const results: (LegAnswer<unknown, LegSide> | null)[] = [];
-  if (order === "concurrent") {
-    // Every leg settles before the run answers or throws: none still runs on the caller's Sql.
-    const settled = await Promise.allSettled(entries.map(([, s]) => runOne(s)));
-    for (const r of settled) if (r.status === "rejected") throw r.reason;
-    for (const r of settled) if (r.status === "fulfilled") results.push(r.value);
-  } else {
-    for (const [, s] of entries) results.push(await runOne(s));
-  }
+  // Async, so a wrapper that throws at once rejects its stage and never skips the settle.
+  const runs = entries.map(
+    ([name, stage]): StageRun =>
+      around ? async () => around(name, () => runStage(stage)) : () => runStage(stage),
+  );
+  const results = await (order === "concurrent" ? runConcurrent : runSerial)(runs, signal);
   const answers: Record<string, LegAnswer<unknown, LegSide>> = {};
   entries.forEach(([name], i) => {
     const a = results[i];
@@ -138,22 +191,34 @@ export interface SearchPipeline<In, Ctx, L, Out> {
    * on every call: a step writes its result there for `finish` to read, so a
    * pipeline built once serves concurrent calls without sharing state.
    */
-  readonly prepare: (input: In) => Promise<Prepared<Ctx>>;
+  readonly prepare: (input: In, signal?: AbortSignal) => Promise<Prepared<Ctx>>;
   readonly legs: L;
   readonly order?: LegOrder;
+  /** Wraps every leg and step (see `RunLegsOptions.around`); `prepare` and `finish` are not wrapped. */
+  readonly around?: StageWrapper;
   /** Enrichment, coverage and the answer's own field names and order. */
-  readonly finish: (ctx: Ctx, legs: LegAnswers<L>) => Promise<Out>;
+  readonly finish: (ctx: Ctx, legs: LegAnswers<L>, signal?: AbortSignal) => Promise<Out>;
+}
+
+/** Per call: `signal` aborts this call (see `RunLegsOptions.signal`); it also reaches `prepare` and `finish`. */
+export interface PipelineCall {
+  readonly signal?: AbortSignal;
 }
 
 export function searchPipeline<In, Ctx, L extends Readonly<Record<string, Stage<Ctx>>>, Out>(
   p: SearchPipeline<In, Ctx, L, Out>,
-): (input: In) => Promise<Out> {
-  return async (input) => {
-    const prepared = await p.prepare(input);
+): (input: In, call?: PipelineCall) => Promise<Out> {
+  return async (input, call) => {
+    const signal = call?.signal;
+    // Refused before prepare, whose statements count as the call's.
+    signal?.throwIfAborted();
+    const prepared = await p.prepare(input, signal);
     const legs = await runLegs(prepared.ctx, p.legs, {
       limit: prepared.limit,
       ...(p.order ? { order: p.order } : {}),
+      ...(p.around ? { around: p.around } : {}),
+      ...(signal ? { signal } : {}),
     });
-    return p.finish(prepared.ctx, legs);
+    return p.finish(prepared.ctx, legs, signal);
   };
 }

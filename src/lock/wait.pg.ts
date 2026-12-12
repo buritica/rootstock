@@ -1,5 +1,5 @@
 // rootstock-test: driver-only
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import type { Sql } from "../db/index.ts";
 import {
   openSecond,
@@ -12,6 +12,7 @@ import { migrateSlice } from "../migrate/slice.ts";
 import {
   lateBunSqlDestroy,
   lockDriver,
+  lockHeldWithin,
   openBunSqlClient,
   openPostgresJsClient,
 } from "./fixtures.pg-support.ts";
@@ -33,6 +34,8 @@ import { B0, B1, B2, L1, L3, L6, tableStatements } from "./statements.ts";
 // R-D7 (w4d §8.1): block mode, below.
 
 const POLL_MS = 50;
+/** Over one poll, for the L1 round trip and a late timer on a shared CI runner. */
+const GRANT_SLACK_MS = 50;
 
 let main: TestTransactor;
 let admin: TestTransactor;
@@ -64,11 +67,31 @@ afterAll(async () => {
   await main.close();
 });
 
-function open(): LockSession {
-  return lockDriver() === "bun-sql"
-    ? bunSqlLockSession(openBunSqlClient(), s)
-    : postgresJsLockSession(openPostgresJsClient(), s);
+/** Over the wait for every name, so a leak is reported by name and not as a hook timeout. */
+const HOOK_TIMEOUT_MS = 20_000;
+
+/** Every session the current test opened. */
+const sessions: LockSession[] = [];
+
+function openFor(slice: LockSlice): LockSession {
+  const session =
+    lockDriver() === "bun-sql"
+      ? bunSqlLockSession(openBunSqlClient(), slice)
+      : postgresJsLockSession(openPostgresJsClient(), slice);
+  sessions.push(session);
+  return session;
 }
+
+const open = () => openFor(s);
+
+// A test that fails before its release must not leave its lock held for the
+// next one. Ending a session twice does nothing, so this is safe after a clean one.
+afterEach(async () => {
+  await Promise.allSettled(sessions.splice(0).map((session) => session.destroy?.()));
+  for (const name of blockSlice.names) {
+    if (await lockHeldWithin(adminSql, name, false)) throw new Error(`${name} is still held`);
+  }
+}, HOOK_TIMEOUT_MS);
 
 function deps(events: LockEvent[] = []): LockDeps {
   return {
@@ -99,19 +122,31 @@ describe("poll wait against a real server", () => {
   test("W8: a waiter acquires within one pollIntervalMs of the holder's release", async () => {
     const holder = await acquireRunLock(open, s, "alpha-sync", deps());
     const events: LockEvent[] = [];
-    const waiting = acquireRunLock(open, s, "alpha-sync", deps(events), {
-      wait: { mode: "poll", ms: 2000, turns: createTurnQueue() },
-    });
+    // Timed at the grant: the wait reports it before the fence, whose own
+    // round trip (it reads pg_locks) is not the poll's lag.
+    let grantedAt = Number.NaN;
+    const d = deps(events);
+    const onEvent = (e: LockEvent) => {
+      if (e.type === "lock.wait") grantedAt = Date.now();
+      d.onEvent?.(e);
+    };
+    const waiting = acquireRunLock(
+      open,
+      s,
+      "alpha-sync",
+      { ...d, onEvent },
+      { wait: { mode: "poll", ms: 2000, turns: createTurnQueue() } },
+    );
     await Bun.sleep(200);
     await holder.release();
     // Measured from release()'s resolution: its close is not the waiter's lag.
     const releasedAt = Date.now();
     const lock = await waiting;
-    const lag = Date.now() - releasedAt;
-    expect(lag).toBeLessThanOrEqual(POLL_MS + 25);
+    // Released before the assertions, so a late grant fails this test alone.
+    await lock.release();
+    expect(grantedAt - releasedAt).toBeLessThanOrEqual(POLL_MS + GRANT_SLACK_MS);
     const wait = events.find((e) => e.type === "lock.wait");
     expect(wait).toMatchObject({ outcome: "acquired" });
-    await lock.release();
   });
 
   test("W9: an L1 that wins after the abort leaves nothing held", async () => {
@@ -162,11 +197,7 @@ beforeAll(() => {
   });
 });
 
-function openBlock(): LockSession {
-  return lockDriver() === "bun-sql"
-    ? bunSqlLockSession(openBunSqlClient(), blockSlice)
-    : postgresJsLockSession(openPostgresJsClient(), blockSlice);
-}
+const openBlock = () => openFor(blockSlice);
 
 /** Every statement text a session was sent, and how it was ended, in order. */
 interface Recorded {

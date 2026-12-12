@@ -67,7 +67,7 @@ export function fakeSession(
   ]);
   const defaults: Record<StatementId, Answer> = {
     L1: [{ locked: true, pid: PID }],
-    L2: [{ pid: PID }],
+    L2: [{ pid: PID, fenced: true }],
     L3: [{ pid: PID, held: 1 }],
     L4: [{ locked: true, pid: PID + 1, holder: HOLDER }],
     L5: [{ ok: 1 }],

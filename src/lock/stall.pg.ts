@@ -13,6 +13,7 @@ import { migrateSlice } from "../migrate/slice.ts";
 import {
   killBackend,
   lockDriver,
+  lockHeldWithin,
   openBunSqlClient,
   openPostgresJsClient,
   openRaw,
@@ -274,7 +275,8 @@ describe("#41: a stalled probe recovers on a fresh session", () => {
       await other.end();
       proxy.stop();
     }
-    expect((await locksHeld(adminSql, ["stall-c"])).get("stall-c")).toBe(false);
+    // The other backend frees the lock as it exits, after its close returns.
+    expect(await lockHeldWithin(adminSql, "stall-c", false)).toBe(false);
   }, 30_000);
 });
 

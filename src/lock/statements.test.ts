@@ -59,10 +59,23 @@ ORDER BY a.i, b.i`);
 
   test("L2, L4, L5 name the table quoted", () => {
     const s = tableStatements({ schema: "rootstock", name: "run_locks" });
-    expect(s.fence).toBe(`INSERT INTO ${T} (name, holder, acquired_at, heartbeat_at)
-VALUES ($1, $2::uuid, now(), now())
+    expect(s.fence).toBe(`WITH w AS (
+INSERT INTO ${T} (name, holder, acquired_at, heartbeat_at)
+SELECT $1::text, $2::uuid, now(), now()
+WHERE EXISTS (
+  SELECT 1 FROM pg_locks
+  WHERE pid = pg_backend_pid()
+    AND locktype = 'advisory'
+    AND granted
+    AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+    AND objsubid = 1
+    AND classid = ((hashtext($1)::bigint >> 32) & 4294967295)::oid
+    AND objid = (hashtext($1)::bigint & 4294967295)::oid
+)
 ON CONFLICT (name) DO UPDATE SET holder = $2::uuid, acquired_at = now(), heartbeat_at = now()
-RETURNING pg_backend_pid() AS pid`);
+RETURNING 1
+)
+SELECT pg_backend_pid() AS pid, EXISTS (SELECT 1 FROM w) AS fenced`);
     expect(
       s.claim,
     ).toBe(`SELECT pg_try_advisory_lock(hashtext($1)) AS locked, pg_backend_pid() AS pid,
