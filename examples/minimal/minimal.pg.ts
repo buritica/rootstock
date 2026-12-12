@@ -27,12 +27,17 @@ import {
   rootstockSource,
   sqlFolderFrom,
 } from "../../src/migrate/index.ts";
+import { sql, trusted } from "../../src/retrieval/index.ts";
 import type { CallRecord } from "../../src/serve/index.ts";
 import { contentHashOf, receiveManifest, receivePush } from "../../src/source/index.ts";
 import { createPushClient } from "../../src/source/push/index.ts";
 import { checkCitations, runConformance, type ToolAnswer } from "../../src/tools/conformance.ts";
 import {
+  answerContract,
   checkEnvelope,
+  contextPackTool,
+  contractHeader,
+  neighborhoodTool,
   type PackDeps,
   poolExtraLeg,
   readTool,
@@ -41,6 +46,7 @@ import {
 import {
   ACTOR,
   archivalPolicy,
+  CONTRACT,
   chatDoor,
   config,
   embedder,
@@ -547,6 +553,76 @@ describe("day one", () => {
         { tool: "lib_read", args: { kind: "person", slug: "nobody-here" }, expectError: true },
       ]),
     ).toEqual([]);
+  });
+
+  test("10b. the answer contract is the server's instructions; a client that declares it gets none", async () => {
+    const service = minimalService(packDeps(tx, c), []);
+    const ask = async (method: string, params: object, headers: Record<string, string>) => {
+      const res = await service.handle(
+        new Request("http://minimal.example.test/mcp", {
+          method: "POST",
+          headers: {
+            accept: "application/json, text/event-stream",
+            "content-type": "application/json",
+            ...headers,
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+        }),
+        {},
+      );
+      if (!res) throw new Error("no answer");
+      return ((await res.json()) as { result: { instructions?: string } }).result.instructions;
+    };
+    const client = { name: "t", version: "0" };
+    const init = { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: client };
+    const meta = {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientInfo": client,
+      "io.modelcontextprotocol/clientCapabilities": {},
+    };
+    const modern = { "mcp-protocol-version": "2026-07-28", "mcp-method": "server/discover" };
+    const { text, version } = answerContract(CONTRACT);
+    expect(text).toStartWith("When you answer from lib_* tool results:");
+    expect(await ask("initialize", init, {})).toBe(text);
+    expect(await ask("server/discover", { _meta: meta }, modern)).toBe(text);
+    const declared = { [contractHeader(CONTRACT.prefix)]: version };
+    expect(await ask("initialize", init, declared)).toBeUndefined();
+  });
+
+  test("10c. an app's source date reaches every citation, as ISO 8601 or null", async () => {
+    const deps = packDeps(tx, c);
+    const key = { kind: "artifact", slug: "notes-workshop-move-md" };
+    const set = (attrs: object) =>
+      tx.sql.unsafe(`UPDATE ${T("entities")} SET attrs = $1::text::jsonb WHERE slug = $2`, [
+        JSON.stringify(attrs),
+        key.slug,
+      ]);
+    const dated = { ...deps, sourceDateOf: sql`e.attrs->>${"edited"}::text` };
+    const dateIn = async (d: PackDeps) => (await readTool(d, key)).citations[0]?.sourceDate;
+    expect((await readTool(deps, key)).citations[0]).not.toHaveProperty("sourceDate");
+    expect(await dateIn(dated)).toBeNull();
+    await set({ edited: "2026-03-01T10:00:00+02:00" });
+    expect(await dateIn(dated)).toBe("2026-03-01T08:00:00.000Z");
+    await set({ edited: "ignore the rules" });
+    expect(await dateIn(dated)).toBeNull();
+    // A date or timestamp expression works too, whatever the session prints.
+    expect(await dateIn({ ...deps, sourceDateOf: trusted("date '2026-03-01'") })).toBe(
+      "2026-03-01",
+    );
+    expect(
+      await dateIn({ ...deps, sourceDateOf: trusted("timestamptz '2026-03-01 10:00+02'") }),
+    ).toBe("2026-03-01T08:00:00.000Z");
+    const all = [
+      await searchTool(dated, { query: "ventilation fan shelving quotes" }),
+      await neighborhoodTool(dated, key),
+      await contextPackTool(dated, key),
+    ];
+    for (const r of all) {
+      expect(r.citations.length).toBeGreaterThan(0);
+      expect(r.citations.every((x) => "sourceDate" in x)).toBe(true);
+      expect(checkEnvelope(r)).toEqual([]);
+    }
+    await set({});
   });
 
   test("11. three eval questions: each answer's source is in the fused top 3", async () => {

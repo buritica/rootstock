@@ -73,6 +73,8 @@ describe("runConformance", () => {
       bare: wire({ hits: [] }),
       image: { content: [{ type: "image" }] },
       list: { content: [{ type: "text", text: "[]" }] },
+      guided: wire({ ...answer, guidance: "Read the top hit next." }),
+      rambling: wire({ ...answer, guidance: "x".repeat(301) }),
       typo: wire({ ...answer, untrusted: { fields: ["hit[].name"], notice: "n" } }),
     };
     const call = async (tool: string) => answers[tool] ?? { isError: true };
@@ -88,6 +90,8 @@ describe("runConformance", () => {
         { tool: "list", args: {} },
         { tool: "absent", args: {} },
         { tool: "typo", args: {} },
+        { tool: "guided", args: {} },
+        { tool: "rambling", args: {} },
       ]),
     ).toEqual([
       "drift: structuredContent differs from content[0]",
@@ -98,6 +102,7 @@ describe("runConformance", () => {
       "list: content[0] is not a JSON object",
       "absent: answered isError",
       'typo: untrusted path "hit[].name" names "hit", which the answer does not have',
+      "rambling: guidance is 301 bytes, more than 300",
     ]);
   });
 });

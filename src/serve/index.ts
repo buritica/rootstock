@@ -16,6 +16,7 @@ export {
   SERVE_HARDENING,
   sourceKeyFor,
 } from "./hardening.ts";
+export type { InstructionOptions } from "./instructions.ts";
 export {
   type BucketLimits,
   type ConcurrencyGroup,

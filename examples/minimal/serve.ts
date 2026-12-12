@@ -8,8 +8,8 @@ import {
   type McpService,
   type ServeProfile,
 } from "../../src/serve/index.ts";
-import { type PackDeps, TOOL_NAMES } from "../../src/tools/index.ts";
-import { registerTools, TOOL_PREFIX } from "./app.ts";
+import { contractInstructions, type PackDeps, TOOL_NAMES } from "../../src/tools/index.ts";
+import { CONTRACT, registerTools, TOOL_PREFIX } from "./app.ts";
 
 const PROFILE: ServeProfile = {
   id: "minimal",
@@ -45,6 +45,7 @@ export function minimalService(deps: PackDeps, records: CallRecord[]): McpServic
   return createMcpService({
     profile: PROFILE,
     serverInfo: { name: "minimal", version: "0.0.0" },
+    instructions: contractInstructions(CONTRACT),
     registerTools: (server) => {
       registerTools(server, deps);
     },
