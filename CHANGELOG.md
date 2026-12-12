@@ -29,9 +29,12 @@ section becomes a release is in AGENTS.md, "Docs discipline".
   Embeddings Inference `/rerank`; batches of `maxBatch`, default 32, scores
   stitched back in candidate order; `RerankHttpError` with the status) and
   `jevScorer` (one Jev `noul` relevance question per pair, scored by P(yes),
-  `concurrency` default 16; an unusable answer, timeout, 5xx or dropped
-  connection asked once more, a 4xx or 429 not; `attemptTimeoutMs` bounds one
-  attempt, since the client's own `timeoutMs` does not apply).
+  `concurrency` default 16 per rerank; an unusable answer, timeout, 5xx or
+  dropped connection asked once more, anything else not; `onRetry` reports
+  each retry, the client's own included; `JevPairError` names the candidate).
+  Either one stops its remaining requests when one fails. Give the Jev client
+  a `retry`: its `timeoutMs` does not apply here, and the AI SDK's default
+  retries wait longer than the default deadline.
 
 ## 0.28.0 (2026-12-12)
 

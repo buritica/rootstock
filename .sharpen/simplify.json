@@ -15,6 +15,11 @@
       "path": "src/rerank/scorers/http.ts",
       "metric": "any_unknown",
       "reason": "teiScores is the validator of a parsed HTTP body: the answer and each rank's fields are unknown until it has checked them."
+    },
+    {
+      "path": "src/rerank/scorers/jev.ts",
+      "metric": "any_unknown",
+      "reason": "JevPairError, the onRetry hook and the retry check carry a caught value as it was thrown; TypeScript types a thrown value as unknown and there is no narrower honest type."
     }
   ]
 }

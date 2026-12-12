@@ -60,8 +60,10 @@ export type RerankRefusal =
   | { readonly reason: "scorer_error"; readonly error: unknown }
   /** `error` says what was wrong with the scores, or with what `combine` returned or threw. */
   | { readonly reason: "bad_scores"; readonly error: Error }
+  /** For `aborted`, the caller's own `signal.reason` says why. */
   | { readonly reason: "timeout" | "aborted" };
 
+/** An empty list is `applied` with `scored: 0` and no scorer call: leave it out of a success rate. */
 export type RerankOutcome =
   | { readonly applied: true; readonly scored: number; readonly ms: number }
   | (RerankRefusal & { readonly applied: false; readonly ms: number });
@@ -118,12 +120,16 @@ export async function rerank<T>(
     outcome: { applied: false, ...why, ms: now() - started },
   });
 
+  // Both cut before the await, so a caller changing `items` meanwhile cannot lose or repeat one.
   const head = items.slice(0, depth);
+  const tail = items.slice(depth);
   if (head.length === 0) {
     return { items, scores: [], outcome: { applied: true, scored: 0, ms: now() - started } };
   }
-  if (o.signal?.aborted) return unchanged({ reason: "aborted" });
   const candidates = head.map(o.candidate);
+  // After `candidate`, which is app code and may abort: a listener added to an
+  // aborted signal never fires.
+  if (o.signal?.aborted) return unchanged({ reason: "aborted" });
 
   const settled = await scoreWithin(o, candidates, timeoutMs);
   if (settled.kind === "refused") return unchanged(settled.why);
@@ -140,7 +146,7 @@ export async function rerank<T>(
     return unchanged({ reason: "bad_scores", error });
   }
   return {
-    items: [...order.map((i) => head[i] as T), ...items.slice(head.length)],
+    items: [...order.map((i) => head[i] as T), ...tail],
     scores: order.map((i) => scores[i] as number),
     outcome: { applied: true, scored: head.length, ms: now() - started },
   };

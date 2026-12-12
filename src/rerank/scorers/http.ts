@@ -3,6 +3,7 @@
 
 import { mapWithConcurrency } from "../../concurrency/map-with-concurrency.ts";
 import type { RerankCandidate, Scorer } from "../rerank.ts";
+import { stopOnFailure } from "./stop-on-failure.ts";
 
 /**
  * The server families this adapter speaks. `tei` is Hugging Face's Text
@@ -25,7 +26,7 @@ export interface HttpRerankerOptions {
    * Scores are per pair, so splitting does not change them.
    */
   readonly maxBatch?: number;
-  /** Requests in flight at once. Default 4. */
+  /** Requests in flight at once in one rerank, not across reranks. Default 4. */
   readonly concurrency?: number;
   /**
    * TEI's `truncate`: cut inputs past the model's limit instead of refusing
@@ -38,7 +39,11 @@ export interface HttpRerankerOptions {
   readonly rawScores?: boolean;
 }
 
-/** A request the server answered with a non-2xx status, or a body that is not JSON or has the wrong shape. */
+/**
+ * A request the server answered with a non-2xx status, or a body that is not
+ * JSON or has the wrong shape. `status` is the response's, so a bad body
+ * carries its 2xx. The message names the batch by candidate positions.
+ */
 export class RerankHttpError extends Error {
   readonly status: number | undefined;
   constructor(message: string, status?: number, options?: ErrorOptions) {
@@ -64,17 +69,25 @@ export function httpReranker(o: HttpRerankerOptions): Scorer {
       `rootstock httpReranker: concurrency must be a positive integer, got ${concurrency}`,
     );
   }
-  return async (query, candidates, signal) => {
-    const batches: (readonly RerankCandidate[])[] = [];
+  return async (query, candidates, caller) => {
+    const batches: Batch[] = [];
     for (let i = 0; i < candidates.length; i += maxBatch) {
-      batches.push(candidates.slice(i, i + maxBatch));
+      batches.push({ from: i, candidates: candidates.slice(i, i + maxBatch) });
     }
-    const scored = await mapWithConcurrency(batches, concurrency, (batch) => {
-      signal.throwIfAborted();
-      return teiBatch(o, query, batch, signal);
-    });
+    const scored = await stopOnFailure(caller, (signal) =>
+      mapWithConcurrency(batches, concurrency, async (batch) => {
+        signal.throwIfAborted();
+        return teiBatch(o, query, batch, signal);
+      }),
+    );
     return scored.flat();
   };
+}
+
+/** Candidates sent in one request, the first at position `from` of the whole list. */
+interface Batch {
+  readonly from: number;
+  readonly candidates: readonly RerankCandidate[];
 }
 
 interface TeiRequest {
@@ -87,12 +100,13 @@ interface TeiRequest {
 async function teiBatch(
   o: HttpRerankerOptions,
   query: string,
-  batch: readonly RerankCandidate[],
+  { from, candidates }: Batch,
   signal: AbortSignal,
 ): Promise<number[]> {
-  const body: TeiRequest = { query, texts: batch.map((c) => c.text) };
+  const body: TeiRequest = { query, texts: candidates.map((c) => c.text) };
   if (o.truncate !== undefined) body.truncate = o.truncate;
   if (o.rawScores !== undefined) body.raw_scores = o.rawScores;
+  const where = `for candidates ${from} to ${from + candidates.length - 1}`;
   const res = await o.fetch(o.url, {
     method: "POST",
     headers: { "content-type": "application/json", ...o.headers },
@@ -102,7 +116,7 @@ async function teiBatch(
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
     throw new RerankHttpError(
-      `rootstock httpReranker: ${o.shape} answered ${res.status}${detail ? `: ${detail.slice(0, 200)}` : ""}`,
+      `rootstock httpReranker: ${o.shape} answered ${res.status} ${where}${detail ? `: ${detail.slice(0, 200)}` : ""}`,
       res.status,
     );
   }
@@ -110,38 +124,45 @@ async function teiBatch(
     // Only a parse failure is the server's answer; an abort or a reset is not.
     if (!(cause instanceof SyntaxError)) throw cause;
     throw new RerankHttpError(
-      `rootstock httpReranker: ${o.shape} answered ${res.status} with a body that is not JSON`,
+      `rootstock httpReranker: ${o.shape} answered ${res.status} ${where} with a body that is not JSON`,
       res.status,
       { cause },
     );
   });
-  return teiScores(answer, batch.length);
+  const scores = teiScores(answer, candidates.length, from);
+  if (typeof scores === "string") {
+    throw new RerankHttpError(
+      `rootstock httpReranker: ${o.shape} answered ${res.status} ${where}, but ${scores}`,
+      res.status,
+    );
+  }
+  return scores;
 }
 
-/** TEI's answer, ranked by score, back in candidate order. Exported for its fixture test. */
-export function teiScores(json: unknown, expected: number): number[] {
-  if (!Array.isArray(json)) {
-    throw new RerankHttpError("rootstock httpReranker: tei answer is not an array");
-  }
-  const scores = new Array<number | undefined>(expected).fill(undefined);
+/**
+ * TEI's answer, ranked by score, back in candidate order; or what is wrong
+ * with it, with `index` given as a position in the whole list (`from` is the
+ * batch's first). Exported for its fixture test.
+ */
+export function teiScores(json: unknown, expected: number, from = 0): number[] | string {
+  if (!Array.isArray(json)) return "its body is not an array";
+  const scores = new Map<number, number>();
   for (const rank of json) {
     const { index, score } = (rank ?? {}) as { index?: unknown; score?: unknown };
-    if (!Number.isInteger(index) || (index as number) < 0 || (index as number) >= expected) {
-      throw new RerankHttpError(`rootstock httpReranker: tei rank has index ${String(index)}`);
+    if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= expected) {
+      return `it ranks an index it was not sent: ${String(index)}`;
     }
-    if (scores[index as number] !== undefined) {
-      throw new RerankHttpError(`rootstock httpReranker: tei ranked index ${index} twice`);
-    }
+    if (scores.has(index)) return `it ranks candidate ${from + index} twice`;
     if (typeof score !== "number" || !Number.isFinite(score)) {
-      throw new RerankHttpError(
-        `rootstock httpReranker: tei score for ${index} is ${String(score)}`,
-      );
+      return `its score for candidate ${from + index} is ${String(score)}`;
     }
-    scores[index as number] = score;
+    scores.set(index, score);
   }
-  const missing = scores.indexOf(undefined);
-  if (missing !== -1) {
-    throw new RerankHttpError(`rootstock httpReranker: tei left out index ${missing}`);
+  const ordered: number[] = [];
+  for (let i = 0; i < expected; i++) {
+    const score = scores.get(i);
+    if (score === undefined) return `it leaves out candidate ${from + i}`;
+    ordered.push(score);
   }
-  return scores as number[];
+  return ordered;
 }

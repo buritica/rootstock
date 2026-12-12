@@ -9,7 +9,7 @@ import {
 } from "../../llm/jev.ts";
 import { fakeTime } from "../../serve/fakes.test-support.ts";
 import { type RerankCandidate, rerank } from "../rerank.ts";
-import { JEV_RELEVANCE_QUESTION, jevScorer } from "./jev.ts";
+import { JEV_RELEVANCE_QUESTION, JevPairError, type JevScorerRetry, jevScorer } from "./jev.ts";
 
 const cands = (...texts: string[]): RerankCandidate[] =>
   texts.map((text, i) => ({ id: `d${i}`, text }));
@@ -66,11 +66,10 @@ describe("jevScorer", () => {
       cands("a"),
       controller.signal,
     );
-    expect(calls[0]?.options).toEqual({
-      purpose: "bench",
-      model: "small",
-      abortSignal: controller.signal,
-    });
+    expect(calls[0]?.options).toMatchObject({ purpose: "bench", model: "small" });
+    const why = new Error("caller");
+    controller.abort(why);
+    expect(calls[0]?.options?.abortSignal?.reason).toBe(why);
   });
 
   test("asks the app's own question when given one", async () => {
@@ -90,7 +89,7 @@ describe("jevScorer", () => {
 
   test("asks a failed pair once more: a thrown call or an error answer", async () => {
     const jev = fakeJev((p, attempt) => {
-      if (attempt === 1 && p === "throws") throw new Error("blip");
+      if (attempt === 1 && p === "throws") throw new DOMException("late", "TimeoutError");
       if (attempt === 1 && p === "error") return { type: "error", error: "no answer" };
       return yes(0.5);
     });
@@ -110,6 +109,16 @@ describe("jevScorer", () => {
     ["a 401", Object.assign(new Error("key"), { statusCode: 401 }), 1],
     ["a 429", Object.assign(new Error("slow down"), { statusCode: 429 }), 1],
     ["a refused request", new JevError("state too long"), 1],
+    [
+      "the AI SDK's RetryError",
+      Object.assign(new Error("3 attempts"), {
+        reason: "maxRetriesExceeded",
+        lastError: { statusCode: 429 },
+      }),
+      1,
+    ],
+    ["a throwing hook", new Error("ledger is down"), 1],
+    ["a dropped connection", Object.assign(new Error("reset"), { code: "ECONNRESET" }), 2],
     ["a 503", Object.assign(new Error("down"), { statusCode: 503 }), 2],
     ["a timeout", new DOMException("late", "TimeoutError"), 2],
   ])("retries only what may pass: %s", async (_label, error, asks) => {
@@ -118,7 +127,7 @@ describe("jevScorer", () => {
       throw error;
     }, calls);
     const failed = jevScorer({ jev })("q", cands("a"), new AbortController().signal);
-    await expect(failed).rejects.toBe(error);
+    await expect(failed).rejects.toMatchObject({ candidateId: "d0", cause: error });
     expect(calls).toHaveLength(asks);
   });
 
@@ -144,32 +153,59 @@ describe("jevScorer", () => {
     const controller = new AbortController();
     const jev = fakeJev(() => {
       controller.abort(new Error("enough"));
-      throw new Error("blip");
+      throw new DOMException("late", "TimeoutError");
     }, calls);
     await expect(jevScorer({ jev })("q", cands("a"), controller.signal)).rejects.toThrow(/enough/);
     expect(calls).toHaveLength(1);
   });
 
-  test("attemptTimeoutMs ends a hung attempt, and the pair is asked again", async () => {
-    let asks = 0;
-    const jev: JevClient = {
-      async evaluate(_state, _questions, options) {
-        if (++asks === 1) {
-          await new Promise((_resolve, reject) => {
-            const s = options?.abortSignal;
-            s?.addEventListener("abort", () => reject(s.reason), { once: true });
-          });
-        }
-        return {
-          answers: { relevant: yes(0.7) } as never,
-          usage: { latencyMs: 1, inputTokens: 0, outputTokens: 0, marketCostUsd: null },
-          model: null,
-        };
-      },
-    };
-    const scorer = jevScorer({ jev, attemptTimeoutMs: 5 });
-    expect(await scorer("q", cands("a"), new AbortController().signal)).toEqual([0.7]);
-    expect(asks).toBe(2);
+  test("a pair's error names the candidate and keeps both failures", async () => {
+    const down = Object.assign(new Error("down"), { statusCode: 503 });
+    const denied = Object.assign(new Error("denied"), { statusCode: 403 });
+    const jev = fakeJev((_p, attempt) => {
+      throw attempt === 1 ? down : denied;
+    });
+    const err = await jevScorer({ jev })("q", cands("a"), new AbortController().signal).catch(
+      (e) => e,
+    );
+    expect(err).toBeInstanceOf(JevPairError);
+    expect(err).toMatchObject({ candidateId: "d0", cause: denied, firstError: down });
+    expect(err.message).toContain("candidate d0");
+  });
+
+  test("onRetry reports the scorer's second ask and the client's own retries", async () => {
+    const seen: JevScorerRetry[] = [];
+    const calls: Call[] = [];
+    const down = Object.assign(new Error("down"), { statusCode: 503 });
+    const jev = fakeJev((_p, attempt) => {
+      if (attempt === 1) throw down;
+      return yes(1);
+    }, calls);
+    const scorer = jevScorer({ jev, onRetry: (r) => seen.push(r) });
+    await scorer("q", cands("a"), new AbortController().signal);
+    expect(seen).toEqual([{ candidateId: "d0", by: "scorer", error: down }]);
+    const slow = new Error("429");
+    calls[0]?.options?.onRetry?.({
+      attempt: 1,
+      maxRetries: 2,
+      delayMs: 10,
+      failure: { kind: "status", status: 429, retryAfterMs: undefined },
+      error: slow,
+    });
+    expect(seen[1]).toEqual({ candidateId: "d0", by: "client", error: slow });
+  });
+
+  test("used on its own, a failed pair stops the pairs not yet asked", async () => {
+    const calls: Call[] = [];
+    const jev = fakeJev((p) => {
+      if (p === "p0") throw new JevError("refused");
+      return yes(0.5);
+    }, calls);
+    const many = cands(...Array.from({ length: 100 }, (_, i) => `p${i}`));
+    const failed = jevScorer({ jev, concurrency: 4 })("q", many, new AbortController().signal);
+    await expect(failed).rejects.toBeInstanceOf(JevPairError);
+    await Bun.sleep(5);
+    expect(calls.length).toBeLessThan(30);
   });
 
   test("an already aborted signal asks nothing", async () => {

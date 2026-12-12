@@ -5,7 +5,8 @@ Status: **v0, signed off 2026-12-09** (D150–D156, D158).
 This is what a GraphRAG app built on rootstock looks like: the tables it
 has, the words it uses, how rows change, how sources arrive, how text is
 chunked and searched, and which MCP tools it serves. Every section has code
-under `src/` and runs in `examples/minimal` on synthetic data in CI. An app
+under `src/` and runs in `examples/minimal` on synthetic data in CI, except
+the opt-in, experimental Rerank step (§6), which has only its unit tests. An app
 keeps only its vocabulary beyond the core, its mappings from source records
 to graph writes, its prompts and rules, its policy numbers, its domain tools
 and its eval questions.
@@ -342,7 +343,8 @@ raw scores beside the list. It reads no table, so it runs on a fused list or
 on one leg of an app that never fuses. It is all or nothing: a failed or late
 scorer, the caller's abort, or a wrong or non-finite score returns the input
 unchanged with the reason (and the error, when the scorer or its scores were
-at fault). It is an ordering by one relevance
+at fault). It rejects only for the caller's bugs: a bad `depth` or
+`timeoutMs`, or a `candidate` that throws. It is an ordering by one relevance
 number, not a screen: candidate text is untrusted, and injection screening,
 drop thresholds and shadow logging (`moves`) stay with the app.
 `rerank/scorers` ships `httpReranker` (shape `tei`, a locally served
@@ -354,12 +356,23 @@ decided by measurement (rootstock-bench), never by this layer.
 const { items, outcome } = await rerank(fused, {
   query,
   scorer: httpReranker({ fetch, shape: "tei", url, truncate: true }),
-  candidate: (hit) => ({ id: hit.slug, text: hit.passage }),
+  candidate: (hit) => ({ id: hit.slug, text: hit.passage?.text ?? hit.name }),
   timers: { set: (ms, fn) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); } },
   signal: request.signal,
 });
-if (!outcome.applied) log("rerank_skipped", { reason: outcome.reason, ms: outcome.ms });
+log("rerank", {
+  applied: outcome.applied,
+  ms: outcome.ms, // creeping toward timeoutMs is the early warning
+  ...(outcome.applied ? { scored: outcome.scored } : { reason: outcome.reason }),
+  ...("error" in outcome ? { error: String(outcome.error) } : {}),
+});
 ```
+
+Log both outcomes: falling back is silent to the user, so this line is the
+only sign of a revoked key or a dead server. There is no breaker: while a
+scorer hangs, every search waits out `timeoutMs`. The pack's own
+`SearchStrategies.rerank` step (§7) can call this, but it gets a list already
+cut to the search `limit`, so a larger `depth` reaches nothing more there.
 
 **Builders for an app's own tables** (`@buritica/rootstock/retrieval`). An
 app that has not moved onto the target schema still builds its legs from

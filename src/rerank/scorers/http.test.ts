@@ -143,15 +143,25 @@ describe("httpReranker, tei shape", () => {
     expect(err).not.toBeInstanceOf(RerankHttpError);
   });
 
-  test("through rerank, a failed batch stops the batches not yet sent", async () => {
+  test("a failed batch stops the batches not yet sent, through rerank or on its own", async () => {
     const seen: Seen[] = [];
+    const ok = teiServer(seen);
+    const refused = teiServer(seen, 500);
+    // Only the first batch fails, so the other worker would carry on.
+    const firstFails = ((url: string, init: RequestInit) =>
+      (String(init.body).includes('"passage 0"') ? refused : ok)(url, init)) as typeof fetch;
     const scorer = httpReranker({
-      fetch: teiServer(seen, 500),
+      fetch: firstFails,
       shape: "tei",
       url: "u",
       maxBatch: 1,
       concurrency: 2,
     });
+    await expect(scorer("q", cands(50), new AbortController().signal)).rejects.toThrow(/500/);
+    await Bun.sleep(5);
+    expect(seen.length).toBeLessThan(20);
+
+    seen.length = 0;
     const r = await rerank(cands(50), {
       query: "q",
       scorer,
@@ -160,7 +170,20 @@ describe("httpReranker, tei shape", () => {
     });
     await Bun.sleep(5);
     expect(r.outcome).toMatchObject({ applied: false, reason: "scorer_error" });
-    expect(seen.length).toBeLessThanOrEqual(4);
+    expect(seen.length).toBeLessThan(20);
+  });
+
+  test("a wrong-shape answer names the batch and keeps the 2xx status", async () => {
+    const short = (async (_url: string, init: RequestInit) => {
+      const { texts } = JSON.parse(String(init.body)) as Seen["body"];
+      const ranks = texts.map((_t, index) => ({ index, score: 1 }));
+      return Response.json(texts.length === 2 ? ranks : ranks.slice(1));
+    }) as typeof fetch;
+    const scorer = httpReranker({ fetch: short, shape: "tei", url: "u", maxBatch: 2 });
+    const err = await scorer("q", cands(3), new AbortController().signal).catch((e) => e);
+    expect(err).toBeInstanceOf(RerankHttpError);
+    expect(err.status).toBe(200);
+    expect(err.message).toContain("for candidates 2 to 2, but it leaves out candidate 2");
   });
 
   test("hands the signal to fetch, and an aborted signal sends nothing more", async () => {
@@ -175,7 +198,9 @@ describe("httpReranker, tei shape", () => {
       cands(1),
       controller.signal,
     );
-    expect(signal).toBe(controller.signal);
+    const why = new Error("caller");
+    controller.abort(why);
+    expect(signal?.reason).toBe(why);
 
     const seen: Seen[] = [];
     const aborted = httpReranker({ fetch: teiServer(seen), shape: "tei", url: "u" });
@@ -229,6 +254,13 @@ describe("teiScores (the TEI /rerank response fixture)", () => {
     ],
     ["a non-finite score", [{ index: 0, score: null }], 1],
   ])("refuses %s", (_label, json, n) => {
-    expect(() => teiScores(json, n)).toThrow(RerankHttpError);
+    expect(teiScores(json, n)).toBeString();
+  });
+
+  test("names a candidate by its position in the whole list, not in its batch", () => {
+    expect(teiScores([{ index: 0, score: 1 }], 2, 32)).toBe("it leaves out candidate 33");
+    expect(teiScores([{ index: 0, score: null }], 1, 32)).toBe(
+      "its score for candidate 32 is null",
+    );
   });
 });

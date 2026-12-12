@@ -222,6 +222,20 @@ describe("rerank", () => {
       expect(r.outcome).toMatchObject({ applied: false, reason: "aborted" });
     });
 
+    test("an abort raised by candidate counts", async () => {
+      const caller = new AbortController();
+      const { opts } = base(byTable({ a: 1, b: 2, c: 3 }));
+      const r = await rerank(input, {
+        ...opts,
+        signal: caller.signal,
+        candidate: (h) => {
+          caller.abort();
+          return candidate(h);
+        },
+      });
+      expect(r.outcome).toMatchObject({ applied: false, reason: "aborted" });
+    });
+
     test("a signal already aborted never calls the scorer", async () => {
       let called = false;
       const { opts } = base(async (_q, cs) => {
@@ -259,6 +273,17 @@ describe("rerank", () => {
     expect(asked).toEqual({ query: "q", n: 100 });
     time.advance(RERANK_DEFAULT_TIMEOUT_MS);
     expect((await pending).outcome).toMatchObject({ reason: "timeout", ms: 1500 });
+  });
+
+  test("a caller changing its array while scoring neither loses nor repeats an item", async () => {
+    const list = hits("a", "b", "c");
+    const before = [...list];
+    const { opts } = base(async (_q, cs) => {
+      list.unshift(...hits("new"));
+      return cs.map((_, i) => i);
+    });
+    const r = await rerank(list, { ...opts, depth: 2 });
+    expect([...r.items]).toEqual([before[1], before[0], before[2]] as typeof list);
   });
 
   test("ms is measured on the default monotonic clock when none is given", async () => {

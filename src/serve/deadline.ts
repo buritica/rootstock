@@ -1,5 +1,5 @@
-// One bounded wait for the whole of serve: the probe timeout, the request
-// deadline and the shutdown bounds.
+// One bounded wait: serve's probe timeout, request deadline and shutdown
+// bounds, and rerank's scorer deadline.
 
 import type { Timers } from "./types.ts";
 
