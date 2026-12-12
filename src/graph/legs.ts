@@ -190,8 +190,8 @@ export interface VectorSide {
 
 export interface VectorLegOptions {
   /**
-   * How many nearest vectors to take before the chunk, archive and kind
-   * filters, given the rows wanted: an integer of at least `take`. Default
+   * How many nearest vectors to take before the chunk, archive, kind
+   * and `filter` tests, given the rows wanted: an integer of at least `take`. Default
    * `take * 4`. Those filters run after the cut, so a narrow kind filter or
    * many archived or stale rows can leave the list short, with or without an
    * index; the side's `incomplete` says when. On an HNSW index the scan
@@ -210,7 +210,7 @@ export interface VectorLegOptions {
  * the nearest `candidates(take)` vectors of the embedder's model from the
  * embeddings table alone (so an HNSW index on the halfvec column can serve
  * it), then keeps those whose chunk is current and whose entity is live and
- * of the run's kinds, nearest first. Does not run (null) without an embedder. An embedder whose width is not the graph's
+ * of the run's kinds and passes its filter, nearest first. Does not run (null) without an embedder. An embedder whose width is not the graph's
  * throws when the leg runs (after any earlier stages, before the embed call),
  * not when it is built. A failed embed is reported to `onEmbedError` and answers an empty list
  * with `queryEmbedded: false` and the error as `embedError`, so the lexical legs still answer.

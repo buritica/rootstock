@@ -323,7 +323,7 @@ nearest vectors from `chunk_embeddings` alone, so an HNSW index on the
 halfvec column serves it, and applies the chunk, archive and kind filters
 after that cut. A narrow filter can so leave the list short, index or not:
 the side's `incomplete` says it, and `search` reports it as
-`truncated.vector`. The remedy is a larger `candidates(take, kinds, filtered)` (also on
+`truncated.vector`. The remedy is a larger `candidates(take, kinds)` (also on
 `SearchOptions` and `PackDeps`; `take * 4` by default, so 44 at a limit of 10)
 and an `hnsw.ef_search` at least as high (40 by default, 1,000 at most; set it
 on the role or database), or an iterative scan. The side's `asked` and
@@ -525,8 +525,9 @@ each one embeds the query again. A page whose embed failed
 (`coverage.queryEmbedded: false`) is ranked by words only and can repeat or
 skip records: read it again. Each leg's list, the citations and `documents`
 follow the page. `nextOffset` is null when the list ended, or when a leg or
-`maxDepth` stopped the reading; `truncated.fused` tells them apart. A page past `maxDepth`, or an empty query without a filter, is an
-`isError` answer that says why; when the last page before `maxDepth` needs a
+`maxDepth` stopped the reading; `truncated.fused` tells them apart. A page
+past `maxDepth`, or an empty query without a filter, is an `isError` answer
+that says why; when the last page before `maxDepth` needs a
 smaller `limit`, `guidance` names it. The app's `rerank` reorders within a page.
 
 `matched` counts distinct records up to `countCap` (200), and `capped` says
@@ -542,7 +543,7 @@ every core leg and handed to `extraLegs` as `filters`. `surfaceFilter` and
 newest `sourceDateOf` comes first, undated records last. Dates are compared in
 SQL, which needs Postgres 16. In the vector leg a filter runs after the
 nearest cut, as `kinds` does, so an app with narrow filters raises
-`candidates` when `filtered` is true.
+`candidates`, whose third argument says whether the search has one.
 
 With paging on, `search` writes `guidance` itself, from numbers and fixed
 words: "47 match (every word); 20 shown; pass offset 20 to read on." The app's
