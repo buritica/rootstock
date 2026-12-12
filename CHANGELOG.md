@@ -10,7 +10,7 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 ### Changed
 
 - `graph`: `vectorLeg`, `search`'s vector leg, takes the nearest
-  `candidates(take, kinds)` vectors (default `take * 4`), then filters, so an
+  `candidates(take, kinds, filtered)` vectors (default `take * 4`), then filters, so an
   HNSW index the app adds (`halfvec_cosine_ops`) can serve it: the leg took
   about 30 ms, was 5 s, on 719k vectors. **A narrow kind filter, or many
   archived or stale rows, can now leave the list short, index or not:** the

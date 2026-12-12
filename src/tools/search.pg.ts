@@ -181,6 +181,21 @@ describe("filters", () => {
     ]);
   });
 
+  test("a filter narrower than the nearest vectors says its list ran short; candidates remedies it", async () => {
+    const at = (candidates?: PackDeps["candidates"]) =>
+      run(
+        { query: "glaze firing", limit: 1, filters: { since: "2026-01-24" } },
+        { paging: undefined, ...(candidates ? { candidates } : {}) },
+      );
+    const short = await at();
+    expect(slugs(short.legs.passages ?? [])).toEqual(["record-23"]);
+    expect(short.legs.vector).toEqual([]);
+    expect(short.truncated.vector).toBe(true);
+    const wide = await at((take, _kinds, filtered) => take * (filtered ? 100 : 4));
+    expect(slugs(wide.legs.vector ?? [])).toEqual(["record-23"]);
+    expect(wide.truncated.vector).toBe(false);
+  });
+
   test("a source counts only while its reference is active", async () => {
     const id = await entity("moved-record", { surface: "chat" });
     const chat = async () =>

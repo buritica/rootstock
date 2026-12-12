@@ -16,7 +16,8 @@ test("without paging or filters, search is what it was before them", async () =>
   const db: Sql = Object.assign(async () => [], {
     unsafe: async <T>(text: string, params: readonly unknown[] = []) => {
       statements.push({ text, params });
-      if (text.includes("count(*)")) return [{ chunks: 1, embedded: 0 }] as T[];
+      if (text.includes("<=>")) return [{ ...row, ...passage, returned: 1, more: false }] as T[];
+      if (text.includes("count(*)")) return [{ chunks: 1, embedded: 1 }] as T[];
       if (text.includes('"surface_refs"')) return [] as T[];
       return [{ ...row, ...(text.includes('"chunks"') ? passage : {}) }] as T[];
     },
@@ -29,7 +30,7 @@ test("without paging or filters, search is what it was before them", async () =>
       languages: [{ code: "en", config: "english" }],
       dims: 4,
     }),
-    embedder: null,
+    embedder: { model: "fixed", dims: 4, embed: async () => [[1, 0, 0, 0]] },
     limits: { searchMax: 10, bodyMaxChars: 100, neighborhoodMaxNodes: 10, historyMax: 10 },
   };
   type Config = { description: string; inputSchema: z.ZodType; outputSchema: z.ZodType };

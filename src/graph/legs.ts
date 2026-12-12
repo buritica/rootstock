@@ -84,8 +84,8 @@ export interface GraphLegInput {
   readonly kinds?: readonly string[];
   /**
    * One more predicate over the entity row (alias `e`), ANDed into every leg.
-   * The vector leg applies it as it does `kinds`: an HNSW scan filters what it
-   * found, so a narrow filter can leave few rows unless iterative scans are on.
+   * The vector leg applies it as it does `kinds`, after its nearest cut, so a
+   * narrow filter can leave the list short (`VectorSide.incomplete`).
    */
   readonly filter?: Fragment;
 }
@@ -199,9 +199,10 @@ export interface VectorLegOptions {
    * and the model filter runs on those: set it at least this high for the
    * leg's role or database, turn on pgvector's iterative scan to go past it,
    * and give a table that holds two models an index per model. `kinds` is the
-   * run's kind filter, so only filtered searches need to pay for a larger cut.
+   * run's kind filter and `filtered` says it has a `filter`, so only those
+   * searches need to pay for a larger cut.
    */
-  readonly candidates?: (take: number, kinds?: readonly string[]) => number;
+  readonly candidates?: (take: number, kinds?: readonly string[], filtered?: boolean) => number;
 }
 
 /**
@@ -234,7 +235,7 @@ export function vectorLeg(
         );
       }
       // Before the embed call, which costs money.
-      const want = candidates(take, ctx.kinds);
+      const want = candidates(take, ctx.kinds, ctx.filter !== undefined);
       if (!Number.isInteger(want) || want < take) {
         throw new RangeError(
           `vectorLeg: candidates(${take}) must be an integer of at least ${take}, got ${want}`,

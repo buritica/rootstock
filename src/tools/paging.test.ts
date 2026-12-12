@@ -96,6 +96,16 @@ describe("searchTool with paging", () => {
     });
   });
 
+  test("a leg that ran short before the depth is not called the end of the list", async () => {
+    const extraLegs = async () => ({ pool: { items: [], truncated: true } });
+    const r = await searchTool(depsWith(["a"]), { query: "q", limit: 5 }, { extraLegs });
+    expect(r).toMatchObject({
+      page: { nextOffset: null },
+      truncated: { fused: true, pool: true },
+      guidance: "1 shown; end of what search read, so some may be missing.",
+    });
+  });
+
   test("the app's filter drops hits before the page is cut, a rerank stays on it", async () => {
     const strategies: SearchStrategies = {
       filter: (h) => h.entityId !== "b",

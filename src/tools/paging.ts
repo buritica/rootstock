@@ -13,9 +13,10 @@ export interface PagingOptions {
   /**
    * How many fused results can be paged through, and how many rows each leg
    * reads on every search: 200 by default, at least `limits.searchMax`. Each
-   * page also embeds the query again: cache it in the app's embedder. A
-   * vector leg on an HNSW index returns no more than its scan finds
-   * (`hnsw.ef_search`, 40 unless raised).
+   * page also embeds the query again: cache it in the app's embedder. The
+   * vector leg takes four times as many nearest vectors (`candidates`), and an
+   * HNSW index gives at most `hnsw.ef_search` (40 unless raised): a list that
+   * ran short for it says so in `truncated.vector`.
    */
   readonly maxDepth?: number;
   /** The most matches `count` reports, 200 by default. The database still finds every match first. */
@@ -152,6 +153,12 @@ function countLine(c: SearchCount): string {
   return c.capped ? `At least ${line}` : line;
 }
 
+/** Why a list that goes on has no next page: the depth, or a leg that ran short before it. */
+const stoppedLine = (w: PageWindow) =>
+  w.offset + w.limit >= w.depth
+    ? "search reads no further, so narrow the query for more"
+    : "end of what search read, so some may be missing";
+
 /** The answer's `guidance`: how much this page is of what there is. Numbers and fixed words only. */
 export function pagingGuidance(o: {
   readonly page: SearchPage;
@@ -175,10 +182,7 @@ export function pagingGuidance(o: {
     const left = window.depth - page.nextOffset;
     const fits = left < window.limit ? ` with limit ${left}` : "";
     parts.push(`pass offset ${page.nextOffset}${fits} to read on`);
-  } else
-    parts.push(
-      o.more ? "search reads no further, so narrow the query for more" : "end of the list",
-    );
+  } else parts.push(o.more ? stoppedLine(window) : "end of the list");
   const narrow = count?.capped
     ? ` Narrow ${o.filters ? "with a filter" : "the query"} before counting.`
     : "";

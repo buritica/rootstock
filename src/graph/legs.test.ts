@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Sql } from "../db/index.ts";
-import { runLegs, searchPipeline } from "../retrieval/index.ts";
+import { runLegs, searchPipeline, sql } from "../retrieval/index.ts";
 import type { Embedder } from "./chunks.ts";
 import {
   entityLexicalLeg,
@@ -372,13 +372,16 @@ describe("vectorLeg: statement shape", () => {
     expect(out?.side).toEqual({ queryEmbedded: true, incomplete: true, asked: 20, returned: 19 });
   });
 
-  test("candidates is told the run's kinds", async () => {
+  test("candidates is told the run's kinds and whether it has a filter", async () => {
     const log: Event[] = [];
-    const candidates = (take: number, kinds?: readonly string[]) => take * (kinds ? 50 : 4);
+    const candidates = (take: number, kinds?: readonly string[], filtered?: boolean) =>
+      take * (kinds ? 50 : filtered ? 60 : 4);
     const leg = vectorLeg(spec, embedderOf(log), undefined, { candidates });
     const plain = await leg.run({ db: fakeDb(log), query: "q" }, 5);
     const narrow = await leg.run({ db: fakeDb(log), query: "q", kinds: ["event"] }, 5);
-    expect([plain?.side.asked, narrow?.side.asked]).toEqual([20, 250]);
+    const run = { db: fakeDb(log), query: "q", filter: sql`e.slug = ${"s"}` };
+    const filtered = await leg.run(run, 5);
+    expect([plain, narrow, filtered].map((r) => r?.side.asked)).toEqual([20, 250, 300]);
   });
 
   test("search says truncated.vector when the nearest vectors ran out, and takes candidates", async () => {
