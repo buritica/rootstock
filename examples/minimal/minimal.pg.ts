@@ -30,7 +30,7 @@ import type { CallRecord } from "../../src/serve/index.ts";
 import { contentHashOf, receiveManifest, receivePush } from "../../src/source/index.ts";
 import { createPushClient } from "../../src/source/push/index.ts";
 import { runConformance, type ToolAnswer } from "../../src/tools/conformance.ts";
-import { checkEnvelope, searchTool } from "../../src/tools/index.ts";
+import { checkEnvelope, type PackDeps, readTool, searchTool } from "../../src/tools/index.ts";
 import {
   ACTOR,
   archivalPolicy,
@@ -364,6 +364,67 @@ describe("day one", () => {
     ).toBe(false);
   });
 
+  test("9b. search hands back short documents whole; read pages a long body", async () => {
+    const r = await searchTool(packDeps(tx, c), { query: "ventilation fan shelving quotes" });
+    const top = r.documents?.[0];
+    expect(top?.slug).toBe("notes-workshop-move-md");
+    expect(top).toMatchObject({ whole: true, nextOffset: null });
+    expect(top?.text).toContain("Tomas Reyes is collecting quotes");
+    expect(r.documents?.map((d) => d.entityId)).toEqual(
+      r.fused
+        .filter((h) => r.documents?.some((d) => d.entityId === h.entityId))
+        .map((h) => h.entityId),
+    );
+    expect(r.truncated.documents).toBe(false);
+    expect(r.untrusted.fields).toContain("documents[].text");
+    // A budget smaller than the first document hands back none, and says so.
+    const tight = await searchTool(
+      { ...packDeps(tx, c), documents: { wholeBelowChars: 2_000, budgetChars: 10 } },
+      { query: "ventilation fan shelving quotes" },
+    );
+    expect(tight.documents).toEqual([]);
+    expect(tight.truncated.documents).toBe(true);
+    // Its `truncated` key is taken, so an extra leg cannot use the name.
+    await expect(
+      searchTool(
+        packDeps(tx, c),
+        { query: "ventilation" },
+        { extraLegs: async () => ({ documents: [] }) },
+      ),
+    ).rejects.toThrow(/extra leg "documents"/);
+    // Off by default: no documents field at all.
+    const { documents: _off, ...plain } = packDeps(tx, c);
+    expect("documents" in (await searchTool(plain, { query: "ventilation" }))).toBe(false);
+
+    // Paging: a 40-character window walks the whole body, one page after another.
+    const small = { ...plain, limits: { ...plain.limits, bodyMaxChars: 40 } };
+    const key = { kind: "artifact", slug: "notes-workshop-move-md" };
+    const read = async (deps: PackDeps, input: Parameters<typeof readTool>[1]) => {
+      const p = await readTool(deps, input);
+      if (!("page" in p)) throw new Error(`${input.slug} not found`);
+      return p;
+    };
+    let text = "";
+    let offset: number | null = 0;
+    let pages = 0;
+    while (offset !== null) {
+      const p = await read(small, { ...key, offset });
+      expect(p.truncated.body).toBe(true);
+      text += p.entity.body ?? "";
+      offset = p.page.nextOffset;
+      pages++;
+    }
+    const whole = await read(packDeps(tx, c), key);
+    expect(whole.truncated.body).toBe(false);
+    expect(whole.page).toMatchObject({ offset: 0, nextOffset: null });
+    expect(text).toBe(whole.entity.body ?? "");
+    expect(pages).toBe(Math.ceil((whole.page.length ?? 0) / 40));
+    // Past the end: an empty page, nothing after it.
+    const past = await read(small, { ...key, offset: 10_000 });
+    expect(past.entity.body).toBe("");
+    expect(past.page.nextOffset).toBeNull();
+  });
+
   test("10. the pack is served through serve: structured content, read-only, every call logged", async () => {
     const records: CallRecord[] = [];
     const service = minimalService(packDeps(tx, c), records);
@@ -434,9 +495,16 @@ describe("day one", () => {
         {
           tool: "lib_search",
           args: { query: "ventilation fan shelving quotes" },
-          citations: { idPaths: ["fused[].entityId", "legs.*[].entityId"] },
+          citations: {
+            idPaths: ["fused[].entityId", "legs.*[].entityId", "documents[].entityId"],
+          },
         },
         { tool: "lib_read", args: person, citations: { idPaths: ["entity.id"] } },
+        {
+          tool: "lib_read",
+          args: { kind: "artifact", slug: "notes-workshop-move-md", offset: 20 },
+          citations: { idPaths: ["entity.id"] },
+        },
         {
           tool: "lib_neighborhood",
           args: person,

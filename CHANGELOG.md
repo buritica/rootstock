@@ -7,6 +7,36 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+### Added
+
+- `tools`: whole-document reads (plan item Q2). `read` takes an optional
+  `offset` and answers one window of `limits.bodyMaxChars` with
+  `page: { offset, chars, length, nextOffset }`, so an agent reads a long
+  body page by page; its description says so (the pack's descriptions
+  version changes). `PackDeps.documents` (`wholeBelowChars`, `fullTopN`,
+  `budgetChars`; off by default) makes `search` answer `documents`: short
+  fused hits whole and the top N in full, in rank order, within the budget,
+  with `truncated.documents` and `documents[].text` marked untrusted; the
+  search description gains `DOCUMENTS_NOTE` when it is on.
+- `retrieval`: `documentText` (a window of any table's text column by key,
+  optionally only for the top N and short rows), `pickDocuments`, `pageOf`,
+  `charLength`, `checkDocumentPolicy`, so an app on its own tables gets the
+  same reads.
+- `graph`: `readEntity` takes `{ bodyWindow: { offset, maxChars } }` and then
+  reports `bodyLength`.
+
+### Changed
+
+- `read`'s body cut now happens in SQL (`substr`), not after fetching the
+  whole body; the text it answers at offset 0 is the same. `read` answers a
+  new `page` field. The unexported `truncateBody` helper is gone.
+- Breaking for an app that extends `read` with an input named `offset`: it is
+  a core input now, so registration refuses it; rename yours. An app that
+  `replace`s `read` should pass its own `description`, since the default one
+  now promises `page.nextOffset`.
+- With `PackDeps.documents` set, `search` refuses an extra leg named
+  `documents` (its `truncated` key is taken).
+
 ## 0.27.0 (2026-12-10)
 
 Search as a pipeline of strategies: rootstock runs the legs, apps supply them.
