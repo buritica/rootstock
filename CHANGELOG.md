@@ -52,7 +52,6 @@ section becomes a release is in AGENTS.md, "Docs discipline".
   non-boolean `locked` and an unreadable pid after `locked === true` can be
   told apart (#41). `answer` still holds the raw value of that column. The
   pid case has its own message.
-
 - `lock` tests: `stall.pg.ts` S3 waits (bounded) for the other backend to
   free the lock after its close instead of reading `pg_locks` once (#97).
 - `queue`: `ack` deletes a row on its claimed `version` alone. The
@@ -64,6 +63,28 @@ section becomes a release is in AGENTS.md, "Docs discipline".
   writer of the table runs rootstock 0.8.0 or later; a pre-0.8 enqueuer does
   not bump `version`, and its coalesce into a claimed row would now be
   deleted by the ack instead of caught by the time check (#39).
+- `source/drive`: `driveConnector({ stamps })`, opt-in version stamps through
+  a `DriveStampStore` (`read(ids)`, `write(id, stamp)`) the app keeps. The
+  listing puts a file's last fetched content hash on its ref when the file
+  lists as it did then (every listed field, `modifiedTime` and the new
+  `md5Checksum` among them, and the `headings` option), so the runner's skip
+  before fetch counts it `unchanged` without downloading it; the stored hash
+  still decides. A stamp is written only for an outcome a refetch of the same
+  version cannot change: text (except a Google Doc with no headings, which a
+  failed Docs read looks like), `unreadable`, or a text-less scan. Off by
+  default because it needs the app's storage and lowers the run's `fetched`
+  count and model reads. The stamp does not cover the client's
+  configuration: clear the store after adding a reader or raising a limit.
+- `source/drive`: `scanTextless(file)` on the client, true once after a PDF
+  with no text layer and no model reader for it (none, or over
+  `maxScanPdfBytes`) answered null. Its record's `meta.content` stays
+  `"none"`, so hashes do not change; with stamps it is no longer downloaded
+  every run.
+- `source/drive`: listings ask Drive for `md5Checksum` and `DriveFile` carries
+  it when Drive reports one. It is not in a record's fields or hash. Breaking
+  only for a hand-written `DriveHttpClient` implementation (not a
+  `driveConnector` client fake, where it is optional): it must add
+  `scanTextless`. No migration.
 
 ## 0.27.0 (2026-12-10)
 

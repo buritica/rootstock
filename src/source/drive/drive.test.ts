@@ -8,6 +8,8 @@ import {
   type DriveFolderPage,
   DriveHttpError,
   type DriveRequest,
+  type DriveStamp,
+  type DriveStampStore,
   type DriveTransport,
   driveConnector,
   driveRetryAfterMs,
@@ -393,6 +395,55 @@ describe("content", () => {
     expect(h.client.takeModelReads()).toEqual({});
   });
 
+  test("a PDF with no text layer and no reader for it is text-less, not unreadable", async () => {
+    let text = "";
+    let fail = false;
+    const office = {
+      isOfficeMime: () => true,
+      extract: async () => {
+        if (fail) throw new Error("socket hang up");
+        return { text, starts: [] };
+      },
+    };
+    const noReader = harness(() => new Uint8Array([1]).buffer, { office });
+    const pdf = file({ mimeType: PDF });
+    expect(await noReader.client.getContent(pdf)).toBeNull();
+    expect(noReader.client.scanUnreadable(pdf)).toBe(false);
+    expect(noReader.client.scanTextless(pdf)).toBe(true);
+    expect(noReader.client.scanTextless(pdf)).toBe(false);
+    // A transient failure after a text-less answer clears the old mark.
+    expect(await noReader.client.getContent(pdf)).toBeNull();
+    fail = true;
+    expect(await noReader.client.getContent(pdf)).toBeNull();
+    expect(noReader.client.scanTextless(pdf)).toBe(false);
+    fail = false;
+    // Whitespace is a body, never a text-less mark.
+    text = "  ";
+    expect(await noReader.client.getContent(pdf)).toBe("  ");
+    expect(noReader.client.scanTextless(pdf)).toBe(false);
+    // A reader that the file is too big for leaves it text-less too.
+    text = "";
+    const overCap = harness(() => new Uint8Array([1, 2]).buffer, {
+      office,
+      read: async () => "never",
+      limits: { maxScanPdfBytes: 1 },
+    });
+    expect(await overCap.client.getContent(pdf)).toBeNull();
+    expect(overCap.client.scanTextless(pdf)).toBe(true);
+    // A non-PDF office file with no text is not a scan.
+    expect(await noReader.client.getContent(file({ mimeType: "x-docx" }))).toBeNull();
+    expect(noReader.client.scanTextless(file({ mimeType: "x-docx" }))).toBe(false);
+  });
+
+  test("a listing asks Drive for each file's md5 and keeps it", async () => {
+    const h = harness(() => ({
+      files: [{ id: "u", name: "u.pdf", mimeType: PDF, modifiedTime: "t", md5Checksum: "abc" }],
+    }));
+    const page = await h.client.listFolder("root");
+    expect(page.files[0]?.md5Checksum).toBe("abc");
+    expect(String(h.requests[0]?.params.fields)).toContain("md5Checksum");
+  });
+
   test("an image is described only when the model names a figure kind", async () => {
     let answer = "KIND: chart\nRevenue by quarter";
     const h = harness(() => new Uint8Array([1]).buffer, { read: async () => answer });
@@ -616,6 +667,139 @@ describe("driveConnector meta", () => {
     expect((await c.fetch(s as never)).meta).toEqual({ mimeType: PDF, content: "unreadable" });
     expect((await c.fetch(d as never)).meta).toEqual({ mimeType: DOC, content: "text" });
     expect(headingCalls).toBe(0);
+  });
+});
+
+describe("driveConnector stamps", () => {
+  /** A Map as the app's stamp store, counting what the connector asks of it. */
+  function memoryStamps() {
+    const held = new Map<string, DriveStamp>();
+    const reads: string[][] = [];
+    const store: DriveStampStore = {
+      read: async (ids) => {
+        reads.push([...ids]);
+        return new Map(ids.flatMap((id) => (held.has(id) ? [[id, held.get(id)]] : [])) as never);
+      },
+      write: async (id, stamp) => {
+        held.set(id, stamp);
+      },
+    };
+    return { store, held, reads };
+  }
+
+  const scan = file({ id: "scan", mimeType: PDF, name: "Scan", md5Checksum: "m1" });
+  const big = file({ id: "big", mimeType: PDF, name: "Big" });
+  const flaky = file({ id: "flaky", mimeType: PDF, name: "Flaky" });
+  const plainDoc = file({ id: "plain", name: "No headings" });
+
+  /** A tree whose files the test edits between runs; every content read is counted. */
+  function corpus() {
+    let files = [file({ id: "doc" }), plainDoc, scan, big, flaky];
+    const reads: string[] = [];
+    const client = {
+      listFiles: async () => files,
+      getContent: async (f: DriveFile) => {
+        reads.push(f.id);
+        return f.mimeType === DOC ? `text of ${f.id} at ${f.modifiedTime}` : null;
+      },
+      getHeadings: async (f: DriveFile) =>
+        f.id === "doc" ? [{ tabId: "t.0", headingId: "h.1", text: "Intro" }] : [],
+      getPageStarts: () => undefined,
+      scanUnreadable: (f: DriveFile) => f.id === "big",
+      scanTextless: (f: DriveFile) => f.id === "scan",
+    };
+    const edit = (id: string, over: Partial<DriveFile>) => {
+      files = files.map((f) => (f.id === id ? { ...f, ...over } : f));
+    };
+    return { client, reads, edit };
+  }
+
+  /** One run as the runner sees it: a ref carrying the stored hash is skipped before fetch. */
+  async function run(c: ReturnType<typeof driveConnector>, stored: Map<string, string>) {
+    const fetched: string[] = [];
+    let unchanged = 0;
+    for (const ref of (await c.list(null)).refs) {
+      if (ref.contentHash !== undefined && stored.get(ref.externalId) === ref.contentHash) {
+        unchanged += 1;
+        continue;
+      }
+      const record = await c.fetch(ref);
+      fetched.push(record.nativeId);
+      if (stored.get(record.nativeId) === record.contentHash) unchanged += 1;
+      else stored.set(record.nativeId, record.contentHash);
+    }
+    return { fetched, unchanged };
+  }
+
+  test("off: no ref carries a hash and every file is fetched every run", async () => {
+    const { client, reads } = corpus();
+    const c = driveConnector({ client, roots: [{ folderId: "r", label: "R" }] });
+    const stored = new Map<string, string>();
+    await run(c, stored);
+    const listing = await c.list(null);
+    expect(listing.refs.every((r) => !("contentHash" in r))).toBe(true);
+    expect(await run(c, stored)).toEqual({
+      fetched: ["doc", "plain", "scan", "big", "flaky"],
+      unchanged: 5,
+    });
+    expect(reads).toHaveLength(10);
+    // A text-less scan's meta is what it always was, with or without stamps.
+    expect((await c.fetch(listing.refs[2] as never)).meta).toEqual({
+      mimeType: PDF,
+      content: "none",
+    });
+  });
+
+  test("on: a settled file that lists the same is skipped before fetch", async () => {
+    const { client, reads, edit } = corpus();
+    const { store, held, reads: storeReads } = memoryStamps();
+    const c = driveConnector({ client, roots: [{ folderId: "r", label: "R" }], stamps: store });
+    const stored = new Map<string, string>();
+    expect(await run(c, stored)).toEqual({
+      fetched: ["doc", "plain", "scan", "big", "flaky"],
+      unchanged: 0,
+    });
+    // Text with headings, an unreadable upload and a text-less scan are settled;
+    // a Doc with no headings (maybe a failed Docs read) and a plain "none" are not.
+    expect([...held.keys()].sort()).toEqual(["big", "doc", "scan"]);
+    expect(held.get("doc")?.contentHash).toBe(stored.get("doc"));
+
+    reads.length = 0;
+    expect(await run(c, stored)).toEqual({ fetched: ["plain", "flaky"], unchanged: 5 });
+    expect(reads).toEqual(["plain", "flaky"]);
+    expect(storeReads.at(-1)).toEqual(["doc", "plain", "scan", "big", "flaky"]);
+
+    // An edit, a new upload of the scan, or a rename lists differently: fetched again.
+    edit("doc", { modifiedTime: "2026-02-01T00:00:00.000Z" });
+    edit("scan", { md5Checksum: "m2" });
+    edit("big", { name: "Big (renamed)" });
+    reads.length = 0;
+    expect(await run(c, stored)).toEqual({
+      fetched: ["doc", "plain", "scan", "big", "flaky"],
+      unchanged: 3,
+    });
+    expect(reads).toEqual(["doc", "plain", "scan", "big", "flaky"]);
+  });
+
+  test("the stored hash decides: a stamp the database does not hold is fetched", async () => {
+    const { client, reads } = corpus();
+    const { store } = memoryStamps();
+    const c = driveConnector({ client, roots: [{ folderId: "r", label: "R" }], stamps: store });
+    await run(c, new Map());
+    // A fresh database (or a load that failed after the stamp was written).
+    reads.length = 0;
+    const second = await run(c, new Map());
+    expect(second.fetched).toEqual(["doc", "plain", "scan", "big", "flaky"]);
+    expect(reads).toHaveLength(5);
+  });
+
+  test("the headings option is part of the version", async () => {
+    const { client } = corpus();
+    const { store } = memoryStamps();
+    const roots = [{ folderId: "r", label: "R" }];
+    await run(driveConnector({ client, roots, stamps: store }), new Map());
+    const off = await driveConnector({ client, roots, stamps: store, headings: false }).list(null);
+    expect(off.refs.find((r) => r.externalId === "doc")?.contentHash).toBeUndefined();
   });
 });
 
