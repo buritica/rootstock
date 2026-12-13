@@ -2,6 +2,9 @@ node_modules/
 .DS_Store
 
 # Agent scratch — gate state, plans, specs, review reports
+.sharpen/data/
+.sharpen/sdlc/
+.sharpen/grumpy/
 .claude/data/
 .claude/sdlc/
 .claude/grumpy/
