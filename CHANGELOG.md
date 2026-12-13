@@ -7,7 +7,15 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
-Document corpora: positions, languages, re-cuts, OpenAI-format models and an eval kit (`docs/corpora.md`), proven end to end by `examples/corpus`, a synthetic EN/ES/PT corpus of timed talks. Breaking: none (every addition is optional; a spec without `chunks` makes the same template, SQL and answers). Migrations: none from rootstock; an app that turns on `chunks` options in a new graph gets them in its template migration, and one that turns them on in an existing graph follows `docs/corpora.md`.
+## 0.31.0 (2026-12-13)
+
+The document-corpus release: a transcript, a PDF or a deck stays an ordinary document, and what differs goes through generic, opt-in pieces: chunk positions (anchors and deep links), per-chunk and per-segment languages, re-cuts on a chunker bump, OpenAI-format model clients, an eval kit and experimental extraction with evidence (`docs/corpora.md`), proven end to end by `examples/corpus`, a synthetic EN/ES/PT corpus of timed talks.
+
+**Who should upgrade:** apps that serve a corpus of long documents with positions (timed transcripts, paged PDFs) or in several languages; apps that want to call OpenAI-compatible embedding, chat or rerank servers (llama-server, vLLM, OpenAI) instead of Gemini; anyone measuring retrieval with a frozen question set; the bench. An app that wants none of these can stay on 0.30.0.
+
+**Breaking:** none. Every addition is optional: a spec without `chunks` makes the same template, SQL and answers, and `Chunker.cut` and `writeChunks` only gain optional arguments. `extract` is experimental and may change in a minor release.
+
+**Migrations:** none from rootstock. An app that turns on `chunks` options in a new graph gets them in its template migration; one that turns them on in an existing graph follows `docs/corpora.md` ("Turning options on later"). Extraction needs the table `extractionSchemaSql` makes, in the app's own migration. On Bun 1.3, concurrent queries on one Bun.SQL client can stall; Bun 1.4 is fine.
 
 ### Added
 
