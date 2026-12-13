@@ -227,11 +227,8 @@ forward on 0.8.x only: an older line can never ship a migration there.
   check, `lock.connection_check_unavailable` fires on every block wait; that
   is expected there. An abort that lands while the session is still opening
   or setting up is honoured once that step returns (bounded by
-  `probeStallSeconds`), not at once. Over Bun.SQL the abort is prompt only on
-  Bun 1.4.4 or later: before that, `close({ timeout: 0 })` waits for the
-  waiting statement, so an aborted wait refuses `ABANDONED` only when
-  `lock_timeout` fires or the lock is granted (and then freed as the session
-  closes). postgres.js is prompt on every supported Bun.
+  `probeStallSeconds`), not at once. Both drivers are prompt on every
+  supported Bun.
 - **The fence writes only while it holds the key (v0.29.0).** The fencing
   row is written in one statement guarded by `pg_locks`: a session that lost
   the advisory key between its try-lock and its fence (a reconnect, a pool)

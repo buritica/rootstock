@@ -199,7 +199,7 @@ const ALL_FACES: Faces = Object.freeze({ bearer: true, oauth: true });
 const NO_REJECTION = Object.freeze({ rejection: undefined });
 
 /**
- * Bun 1.3's fetch connection failures. Bun 1.3 (CI's oldest) rejects a fetch
+ * Bun 1.3's fetch connection failures. Bun 1.3 (no longer supported) rejects a fetch
  * that cannot connect with a plain Error carrying one of Bun's own codes, not
  * a TypeError, which Better Auth rethrows unwrapped instead of as "JWKS fetch
  * failed". Seen on 1.3.14: refused and unresolvable hosts give

@@ -47,7 +47,6 @@ jobs:
     uses: ./.github/workflows/reusable-setup.yml
     with:
       bun-version: "1.4.4"
-      install-args: "--no-save"
       command: "bun run test:db:hypotheses"
 
   # A red scheduled run files nothing on its own and GitHub notifies only the

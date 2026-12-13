@@ -76,16 +76,14 @@ jobs:
     with:
       command: "bun test"
 
-  # Consumers install rootstock as a git dependency and run it on THEIR Bun;
-  # package.json engines says >=1.4.4 (the Bun mycel and dian deploy), so this
-  # job installs fresh and runs the suite on the oldest supported Bun.
+  # Consumers run rootstock on THEIR Bun, so this job runs the suite on the
+  # oldest one package.json's engines allows. Keep the two in step.
   test-oldest-bun:
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
     uses: ./.github/workflows/reusable-setup.yml
     with:
       bun-version: "1.4.4"
-      install-args: "--no-save"
       command: "bun test"
 
   # The DB matrix (scripts/test-db.ts): every src/**/*.pg.ts suite per
@@ -121,7 +119,6 @@ jobs:
     uses: ./.github/workflows/reusable-setup.yml
     with:
       bun-version: "1.4.4"
-      install-args: "--no-save"
       command: "bun run test:db --image ${{ matrix.image }} --transactor ${{ matrix.transactor }}"
 
   # Enforcement aggregator (spec.md pattern 2). Needs EVERY job, including the
