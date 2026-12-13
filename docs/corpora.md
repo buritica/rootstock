@@ -139,5 +139,3 @@ Before you run it for real:
   before its edge types leave the vocabulary; after, those edges are left alone.
 - **Edges carry their quotes.** `neighborhood` and `contextPack` return edge
   attrs whole, so an edge many chunks support is a long answer.
-- **On Bun 1.3**, concurrent queries on one `Bun.SQL` client have stalled a CI
-  run. There, use postgres.js or pass `concurrency: 1` (to `runRecall` too).

@@ -7,6 +7,8 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+- Breaking: Bun 1.4.4 or later (`engines.bun` was `>=1.3`). CI's oldest-Bun jobs run 1.4.4 and everything else 1.4.5. An app still on Bun 1.3 moves its image to 1.4.4 before adopting the next release. Bun does not enforce `engines`, so nothing stops an install on an older one. On Bun 1.3, concurrent queries on one Bun.SQL client could stall.
+
 ## 0.31.0 (2026-12-13)
 
 The document-corpus release: a transcript, a PDF or a deck stays an ordinary document, and what differs goes through generic, opt-in pieces: chunk positions (anchors and deep links), per-chunk and per-segment languages, re-cuts on a chunker bump, OpenAI-format model clients, an eval kit and experimental extraction with evidence (`docs/corpora.md`), proven end to end by `examples/corpus`, a synthetic EN/ES/PT corpus of timed talks.
