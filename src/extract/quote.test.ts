@@ -8,3 +8,7 @@ test("findQuote finds a quote whatever its spacing and case, at its offset in th
   expect(findQuote(text, "pruning")).toBe(-1);
   expect(findQuote(text, "   ")).toBe(-1);
 });
+
+test("findQuote keeps its offset past a character that lowercases to two", () => {
+  expect(findQuote("İİİ mulching", "mulching")).toBe(4);
+});

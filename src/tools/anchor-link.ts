@@ -30,10 +30,7 @@ export const pageLink: AnchorLink = (c, a) =>
  * Null when the template names `{url}` and the citation has none.
  */
 export function templateLink(template: string, tokens: AnchorTokens = {}): AnchorLink {
-  const startName = tokens.start ?? "start";
-  const endName = tokens.end ?? "end";
-  for (const n of [startName, endName])
-    if (!/^\w+$/.test(n)) throw new Error(`templateLink: bad token name "${n}"`);
+  const [startName, endName] = tokenNames(tokens);
   const names = new Set(["url", "nativeId", startName, endName]);
   return (c, a) => {
     if (template.includes("{url}") && !c.url) return null;
@@ -59,10 +56,21 @@ export interface AnchorTokens {
   readonly end?: string;
 }
 
+/** The position tokens' names; refuses one that is not a word or is taken. */
+export function tokenNames({ start = "start", end = "end" }: AnchorTokens): [string, string] {
+  for (const n of [start, end])
+    if (!/^\w+$/.test(n)) throw new Error(`templateLink: bad token name "${n}"`);
+  if (new Set(["url", "nativeId", start, end]).size < 4)
+    throw new Error(
+      `templateLink: token names "${start}" and "${end}" must differ, and from url and nativeId`,
+    );
+  return [start, end];
+}
+
 /**
  * Links from a template each entity carries itself (a source that knows its
  * own deep-link format), read by `PackDeps.anchorTemplate`. `fallback` is
- * used for an entity without one.
+ * used for an entity without one. Like every link it is built per citation.
  */
 export function perEntityTemplateLink(
   templates: ReadonlyMap<string, string>,

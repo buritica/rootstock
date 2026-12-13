@@ -35,7 +35,7 @@ import {
   pageOf,
   type Trusted,
 } from "../retrieval/index.ts";
-import type { AnchorLink, AnchorTokens } from "./anchor-link.ts";
+import { type AnchorLink, type AnchorTokens, tokenNames } from "./anchor-link.ts";
 import { citationsOf, env } from "./answer.ts";
 import { checkPrefix } from "./contract.ts";
 import {
@@ -208,7 +208,8 @@ export interface PackDeps {
    * (alias `e`) giving the template text, such as
    * `` sql`e.attrs->>'deep_link'` ``, read with `templateLink`'s tokens
    * (`tokens` renames `{start}` and `{end}`). An entity without one falls
-   * back to `anchorLink`. One read per search that has anchored hits.
+   * back to `anchorLink`, and one without a citation gets no link either way.
+   * One read per search that has anchored hits.
    */
   readonly anchorTemplate?: { readonly of: Fragment | Trusted; readonly tokens?: AnchorTokens };
 }
@@ -604,7 +605,9 @@ async function resultOf(
 }
 
 /** Fails a bad search option at registration, not on the first search. */
-function checkSearchOptions({ documents, paging, filters, limits }: PackDeps): void {
+function checkSearchOptions(d: PackDeps): void {
+  const { documents, paging, filters, limits } = d;
+  tokenNames(d.anchorTemplate?.tokens ?? {});
   if (documents) checkDocumentPolicy(documents, limits.bodyMaxChars);
   if (paging) pagingPolicy(paging, limits.searchMax);
   if (filters) checkFilterNames(filters);

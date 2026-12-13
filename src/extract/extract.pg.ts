@@ -75,7 +75,8 @@ const TECHNIQUES = ["mulching", "composting", "grafting"];
 let failOn: string | null = null;
 let calls = 0;
 const extractor: Extractor<Claim> = {
-  version: "techniques-v1",
+  name: "techniques",
+  version: "v1",
   async propose(input) {
     calls++;
     if (failOn && input.text.toLowerCase().includes(failOn)) throw new Error("model down");
@@ -122,6 +123,15 @@ const edges = () =>
        JOIN ${T("entities")} t ON t.id = r.target_id WHERE r.archived_at IS NULL ORDER BY t.slug`,
   );
 
+/** Each active edge's evidence keys, by its target's slug. */
+const evidenceKeys = async (): Promise<Record<string, string[]>> =>
+  Object.fromEntries(
+    (await edges()).map((e) => [
+      e.slug,
+      Object.keys(JSON.parse(e.attrs)).filter((k) => k.startsWith("evidence:")),
+    ]),
+  );
+
 beforeAll(async () => {
   await tx.sql.unsafe("CREATE EXTENSION IF NOT EXISTS vector");
   await tx.sql.unsafe(graphSchemaSql(spec));
@@ -150,12 +160,13 @@ describe("extractDue", () => {
     expect(e.map((x) => x.slug)).toEqual(["composting", "mulching"]);
     const attrs = JSON.parse(e[1]?.attrs as string);
     expect(attrs.extracted).toBe(true);
-    const ev = attrs[`evidence:${talkId}:0`];
+    const ev = attrs[`evidence:techniques:${talkId}:0`];
     expect(ev).toMatchObject({
       quote: expect.stringContaining("MULCHING"),
       quoteStart: 0,
       anchor: { start: 0, end: 95 },
-      extractor: "techniques-v1",
+      extractor: "techniques",
+      version: "v1",
       verified: true,
     });
     // Usage went onto the run: one proposal per chunk, one verify per quoted claim.
@@ -168,7 +179,7 @@ describe("extractDue", () => {
     const before = calls;
     expect((await extractDue(tx, spec, unit, extractor, opts)).due).toBe(0);
     expect(calls).toBe(before);
-    expect(await extractionCensus(tx.sql, spec, "techniques-v1")).toEqual({
+    expect(await extractionCensus(tx.sql, spec, extractor)).toEqual({
       pending: 0,
       done: 2,
       failed: 0,
@@ -177,7 +188,7 @@ describe("extractDue", () => {
   });
 
   test("failures retry after their wait, then die, and a redrive makes them due again", async () => {
-    const v2 = { ...extractor, version: "techniques-v2" };
+    const v2 = { ...extractor, version: "v2" };
     failOn = "composting";
     const first = await extractDue(tx, spec, unit, v2, opts);
     expect(first).toMatchObject({ due: 2, done: 1, failed: 1, dead: 0 });
@@ -188,9 +199,9 @@ describe("extractDue", () => {
       `SELECT last_error, attempts FROM ${T("extractions")} WHERE status = 'dead'`,
     );
     expect(row).toEqual({ last_error: "model down", attempts: 2 });
-    expect((await extractionCensus(tx.sql, spec, "techniques-v2")).dead).toBe(1);
+    expect((await extractionCensus(tx.sql, spec, v2)).dead).toBe(1);
     failOn = null;
-    expect(await redriveExtractions(tx.sql, spec, "techniques-v2")).toBe(1);
+    expect(await redriveExtractions(tx.sql, spec, v2)).toBe(1);
     expect(await extractDue(tx, spec, unit, v2, opts)).toMatchObject({ due: 1, done: 1 });
   });
 
@@ -201,6 +212,7 @@ describe("extractDue", () => {
       PARTS[2] as (typeof PARTS)[number],
     ]);
     const r = await extractDue(tx, spec, unit, extractor, opts);
+    // The shorter text is one chunk now.
     expect(r.due).toBe(1);
     const e = await edges();
     const composting = JSON.parse(e.find((x) => x.slug === "composting")?.attrs as string);
@@ -208,5 +220,149 @@ describe("extractDue", () => {
     const unsupported = await unsupportedClaimEdges(tx.sql, spec);
     expect(unsupported.map((u) => u.relType)).toEqual(["TEACHES"]);
     expect(unsupported).toHaveLength(1);
+  });
+
+  test("two extractors over one graph keep their own state and evidence", async () => {
+    await writeTalk(PARTS);
+    await extractDue(tx, spec, unit, extractor, opts);
+    const other: Extractor<Claim> = {
+      ...extractor,
+      name: "soil",
+      propose: async (i) => ({
+        claims: i.text.includes("soil") ? [{ technique: "soil", quote: "the soil" }] : [],
+      }),
+    };
+    expect((await extractDue(tx, spec, unit, other, opts)).accepted).toBe(1);
+    const keys = await evidenceKeys();
+    expect(keys.mulching).toEqual([`evidence:techniques:${talkId}:0`]);
+    expect(keys.soil).toEqual([`evidence:soil:${talkId}:0`]);
+    expect((await extractDue(tx, spec, unit, extractor, opts)).due).toBe(0);
+  });
+
+  test("a document that got shorter takes back the evidence of its lost chunks", async () => {
+    const tail: Extractor<Claim> = {
+      ...extractor,
+      name: "tail",
+      propose: async (i) => ({
+        claims: i.text.includes("Grafting") ? [{ technique: "budding", quote: "grafting" }] : [],
+      }),
+    };
+    expect((await extractDue(tx, spec, unit, tail, opts)).accepted).toBe(1);
+    expect((await evidenceKeys()).budding).toHaveLength(1);
+    await writeTalk(PARTS.slice(0, 2));
+    expect(await extractDue(tx, spec, unit, tail, opts)).toMatchObject({ due: 0, lost: 1 });
+    expect((await evidenceKeys()).budding).toEqual([]);
+    expect((await extractDue(tx, spec, unit, tail, opts)).lost).toBe(0);
+  });
+
+  test("an edge something else made gets evidence, and is never listed as unsupported", async () => {
+    await tx.begin((t) =>
+      unit.apply(t, "a-person", [
+        { op: "upsertEntity", kind: "technique", slug: "shading", name: "Shading" },
+        {
+          op: "relate",
+          source: TALK,
+          target: { kind: "technique", slug: "shading" },
+          relType: "TEACHES",
+        },
+      ]),
+    );
+    const shade = (version: string, on: boolean): Extractor<Claim> => ({
+      ...extractor,
+      name: "shade",
+      version,
+      propose: async (i) => ({
+        claims: on && i.idx === 0 ? [{ technique: "shading", quote: "soil cool" }] : [],
+      }),
+    });
+    await extractDue(tx, spec, unit, shade("v1", true), opts);
+    expect((await evidenceKeys()).shading).toHaveLength(1);
+    await extractDue(tx, spec, unit, shade("v2", false), opts);
+    expect((await evidenceKeys()).shading).toEqual([]);
+    const [edge] = await tx.sql.unsafe<{ id: string }>(
+      `SELECT r.id FROM ${T("relationships")} r JOIN ${T("entities")} t ON t.id = r.target_id WHERE t.slug = 'shading'`,
+    );
+    const listed = (await unsupportedClaimEdges(tx.sql, spec)).map((u) => u.id);
+    expect(listed).not.toContain(edge?.id);
+  });
+
+  test("a text that changes, or a chunk that goes, during the model call writes nothing", async () => {
+    const before = await evidenceKeys();
+    const during = (name: string, then: () => Promise<void>, fails: boolean): Extractor<Claim> => ({
+      ...extractor,
+      name,
+      propose: async () => {
+        await then();
+        if (fails) throw new Error("model down");
+        return { claims: [{ technique: "late", quote: "the" }] };
+      },
+    });
+    const one = { ...opts, limit: 1 };
+    const edit = () => writeTalk([{ text: "The text is new.", start: 0, end: 5 }]);
+    expect(await extractDue(tx, spec, unit, during("edit", edit, false), one)).toMatchObject({
+      due: 1,
+      done: 0,
+      moved: 1,
+      accepted: 0,
+    });
+    const drop = () => tx.sql.unsafe(`DELETE FROM ${T("chunks")}`).then(() => {});
+    expect(await extractDue(tx, spec, unit, during("drop", drop, true), one)).toMatchObject({
+      due: 1,
+      failed: 0,
+      moved: 1,
+    });
+    expect(Object.keys(await evidenceKeys())).toEqual(Object.keys(before));
+    await writeTalk(PARTS);
+  });
+
+  test("a verify failure stops the chunk's other calls; the attempt is stored, then heard", async () => {
+    const heard: string[] = [];
+    let verified = 0;
+    const broken: Extractor<Claim> = {
+      ...extractor,
+      name: "broken",
+      propose: async (i) => ({
+        claims: ["a", "b", "c"].map((t) => ({ technique: t, quote: i.text.slice(0, 5) })),
+      }),
+      verify: async () => {
+        verified++;
+        // Upstream text with a NUL, which Postgres text cannot hold.
+        throw new Error("judge\0 down");
+      },
+    };
+    const r = await extractDue(tx, spec, unit, broken, {
+      ...opts,
+      limit: 1,
+      verifyConcurrency: 1,
+      onError: (c, e) => heard.push(`${c.idx}:${e.message}`),
+    });
+    expect(r).toMatchObject({ due: 1, failed: 1, proposed: 0, unquoted: 0 });
+    expect(verified).toBe(1);
+    expect(heard).toEqual(["0:judge\0 down"]);
+    const [row] = await tx.sql.unsafe<{ last_error: string }>(
+      `SELECT last_error FROM ${T("extractions")} WHERE extractor = 'broken'`,
+    );
+    expect(row?.last_error).toBe("judge down");
+    // An empty list narrows to nothing; it is not "every entity".
+    expect(await redriveExtractions(tx.sql, spec, broken, { entityIds: [] })).toBe(0);
+    expect(await redriveExtractions(tx.sql, spec, broken, { entityIds: [talkId] })).toBe(1);
+  });
+
+  test("kinds narrows the pass, and an empty list is none", async () => {
+    const kinds = { ...extractor, name: "kinds" };
+    const due = async (k: string[]) =>
+      (await extractDue(tx, spec, unit, kinds, { ...opts, kinds: k })).due;
+    expect(await due([])).toBe(0);
+    expect(await due(["technique"])).toBe(0);
+    expect(await due(["artifact"])).toBe(2);
+  });
+
+  test("bad options and names are refused before any call", async () => {
+    const run = (o: object, e: object = {}) =>
+      extractDue(tx, spec, unit, { ...extractor, ...e }, { ...opts, ...o });
+    for (const k of ["limit", "maxAttempts", "concurrency", "verifyConcurrency"])
+      expect(run({ [k]: 0 })).rejects.toThrow(`extractDue: ${k}`);
+    expect(run({}, { name: "a:b" })).rejects.toThrow(/bad extractor name/);
+    expect(run({}, { version: "" })).rejects.toThrow(/empty extractor version/);
   });
 });

@@ -289,7 +289,7 @@ skip. A holder in another language must produce the same bytes.
   range of the segments it overlaps (`anchor_start`, `anchor_end`), and with
   `language` each `tsv_<code>` stems only its own language's chunks (a chunk
   without one gets every language). A segment may carry its own `lang`: the
-  chunker splits where it changes, the chunk takes it over the document's,
+  chunker splits where the tag changes, the chunk takes it over the document's,
   and a code the spec does not declare stores null. Segments are not stored: a re-cut of an
   set cut with them re-reads them through `input`, and without one the pass
   refuses a set its stored body alone did not make.
@@ -311,10 +311,11 @@ skip. A holder in another language must produce the same bytes.
 only when their quote is in the chunk's text, optionally verified by a
 second model, and written through the write unit. Every edge a claim writes
 carries its evidence (quote, offset, the chunk's anchor, extractor version)
-under a key per chunk, so a claim several chunks make keeps each one, and a
-chunk whose text changed takes back what it no longer says. Per-chunk state
-(done for a version and a text hash, failed with a wait, dead until
-redriven) makes a pass resumable; usage goes onto the run.
+under a key per extractor and chunk, so a claim several chunks make keeps each
+one, and a chunk whose text changed, or that is gone, takes back what it no
+longer says. Per-chunk state (one row per extractor: done for a version and a
+text hash, failed with a wait, dead until redriven) makes a pass resumable;
+usage goes onto the run.
 
 ## 6. Reads and search
 
@@ -506,7 +507,7 @@ from its entity's first citation that the function answers for:
 `templateLink("{url}&t={start}s")`, `mediaFragmentLink` (`#t=start,end`),
 `pageLink` (`#page=N`) or the app's own. `PackDeps.anchorTemplate` names a
 per-entity template column (for example `e.attrs->>'deep_link'`) and its token
-names; an entity that has one is linked with it, the rest with `anchorLink`.
+names; an entity that has one is linked with it, the rest with `anchorLink`; one without a citation gets no link.
 The link is built from a URL the source wrote, so `passage.link` is listed
 under `untrusted`.
 

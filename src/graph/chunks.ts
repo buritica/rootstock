@@ -101,7 +101,7 @@ export async function writeChunks(
       JSON.stringify(
         pieces.map((p, idx) => {
           const a = anchors ? anchorOf(segments, p.charStart, p.charEnd) : null;
-          const own = language ? segmentLangOf(segments, p.charStart, p.charEnd) : undefined;
+          const own = language ? segmentLangOf(segments, p.charStart, p.charEnd, lang) : undefined;
           // A segment's code the spec does not declare (`und`) stores no language.
           const chunkLang =
             own === undefined ? lang : own !== null && declared.has(own) ? own : null;
@@ -129,7 +129,7 @@ export interface RecutEntity {
   readonly kind: string;
   readonly slug: string;
   readonly body: string | null;
-  /** The language its chunks were stored with (`chunks.language` only), else null. */
+  /** Its first chunk's language (`chunks.language` only), else null. With segment languages that may not be the document's. */
   readonly lang: string | null;
 }
 

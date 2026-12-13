@@ -208,7 +208,21 @@ describe("segment languages", () => {
   });
   test("the chunker starts a new chunk where the language changes", () => {
     const pieces = segmentChunker({ maxChars: 1000 }).cut(mixed.body, mixed.segments);
-    expect(pieces.map((p) => p.text)).toEqual(["Uno dos. Tres cuatro.", "Cinco seis. Siete."]);
+    expect(pieces.map((p) => p.text)).toEqual(["Uno dos. Tres cuatro.", "Cinco seis.", "Siete."]);
+  });
+  test("an untagged segment is in the document's language, never its neighbour's", () => {
+    const { segments } = mixed;
+    const c = segments[2]?.charStart ?? 0;
+    expect(segmentLangOf(segments, c, mixed.body.length)).toBeNull();
+    expect(segmentLangOf(segments, c, mixed.body.length, "en")).toBeNull();
+    expect(segmentLangOf(segments, c, mixed.body.length, "pt")).toBe("pt");
+  });
+  test("text no segment covers packs with the segment beside it, whatever its language", () => {
+    const body = "Title\n\nUno dos.";
+    const pieces = segmentChunker({ maxChars: 1000 }).cut(body, [
+      { charStart: 7, charEnd: body.length, start: 0, end: 1, lang: "es" },
+    ]);
+    expect(pieces.map((p) => p.text)).toEqual([body]);
   });
   test("checkSegments refuses a language that is not text", () => {
     expect(() =>

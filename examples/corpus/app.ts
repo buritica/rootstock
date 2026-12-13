@@ -118,7 +118,7 @@ export function config(schema: string): AppConfig {
 
 // --- the mapping: a talk is an artifact with a timed body ---------------------
 
-/** The converter's spans as rootstock segments: each ends where the next starts, the last at the talk's end (a rounded duration may fall before its start). */
+/** The converter's spans as rootstock segments (a last `end_s` from a rounded duration may fall before its start). */
 export function segmentsOf(d: TalkDocument): Segment[] {
   return d.segments.map((s) => ({
     charStart: s.start_char,
@@ -245,7 +245,6 @@ export const packDeps = (tx: Transactor, c: AppConfig, embedder: Embedder | null
   embedder,
   limits: { searchMax: 20, bodyMaxChars: 2_000, neighborhoodMaxNodes: 50, historyMax: 20 },
   sourceDateOf: PUBLISHED,
-  // The converter's own link format: `{url}&t=<seconds>s`.
   // Each talk carries its own link template, spelled with the converter's `{start_s}`.
   anchorTemplate: {
     of: trusted("e.attrs->>'deep_link'"),

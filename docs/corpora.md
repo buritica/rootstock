@@ -29,8 +29,9 @@ Spanish and Portuguese, each paragraph with the second it starts at.
   not per show or source: mixed sources are common. A language the spec does
   not declare is refused (the record is quarantined): send null for it.
   Segments may carry their own `lang` too (a guest who switches language):
-  `segmentChunker` then starts a new chunk where the language changes, and
-  each chunk takes its segments' language over the document's. A segment code
+  `segmentChunker` then starts a new chunk where the tag changes, and each
+  chunk takes its segments' language over the document's. An untagged segment
+  is in the document's language, so tagging only the guest's is enough. A segment code
   the spec does not declare (`"und"`, a language you don't index) is not
   refused: its chunk stores null and is stemmed in every language. A chunk
   whose segments mix declared languages also stores null.
@@ -102,9 +103,16 @@ change it, and every error is scrubbed of the API key.
 chunk's text (spacing and case aside) or it is dropped; `verify` (optional,
 a Jev question say) judges the rest; `toOps` says what an accepted claim
 writes. Every edge it writes carries its evidence under
-`attrs["evidence:<entity>:<idx>"]`: the quote, its offset in the chunk, the
-chunk's anchor (a time, for a recording) and the extractor version, so a
-claim several chunks make keeps each one.
+`attrs["evidence:<extractor>:<entity>:<idx>"]`: the quote, its offset in the
+chunk, the chunk's anchor (a time, for a recording) and the extractor's
+version, so a claim several chunks (or extractors) make keeps each one.
+
+An extractor has a `name` and a `version`. The name says what it extracts and
+stays the same (`techniques`); two extractors over one graph need two names.
+A new prompt or model is a new version: every chunk is due again, and its
+claims replace the old version's. Run passes under the app's run lock, since
+two at once pay for the same chunks, and give `propose` and `verify` their own
+timeouts.
 
 Save `extractionSchemaSql(spec)` as a migration for the per-chunk state. A
 chunk is due until it is done for the extractor's version and its current
@@ -112,6 +120,9 @@ text; a failure waits `backoffMs` and is tried again, and after
 `maxAttempts` the chunk is dead until `redriveExtractions`. Usage of both
 models goes onto the run you pass (`meter`, plus `extract_*` counts). When a
 chunk's text changes it is due again, and the evidence it no longer gives
-comes off its edges; `unsupportedClaimEdges` lists edges left with none.
+comes off its edges; evidence from a chunk that is gone comes off at the start
+of the next pass (`lost` in the report). `unsupportedClaimEdges` lists edges
+extraction created that are left with none; an edge something else made gets
+evidence but is never listed. Archiving a document leaves its evidence where it is.
 `extractionCensus` says where a version stands. Turn it on only after an
 eval shows the graph beats raw search on your questions.

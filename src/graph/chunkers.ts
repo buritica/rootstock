@@ -21,8 +21,9 @@ export interface Segment {
   readonly end: number;
   /**
    * The segment's own language, when it differs within a document (a
-   * code-switching talk). `segmentChunker` never packs two languages into
-   * one chunk. A code the spec does not declare (`und`) stores no language.
+   * code-switching talk); absent, the document's. `segmentChunker` never packs
+   * segments tagged differently (or one tagged and one not) into one chunk.
+   * A code the spec does not declare (`und`) stores no language.
    */
   readonly lang?: string | null;
 }
@@ -158,19 +159,20 @@ export function joinSegments(
 }
 
 /**
- * The language of `[charStart, charEnd)` from the segments it overlaps: the
- * one code they carry, `null` when they carry two or more, `undefined` when
- * none carries one (the document's language then applies).
+ * The language of `[charStart, charEnd)` from the segments it overlaps, an
+ * untagged one counting as `documentLang`: the one code they share, `null`
+ * when they differ, `undefined` when none is tagged (the document's language
+ * then applies).
  */
 export function segmentLangOf(
   segments: readonly Segment[],
   charStart: number,
   charEnd: number,
+  documentLang: string | null = null,
 ): string | null | undefined {
-  const langs = new Set<string>();
-  for (const s of segments)
-    if (s.charStart < charEnd && s.charEnd > charStart && s.lang != null) langs.add(s.lang);
-  if (langs.size === 0) return undefined;
+  const over = segments.filter((s) => s.charStart < charEnd && s.charEnd > charStart);
+  if (over.every((s) => s.lang == null)) return undefined;
+  const langs = new Set(over.map((s) => s.lang ?? documentLang));
   return langs.size === 1 ? ([...langs][0] as string) : null;
 }
 
@@ -207,7 +209,8 @@ interface Unit {
   readonly b: number;
   readonly start: number;
   readonly end: number;
-  readonly lang: string | null;
+  /** A segment's tag, null for an untagged one; undefined for text no segment covers, which packs with any. */
+  readonly lang: string | null | undefined;
 }
 
 /** A body as units in order: each segment, and each non-blank stretch between segments. */
@@ -216,7 +219,7 @@ function unitsOf(body: string, segments: readonly Segment[]): Unit[] {
   let at = 0;
   const gap = (a: number, b: number) => {
     if (/\S/.test(body.slice(a, b)))
-      units.push({ a, b, start: Infinity, end: -Infinity, lang: null });
+      units.push({ a, b, start: Infinity, end: -Infinity, lang: undefined });
   };
   for (const s of checkSegments(body, segments)) {
     gap(at, s.charStart);
@@ -247,13 +250,13 @@ export function segmentChunker(o: SegmentChunkerOptions): Chunker {
       const packed: Unit[] = [];
       for (const u of unitsOf(body, segments)) {
         const last = packed[packed.length - 1];
-        const sameLang = !last?.lang || !u.lang || last.lang === u.lang;
+        const sameLang = last?.lang === undefined || u.lang === undefined || last.lang === u.lang;
         const joined = last && {
           a: last.a,
           b: u.b,
           start: Math.min(last.start, u.start),
           end: Math.max(last.end, u.end),
-          lang: last.lang ?? u.lang,
+          lang: last.lang === undefined ? u.lang : last.lang,
         };
         if (
           joined &&

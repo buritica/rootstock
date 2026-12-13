@@ -15,13 +15,27 @@ import type { Transactor } from "../db/index.ts";
 import type { Anchor } from "../graph/chunkers.ts";
 import { type GraphSpec, graphSpec, table } from "../graph/schema.ts";
 import type { WriteOp, WriteUnit } from "../graph/write.ts";
-import { type Evidence, findQuote, unsetStale, withEvidence } from "./evidence.ts";
-import { EXTRACTION_TABLE } from "./state.ts";
+import {
+  type Evidence,
+  findQuote,
+  type SupportedOps,
+  takeBackLost,
+  writeClaims,
+} from "./evidence.ts";
+import {
+  checkExtractorId,
+  type DueRow,
+  dueChunks,
+  type ExtractorId,
+  markDone,
+  markFailed,
+} from "./state.ts";
 
 export { type Evidence, findQuote, unsupportedClaimEdges } from "./evidence.ts";
 export {
   EXTRACTION_TABLE,
   type ExtractionCensus,
+  type ExtractorId,
   extractionCensus,
   extractionSchemaSql,
   redriveExtractions,
@@ -50,10 +64,8 @@ export interface ModelUsage {
   readonly output: number;
 }
 
-export interface Extractor<C> {
-  /** Stamped on each state row: a bump makes every chunk due again. */
-  readonly version: string;
-  /** Generate: the claims a chunk's text makes. One model call, say. */
+export interface Extractor<C> extends ExtractorId {
+  /** Generate: the claims a chunk's text makes. One model call, say. It sets its own timeout. */
   propose(
     input: ExtractionInput,
   ): Promise<{ readonly claims: readonly C[]; readonly usage?: readonly ModelUsage[] }>;
@@ -90,9 +102,9 @@ export interface ExtractOptions {
   /** Claims verified at once within a chunk. Default 4. */
   readonly verifyConcurrency?: number;
   readonly run?: ExtractionRun;
-  /** Only chunks of these entity kinds. */
+  /** Only chunks of these entity kinds (an empty list: none). Absent: every kind. */
   readonly kinds?: readonly string[];
-  /** Hears each chunk's failure (the state row keeps a short message). */
+  /** Hears each chunk's failure, after it is stored (the state row keeps a short message). */
   readonly onError?: (chunk: { entityId: string; idx: number }, error: Error) => void;
 }
 
@@ -102,8 +114,11 @@ export interface ExtractReport {
   readonly failed: number;
   /** Failures that used up `maxAttempts`. */
   readonly dead: number;
-  /** Chunks whose text changed between the read and the write: left due. */
+  /** Chunks whose text changed (or that went away, or another pass finished) meanwhile: nothing written. */
   readonly moved: number;
+  /** Edges whose evidence came from a chunk that is gone, and was taken back. */
+  readonly lost: number;
+  // Claims of the chunks that are done:
   readonly proposed: number;
   /** Claims whose quote is not in the chunk. */
   readonly unquoted: number;
@@ -111,29 +126,91 @@ export interface ExtractReport {
   readonly accepted: number;
 }
 
-interface DueRow {
-  entity_id: string;
-  idx: number;
-  kind: string;
-  slug: string;
-  name: string;
-  text: string;
-  chunk_hash: string;
-  attempts: number | null;
-  anchor_start: number | null;
-  anchor_end: number | null;
-  lang: string | null;
+/** Rolls a chunk's write back when its text is no longer what was read. */
+class ChunkMoved extends Error {}
+
+const inputOf = (row: DueRow): ExtractionInput => ({
+  entity: { id: row.entity_id, kind: row.kind, slug: row.slug, name: row.name },
+  idx: row.idx,
+  text: row.text,
+  anchor:
+    row.anchor_start == null
+      ? null
+      : { start: Number(row.anchor_start), end: Number(row.anchor_end) },
+  lang: row.lang,
+});
+
+/** The model half of one chunk: propose, keep what the text says, verify. No database. */
+async function claimsOf<C>(extractor: Extractor<C>, chunk: ExtractionInput, o: ExtractOptions) {
+  const meter = (usage: readonly ModelUsage[] | undefined) => {
+    for (const u of usage ?? []) o.run?.meter(u.model, u.input, u.output);
+  };
+  const proposal = await extractor.propose(chunk);
+  meter(proposal.usage);
+  const quoted = proposal.claims
+    .map((claim) => {
+      const quote = extractor.quoteOf(claim);
+      return { claim, quote, at: findQuote(chunk.text, quote) };
+    })
+    .filter((q) => q.at >= 0);
+  // The first failure stops the rest: no more calls are paid for a chunk that failed.
+  const failures: Error[] = [];
+  const verdicts = await mapWithConcurrency(quoted, o.verifyConcurrency ?? 4, async (q) => {
+    if (!extractor.verify) return true;
+    if (failures.length > 0) return false;
+    try {
+      const v = await extractor.verify(q.claim, chunk);
+      meter(v.usage);
+      return v.accept;
+    } catch (thrown) {
+      failures.push(thrown instanceof Error ? thrown : new Error(String(thrown)));
+      return false;
+    }
+  });
+  if (failures[0]) throw failures[0];
+  const accepted = quoted
+    .filter((_, i) => verdicts[i])
+    .map((q): SupportedOps => {
+      const evidence: Evidence = {
+        entityId: chunk.entity.id,
+        idx: chunk.idx,
+        quote: q.quote,
+        quoteStart: q.at,
+        anchor: chunk.anchor,
+        extractor: extractor.name,
+        version: extractor.version,
+        verified: extractor.verify !== undefined,
+      };
+      return { ops: extractor.toOps(q.claim, evidence), evidence };
+    });
+  return {
+    accepted,
+    counts: {
+      proposed: proposal.claims.length,
+      unquoted: proposal.claims.length - quoted.length,
+      rejected: quoted.length - accepted.length,
+      accepted: accepted.length,
+    },
+  };
+}
+
+function checkOptions(o: ExtractOptions): void {
+  const { limit, maxAttempts, concurrency = 2, verifyConcurrency = 4 } = o;
+  for (const [name, n] of Object.entries({ limit, maxAttempts, concurrency, verifyConcurrency }))
+    if (!Number.isInteger(n) || n < 1) throw new Error(`extractDue: ${name}`);
 }
 
 /**
- * One extraction pass over due chunks: the chunks of live entities with no
- * state row for this extractor's version, a row for other text, or a failed
- * row whose wait is over; oldest first, at most `limit`. Each chunk: propose,
- * keep the claims whose quote is in the text, verify, then one transaction
- * that checks the chunk still has the text it read, writes the accepted
- * claims through `unit`, unsets this chunk's evidence from edges it no longer
- * supports, and marks the chunk done. A throw anywhere before that commit is
- * a failed attempt for that chunk alone.
+ * One extraction pass over due chunks: the chunks of live entities this
+ * extractor has not read at its version and their current text, and the
+ * failed ones whose wait is over; by entity and position, at most `limit`.
+ * Each chunk: propose, keep the claims whose quote is in the text, verify,
+ * then one transaction that writes the accepted claims through `unit`, unsets
+ * this chunk's evidence from edges it no longer supports, checks the chunk
+ * still has the text it read, and marks it done. A throw anywhere before that
+ * commit is a failed attempt for that chunk alone. First, evidence from
+ * chunks that are gone is taken back. Run it under the app's run lock: two
+ * passes at once would pay for the same chunks twice.
  */
 export async function extractDue<C>(
   db: Transactor,
@@ -143,147 +220,49 @@ export async function extractDue<C>(
   o: ExtractOptions,
 ): Promise<ExtractReport> {
   const spec = graphSpec(input);
-  if (!Number.isInteger(o.limit) || o.limit < 1) throw new Error("extractDue: limit");
-  if (!Number.isInteger(o.maxAttempts) || o.maxAttempts < 1)
-    throw new Error("extractDue: maxAttempts");
-  const E = table(spec, "entities");
-  const C = table(spec, "chunks");
-  const X = table(spec, EXTRACTION_TABLE);
-  const anchors = spec.chunks?.anchors
-    ? "c.anchor_start, c.anchor_end"
-    : "NULL::float8 AS anchor_start, NULL::float8 AS anchor_end";
-  const lang = spec.chunks?.language ? "c.lang" : "NULL::text AS lang";
-  const kinds = JSON.stringify(o.kinds ?? []);
-  const due = await db.sql.unsafe<DueRow>(
-    `SELECT c.entity_id, c.idx, e.kind, e.slug, e.name, c.text, c.chunk_hash,
-            CASE WHEN x.input_hash = c.chunk_hash THEN x.attempts END AS attempts, ${anchors}, ${lang}
-       FROM ${C} c
-       JOIN ${E} e ON e.id = c.entity_id AND e.archived_at IS NULL
-       LEFT JOIN ${X} x ON x.entity_id = c.entity_id AND x.idx = c.idx AND x.extractor = $1
-      WHERE (jsonb_array_length($3::text::jsonb) = 0 OR e.kind IN (SELECT jsonb_array_elements_text($3::text::jsonb)))
-        AND (x.entity_id IS NULL OR x.input_hash <> c.chunk_hash
-             OR (x.status = 'failed' AND (x.next_at IS NULL OR x.next_at <= now())))
-      ORDER BY c.entity_id, c.idx
-      LIMIT $2`,
-    [extractor.version, o.limit, kinds],
-  );
-  const totals = {
-    done: 0,
-    failed: 0,
-    dead: 0,
-    moved: 0,
-    proposed: 0,
-    unquoted: 0,
-    rejected: 0,
-    accepted: 0,
-  };
-  const meter = (usage: readonly ModelUsage[] | undefined) => {
-    for (const u of usage ?? []) o.run?.meter(u.model, u.input, u.output);
+  checkExtractorId(extractor);
+  checkOptions(o);
+  const lost = await takeBackLost(db, spec, unit, o.actor, extractor.name, o.limit);
+  const due = await dueChunks(db.sql, spec, extractor, o);
+  const ended = { done: 0, failed: 0, dead: 0, moved: 0 };
+  const claims = { proposed: 0, unquoted: 0, rejected: 0, accepted: 0 };
+
+  const write = (row: DueRow, found: Awaited<ReturnType<typeof claimsOf<C>>>) =>
+    db.begin(async (tx) => {
+      const from = { name: extractor.name, entityId: row.entity_id, idx: row.idx };
+      await writeClaims(tx, spec, unit, o.actor, from, found.accepted);
+      // After the write unit's locks, the order ingest takes them in: entity, then chunks.
+      const still = await tx.unsafe(
+        `SELECT 1 AS ok FROM ${table(spec, "chunks")} WHERE entity_id = $1 AND idx = $2 AND chunk_hash = $3 FOR SHARE`,
+        [row.entity_id, row.idx, row.chunk_hash],
+      );
+      if (still.length === 0) throw new ChunkMoved();
+      await markDone(tx, spec, extractor, row, found.counts);
+    });
+
+  const fail = async (row: DueRow, error: Error) => {
+    // Attempts are this version's on this text: a change of either starts over.
+    const attempts = (row.attempts ?? 0) + 1;
+    const dead = attempts >= o.maxAttempts;
+    const waitMs = dead ? null : o.backoffMs(attempts);
+    const stored = await markFailed(db.sql, spec, extractor, row, { attempts, waitMs, error });
+    ended[stored ? (dead ? "dead" : "failed") : "moved"]++;
+    o.onError?.({ entityId: row.entity_id, idx: row.idx }, error);
   };
 
   await mapWithConcurrency([...due], o.concurrency ?? 2, async (row) => {
-    // A changed text starts its attempts over.
-    const prior = row.attempts ?? 0;
-    const chunk: ExtractionInput = {
-      entity: { id: row.entity_id, kind: row.kind, slug: row.slug, name: row.name },
-      idx: row.idx,
-      text: row.text,
-      anchor:
-        row.anchor_start == null
-          ? null
-          : { start: Number(row.anchor_start), end: Number(row.anchor_end) },
-      lang: row.lang,
-    };
     try {
-      const proposal = await extractor.propose(chunk);
-      meter(proposal.usage);
-      const quoted: { claim: C; quote: string; at: number }[] = [];
-      for (const claim of proposal.claims) {
-        const quote = extractor.quoteOf(claim);
-        const at = findQuote(chunk.text, quote);
-        if (at < 0) totals.unquoted++;
-        else quoted.push({ claim, quote, at });
-      }
-      const verdicts = await mapWithConcurrency(quoted, o.verifyConcurrency ?? 4, async (q) => {
-        if (!extractor.verify) return true;
-        const v = await extractor.verify(q.claim, chunk);
-        meter(v.usage);
-        return v.accept;
-      });
-      const accepted = quoted.filter((_, i) => verdicts[i]);
-      const ops = accepted.flatMap((q) => {
-        const evidence: Evidence = {
-          entityId: row.entity_id,
-          idx: row.idx,
-          quote: q.quote,
-          quoteStart: q.at,
-          anchor: chunk.anchor,
-          extractor: extractor.version,
-          verified: extractor.verify !== undefined,
-        };
-        return withEvidence(extractor.toOps(q.claim, evidence), evidence);
-      });
-      const wrote = await db.begin(async (tx) => {
-        const [still] = await tx.unsafe<{ ok: number }>(
-          `SELECT 1 AS ok FROM ${C} WHERE entity_id = $1 AND idx = $2 AND chunk_hash = $3 FOR SHARE`,
-          [row.entity_id, row.idx, row.chunk_hash],
-        );
-        if (!still) return false;
-        const results = await unit.apply(tx, o.actor, ops);
-        await unsetStale(tx, spec, unit, o.actor, row, results);
-        await tx.unsafe(
-          `INSERT INTO ${X} (entity_id, idx, extractor, input_hash, status, attempts, next_at, last_error, proposed, accepted, updated_at)
-           VALUES ($1, $2, $3, $4, 'done', 0, NULL, NULL, $5, $6, now())
-           ON CONFLICT (entity_id, idx, extractor) DO UPDATE
-              SET input_hash = EXCLUDED.input_hash, status = 'done', attempts = 0, next_at = NULL,
-                  last_error = NULL, proposed = EXCLUDED.proposed, accepted = EXCLUDED.accepted, updated_at = now()`,
-          [
-            row.entity_id,
-            row.idx,
-            extractor.version,
-            row.chunk_hash,
-            proposal.claims.length,
-            accepted.length,
-          ],
-        );
-        return true;
-      });
-      if (!wrote) {
-        totals.moved++;
-        return;
-      }
-      totals.done++;
-      totals.proposed += proposal.claims.length;
-      totals.rejected += quoted.length - accepted.length;
-      totals.accepted += accepted.length;
+      const found = await claimsOf(extractor, inputOf(row), o);
+      await write(row, found);
+      ended.done++;
+      for (const k of ["proposed", "unquoted", "rejected", "accepted"] as const)
+        claims[k] += found.counts[k];
     } catch (thrown) {
-      const error = thrown instanceof Error ? thrown : new Error(String(thrown));
-      o.onError?.({ entityId: row.entity_id, idx: row.idx }, error);
-      const attempts = prior + 1;
-      const dead = attempts >= o.maxAttempts;
-      const message = error.message.slice(0, 500);
-      await db.sql.unsafe(
-        `INSERT INTO ${X} (entity_id, idx, extractor, input_hash, status, attempts, next_at, last_error, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, now() + ($7::float8 * interval '1 millisecond'), $8, now())
-         ON CONFLICT (entity_id, idx, extractor) DO UPDATE
-            SET input_hash = EXCLUDED.input_hash, status = EXCLUDED.status, attempts = EXCLUDED.attempts,
-                next_at = EXCLUDED.next_at, last_error = EXCLUDED.last_error, updated_at = now()`,
-        [
-          row.entity_id,
-          row.idx,
-          extractor.version,
-          row.chunk_hash,
-          dead ? "dead" : "failed",
-          attempts,
-          dead ? 0 : o.backoffMs(attempts),
-          message,
-        ],
-      );
-      if (dead) totals.dead++;
-      else totals.failed++;
+      if (thrown instanceof ChunkMoved) ended.moved++;
+      else await fail(row, thrown instanceof Error ? thrown : new Error(String(thrown)));
     }
   });
-  const report = { due: due.length, ...totals };
+  const report = { due: due.length, lost, ...ended, ...claims };
   for (const [k, n] of Object.entries(report)) if (n > 0) o.run?.count(`extract_${k}`, n);
   return report;
 }

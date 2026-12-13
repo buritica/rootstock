@@ -95,6 +95,8 @@ describe("template tokens", () => {
   });
   test("templateLink refuses a token name that is not a word", () => {
     expect(() => templateLink("{a}", { start: "a}" })).toThrow(/bad token name/);
+    expect(() => templateLink("{a}", { start: "a", end: "a" })).toThrow(/must differ/);
+    expect(() => templateLink("{a}", { start: "url" })).toThrow(/must differ/);
   });
   test("perEntityTemplateLink uses each entity's own template, else the fallback", () => {
     const link = perEntityTemplateLink(
