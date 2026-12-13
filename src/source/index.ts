@@ -13,7 +13,7 @@
  * doors share one listing-safety rule, `decideArchival`.
  */
 import { connectionLost, pgCode, type Sql, type TxSql } from "../db/index.ts";
-import { type Chunker, writeChunks } from "../graph/chunks.ts";
+import { type ChunkExtras, type Chunker, writeChunks } from "../graph/chunks.ts";
 import { type GraphSpec, graphSpec, table } from "../graph/schema.ts";
 import { iso, stableJson } from "../graph/sql.ts";
 import {
@@ -63,8 +63,12 @@ export interface Connector {
 
 export interface Mapped {
   readonly ops: readonly WriteOp[];
-  /** The content-bearing entity whose body is chunked, when there is one. */
-  readonly chunk?: { readonly entity: EntityKey; readonly body: string };
+  /**
+   * The content-bearing entity whose body is chunked, when there is one,
+   * with where spans of the body sit in the source (`segments`) and the
+   * body's language (`lang`, spec `chunks.language`), when the record says.
+   */
+  readonly chunk?: { readonly entity: EntityKey; readonly body: string } & ChunkExtras;
 }
 
 /** The app's half: what one record becomes. Pure; no I/O. */
@@ -202,7 +206,8 @@ async function loadRecord(
     );
     const id = hit >= 0 ? results[hit]?.id : null;
     if (!id) throw new Error(`mapping chunks ${ent.kind}/${ent.slug}, which its ops do not upsert`);
-    await writeChunks(tx, o.spec, id, mapped.chunk.body, o.chunker);
+    const { entity: _entity, body, ...extras } = mapped.chunk;
+    await writeChunks(tx, o.spec, id, body, o.chunker, extras);
   }
 }
 

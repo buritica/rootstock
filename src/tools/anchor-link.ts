@@ -1,0 +1,72 @@
+/**
+ * Deep links to where a passage sits in its source (target §7): a search
+ * hit whose passage has an `anchor` gets a `link` built from its entity's
+ * citation and that anchor, by the function the app gives as
+ * `PackDeps.anchorLink`. Three ready-made ones cover the usual formats.
+ */
+import type { Anchor } from "../graph/chunks.ts";
+import type { Citation, Hit } from "../graph/read.ts";
+
+/** Builds a passage's link, or null for none. Pure; called once per anchored passage. */
+export type AnchorLink = (citation: Citation, anchor: Anchor) => string | null;
+
+const withoutFragment = (url: string) => url.replace(/#.*$/, "");
+
+/**
+ * W3C Media Fragments: `<url>#t=<start>,<end>` in seconds, which browsers
+ * honour on audio and video. Null for a citation without a URL.
+ */
+export const mediaFragmentLink: AnchorLink = (c, a) =>
+  c.url ? `${withoutFragment(c.url)}#t=${trim(a.start)},${trim(a.end)}` : null;
+
+/** PDF open parameters: `<url>#page=<start>` (anchors in pages, from 1). */
+export const pageLink: AnchorLink = (c, a) =>
+  c.url ? `${withoutFragment(c.url)}#page=${Math.max(1, Math.floor(a.start))}` : null;
+
+/**
+ * A template: `{url}`, `{nativeId}`, `{start}` and `{end}` (whole units,
+ * rounded down) are replaced, `{url}` and `{nativeId}` as they are, the
+ * numbers as digits. `https://video.example/watch?v={nativeId}&t={start}s`.
+ * Null when the template names `{url}` and the citation has none.
+ */
+export function templateLink(template: string): AnchorLink {
+  return (c, a) => {
+    if (template.includes("{url}") && !c.url) return null;
+    return template
+      .replaceAll("{url}", c.url ?? "")
+      .replaceAll("{nativeId}", encodeURIComponent(c.nativeId))
+      .replaceAll("{start}", String(Math.floor(a.start)))
+      .replaceAll("{end}", String(Math.floor(a.end)));
+  };
+}
+
+/** A number as short decimal text: at most three decimals, no trailing zeros. */
+function trim(n: number): string {
+  return String(Math.round(n * 1000) / 1000);
+}
+
+/**
+ * Adds `link` to every anchored passage in `hits`, from the first citation
+ * of its entity that `link` answers for. Hits without one come back as they were.
+ */
+export function linkPassages(
+  hits: readonly Hit[],
+  citations: readonly Citation[],
+  link: AnchorLink,
+): Hit[] {
+  const byEntity = new Map<string, Citation[]>();
+  for (const c of citations) {
+    const list = byEntity.get(c.entityId) ?? [];
+    list.push(c);
+    byEntity.set(c.entityId, list);
+  }
+  return hits.map((h) => {
+    const anchor = h.passage?.anchor;
+    if (!h.passage || !anchor) return h;
+    for (const c of byEntity.get(h.entityId) ?? []) {
+      const url = link(c, anchor);
+      if (url) return { ...h, passage: { ...h.passage, link: url } };
+    }
+    return h;
+  });
+}

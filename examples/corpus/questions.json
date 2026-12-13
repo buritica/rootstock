@@ -1,0 +1,48 @@
+{
+  "name": "corpus-example",
+  "questions": [
+    {
+      "id": "q01",
+      "lang": "en",
+      "question": "How big should a rain garden basin be?",
+      "expect": [{ "key": "artifact/garden-hour-rain01", "anchor": { "start": 62, "end": 131 } }]
+    },
+    {
+      "id": "q02",
+      "lang": "en",
+      "question": "When should I feed sugar syrup to a balcony hive?",
+      "expect": ["artifact/garden-hour-bees02"]
+    },
+    {
+      "id": "q03",
+      "lang": "es",
+      "question": "¿Qué proporción de material marrón y verde lleva el compost en frío?",
+      "expect": [{ "key": "artifact/huerta-viva-abono03", "anchor": { "start": 70, "end": 150 } }]
+    },
+    {
+      "id": "q04",
+      "lang": "es",
+      "question": "¿Cómo se cosecha la miel de abejas sin aguijón?",
+      "expect": ["artifact/huerta-viva-abejas04"]
+    },
+    {
+      "id": "q05",
+      "lang": "pt",
+      "question": "Qual a espessura da palha na cobertura do solo?",
+      "expect": ["artifact/terra-boa-solo05"]
+    },
+    {
+      "id": "q06",
+      "lang": "pt",
+      "question": "Como guardar sementes de feijão?",
+      "expect": ["artifact/terra-boa-sementes06"]
+    },
+    {
+      "id": "q07",
+      "lang": "en",
+      "question": "How do I build an earth-sheltered greenhouse?",
+      "expect": [],
+      "answerable": false
+    }
+  ]
+}

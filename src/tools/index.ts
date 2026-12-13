@@ -11,6 +11,7 @@
  * (the plain functions). The envelope's core fields keep their meaning
  * whatever an extension does; `checkEnvelope` is the conformance check.
  */
+
 import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import type { Sql } from "../db/index.ts";
@@ -34,6 +35,7 @@ import {
   pageOf,
   type Trusted,
 } from "../retrieval/index.ts";
+import type { AnchorLink } from "./anchor-link.ts";
 import { citationsOf, env } from "./answer.ts";
 import { checkPrefix } from "./contract.ts";
 import {
@@ -54,6 +56,13 @@ import {
 import { searchTool } from "./search.ts";
 import { withSourceDates } from "./source-date.ts";
 
+export {
+  type AnchorLink,
+  linkPassages,
+  mediaFragmentLink,
+  pageLink,
+  templateLink,
+} from "./anchor-link.ts";
 export {
   type AnswerContract,
   answerContract,
@@ -184,6 +193,13 @@ export interface PackDeps {
    * (Postgres 16 or later), or by id without it.
    */
   readonly filters?: Readonly<Record<string, SearchFilter>>;
+  /**
+   * Deep links for anchored passages (spec `chunks.anchors`): each search
+   * hit whose passage has an `anchor` gets `passage.link`, built from its
+   * entity's citation ({@link mediaFragmentLink}, {@link pageLink},
+   * {@link templateLink}, or the app's own). Absent: anchors, no links.
+   */
+  readonly anchorLink?: AnchorLink;
 }
 
 /** Pipeline strategies for search: the open steps. Order: rewrite, legs, filter, fuse, rerank. */

@@ -17,6 +17,7 @@ import {
   sql,
   trusted,
 } from "../retrieval/index.ts";
+import { linkPassages } from "./anchor-link.ts";
 import { citationsOf, env } from "./answer.ts";
 import type { Envelope, Json } from "./envelope.ts";
 import { type AppliedFilters, appliedFilters } from "./filters.ts";
@@ -251,6 +252,8 @@ const UNTRUSTED_FIELDS = [
   "fused[].slug",
   "fused[].passage.text",
 ];
+/** A passage link is built from a citation's URL, which the source wrote. */
+const UNTRUSTED_LINKS = ["legs.*[].passage.link", "fused[].passage.link"];
 const UNTRUSTED_DOCUMENTS = ["documents[].name", "documents[].slug", "documents[].text"];
 
 /**
@@ -289,20 +292,31 @@ export async function searchTool(
   // Fused hits are cited first, so a citation cap falls on the legs' tail.
   const ids = [...new Set([...fused, ...Object.values(legs).flat()].map((h) => h.entityId))];
   if (docs) truncated.documents = docs.cut;
+  const citations = await citationsOf(d, ids);
+  const link = d.anchorLink;
+  const linked = link
+    ? {
+        legs: Object.fromEntries(
+          Object.entries(legs).map(([k, l]) => [k, linkPassages(l, citations, link)]),
+        ),
+        fused: linkPassages(fused, citations, link),
+      }
+    : { legs, fused };
   return {
     query,
-    legs,
-    fused,
+    legs: linked.legs,
+    fused: linked.fused,
     lexicalMode: found.lexicalMode,
     ...(docs ? { documents: docs.documents } : {}),
     ...pagingFields(d, window, cut, fused.length, count),
     ...env(
       d,
-      await citationsOf(d, ids),
+      citations,
       ids,
       truncated,
       [
         ...UNTRUSTED_FIELDS,
+        ...(link ? UNTRUSTED_LINKS : []),
         ...(docs ? UNTRUSTED_DOCUMENTS : []),
         "citations[].nativeId",
         "citations[].url",

@@ -60,11 +60,11 @@ main that are not released yet. `CHANGELOG.md` has what each release changed.
 | `queue` | v0.29.0 | A durable work queue (debounced enqueue, `SKIP LOCKED` claims with a claim fence, ack, fail with backoff and dead-letter) and cursor tables |
 | `runs` | v0.19.0 | The run record, accounting and micro-dollar cost, quarantine, freshness verdicts, brakes, a windowed budget, a scope guard and a breaker |
 | `embed` | v0.19.0 | Embedding bookkeeping: an `embed` config slice per vector table, `stalePredicate` (the one SQL text for which vectors are stale and why), a read-only `census` by reason, guarded writes (`guardedReplaceSet`, `guardedUpsertRow`) that stamp exactly what was embedded and refuse a write whose source moved, run-start guards on the vector column and hash function, and a rewrite ceiling. `embed/conformance` is a DB-backed case kit an app runs against its own tables |
-| `llm` | v0.22.0 | One Gemini client for generate and embed: `geminiClient` over a transport (`apiKeyTransport`, the key in a header and scrubbed from every error; `vertexTransport` or `clientTransport` over a request client you authenticate), a `RetryPolicy` as data (attempts, backoff, which failures retry, an optional `Retry-After` cap), a whole-call deadline, and an `onUsage` hook called once per successful call with the token counts. `tryGenerate`/`tryEmbed` return the attempt count instead of throwing. Since v0.22.0: `jevClient` for decision-model questions (`choice`/`score`/`noul`) over an injected AI SDK `evaluate`, with normalized per-question answers |
-| `graph` | v0.30.0 | The target graph layer (`docs/target.md`): the vocabulary, the schema template, chunks and reads (search, with its legs exported as built-in strategies `entityLexicalLeg(spec, lexical?)`, `passageLexicalLeg(spec, lexical?)`, `vectorLeg(spec, embedder, onEmbedError?, { candidates? })` (v0.30.0: nearest first from the embeddings table, so an HNSW index serves it, then the chunk, archive and kind filters; its side and `truncated.vector` say when those filters left the list short) that read the db, query and kinds from the run's ctx (`GraphLegInput`: `{ db, query, kinds?, filter? }`), so a `searchPipeline` built once runs every query, the opt-in pooling leg `graphPoolLeg(spec, { pageKinds, links, lexical?, limits? })` (v0.30.0: the documents linked to the entities a query names), a `filter` predicate on `search` and every leg with `listEntities` and `countMatches` over the same selection (v0.30.0), the `neighborhood` walk, `incidentEdges` cut per edge type with an app rank hook, `contextPack` with an `around` hook), and the write unit (`writeUnit`): every graph write checked against the vocabulary, taken under one sorted set of transaction advisory locks with a bounded wait, compared before it is written, and audited with its undo payload when the audit sink is on. Edge rules, app extensions and a reverse body patch are options |
+| `llm` | next | One Gemini client for generate and embed: `geminiClient` over a transport (`apiKeyTransport`, the key in a header and scrubbed from every error; `vertexTransport` or `clientTransport` over a request client you authenticate), a `RetryPolicy` as data (attempts, backoff, which failures retry, an optional `Retry-After` cap), a whole-call deadline, and an `onUsage` hook called once per successful call with the token counts. `tryGenerate`/`tryEmbed` return the attempt count instead of throwing. Since v0.22.0: `jevClient` for decision-model questions (`choice`/`score`/`noul`) over an injected AI SDK `evaluate`, with normalized per-question answers. Next: OpenAI-compatible clients, the default wire format for models an app serves itself or rents: `openAiEmbedder({ baseUrl, model, dims })` (an `Embedder` over `/embeddings`, batched, each vector checked for width, an optional task `prefix`) and `openAiChat({ baseUrl, model })` (`/chat/completions`, temperature 0 by default, JSON mode), retried by `OPENAI_DEFAULT_RETRY` unless you give a policy |
+| `graph` | next | The target graph layer (`docs/target.md`): the vocabulary, the schema template, chunks and reads (search, with its legs exported as built-in strategies `entityLexicalLeg(spec, lexical?)`, `passageLexicalLeg(spec, lexical?)`, `vectorLeg(spec, embedder, onEmbedError?, { candidates? })` (v0.30.0: nearest first from the embeddings table, so an HNSW index serves it, then the chunk, archive and kind filters; its side and `truncated.vector` say when those filters left the list short) that read the db, query and kinds from the run's ctx (`GraphLegInput`: `{ db, query, kinds?, filter? }`), so a `searchPipeline` built once runs every query, the opt-in pooling leg `graphPoolLeg(spec, { pageKinds, links, lexical?, limits? })` (v0.30.0: the documents linked to the entities a query names), a `filter` predicate on `search` and every leg with `listEntities` and `countMatches` over the same selection (v0.30.0), the `neighborhood` walk, `incidentEdges` cut per edge type with an app rank hook, `contextPack` with an `around` hook), and the write unit (`writeUnit`): every graph write checked against the vocabulary, taken under one sorted set of transaction advisory locks with a bounded wait, compared before it is written, and audited with its undo payload when the audit sink is on. Edge rules, app extensions and a reverse body patch are options. Next, documents with positions: opt-in chunk columns in the template (`chunks: { anchors, language }`); a mapping's `chunk` may carry `segments` (body spans with a position in the app's unit: seconds, a page) and a `lang`; `segmentChunker({ maxChars, maxSpan? })` cuts on segment boundaries; each passage hit then carries its `anchor`, and each chunk is stemmed in its own language only. `recutChunks` re-cuts sets a previous chunker version made, so a chunker bump re-embeds exactly the chunks whose text moved |
 | `retrieval` | v0.30.0 | Hybrid search pieces: SQL fragments, lexical builders (`tsquery`, `allThenAny`, `lexicalRanked`), vector builders (`vectorRanked`, `groupByBest`), the BM25 strategy (`bm25Scoped`, `decideBm25`), `bm25Query` builds a top-K BM25 statement for a `lakebase_bm25` index (the `lakebase_text` Postgres extension), with an optional candidate `budget` (a `set local` run first, since the index caps candidates before SQL `limit`), and `reciprocalRankFusion` merges ranked lists whose scores are not comparable. Since v0.28.0, whole-document reads on any table: `documentText` reads a window of a text column by key (characters as Postgres counts them), `pickDocuments` keeps short documents whole and the top N in full within a budget, `pageOf` gives the next offset. Since v0.27.0, search as a pipeline of strategies: `runLegs` runs an app's legs serially or concurrently, each cut with `cutLeg` (limit + 1, so `truncated` is a fact), with steps between legs and typed per-leg sides, and `searchPipeline` wraps it with `prepare` and `finish`. By document (v0.30.0): `perDocument(leg, { doc })` wraps any leg so one document cannot fill its list (it over-fetches, keeps each document's best rows, and says when a full over-fetch may have hidden documents; read `side.incomplete` beside `truncated`, and give a leg's own row cap, such as `hnsw.ef_search`, as `cap`), and `fuseByDocument(lists, { doc, weights })` is reciprocal rank fusion by document, where a document's rank counts documents rather than rows, with each document's best rows across the lists. Since v0.29.0: an `around(stage, fn)` wrapper per stage (tracing spans) and an abort `signal`, refused before any stage when already aborted, passed to every leg and step, and no further stage after it fires. An opt-in entity pooling leg (v0.30.0): `entityPoolLeg` matches pages to the query, pools the documents they link and ranks the pool, every read injected; `pooledLinks` builds the link read over an app's own link tables, capped per page. BM25 needs the extension and a `lakebase_bm25` index built after the table is populated |
 | `rerank` | v0.30.0 | `rerank(items, options)` reorders the first `depth` items (default 100) of any ranked list by one injected `Scorer` call, under a deadline on injected timers (default 1,500 ms), and returns the raw scores; all or nothing, so a failed, late, aborted or malformed scorer returns the input unchanged with `outcome.reason` (and the error for `scorer_error` and `bad_scores`). `combine` blends the score with prior rank. `moves(before, after, n)` lists what moved, for an app that reranks in shadow. Opt-in: nothing calls it yet. Experimental: it stays or goes by what the bench measures |
-| `rerank/scorers` | v0.30.0 | Scorers for `rerank`: `httpReranker({ fetch, shape: "tei", url })` over a Text Embeddings Inference `/rerank` server (split into batches of 32 by default, TEI's client limit), and `jevScorer({ jev })`, one Jev yes/no relevance question per pair scored by P(yes); an unusable answer, a timeout, a dropped connection or a 5xx is asked once more, a 4xx or 429 is not, and `onRetry` reports each retry (give the client a `retry`; its `timeoutMs` does not apply here). Experimental, like `rerank` |
+| `rerank/scorers` | next | Scorers for `rerank`: `httpReranker({ fetch, shape: "tei", url })` over a Text Embeddings Inference `/rerank` server (split into batches of 32 by default, TEI's client limit), and `jevScorer({ jev })`, one Jev yes/no relevance question per pair scored by P(yes); an unusable answer, a timeout, a dropped connection or a 5xx is asked once more, a 4xx or 429 is not, and `onRetry` reports each retry (give the client a `retry`; its `timeoutMs` does not apply here). Experimental, like `rerank`. Next: `shape: "documents"`, the `/v1/rerank` shape llama-server, vLLM, Jina and Cohere share |
 | `runner` | v0.17.0 | The pull runner (`runPull`: fetch outside the transaction, a batch transaction per batch with its cursor, quarantine, a quota breaker, a run record, a `beforeSettle` hook for work that needs the whole listing), plan mode (`planPull`) and the queue drain (`drainQueue`) |
 | `source` | v0.19.0 | Sources on the target (`docs/target.md` §4): a connector and mapping on `runPull`, a push door, and listing reconciliation that archives behind a brake |
 | `source/notion` | v0.17.2 | The Notion connector on the source contract (`docs/target.md` §4): `createNotionClient` (every call a read, paced by your bucket, 429s waited and 5xx retried through `retry`'s envelope; the HTTP call, clock and timeout signal injected), a depth-first block walk that labels Notion AI meeting notes and keeps going past refused or unshared subtrees, `bodyOf`/`bodyWithAnchors` (headings as Markdown lines with their offsets; `markup: "markdown"` adds list, to-do, code, quote and divider markup), visible omission markers by default (`omissions: "silent"` drops them), the property normalizer and readers (`titleOf`, `sourceStatusOf`, `dateOf`, `aiSummaryOf`, `propertiesBody`), and `notionConnector`: one data source listed by last edit from a watermark (`>=`, early stop, oldest first) with records hashed by `contentHashOf` |
@@ -74,8 +74,9 @@ main that are not released yet. `CHANGELOG.md` has what each release changed.
 | `serve` | v0.30.0 | An MCP server behind one `handle(req)`: `createMcpService` runs auth, Host/Origin checks, body limits, the refusal and serving buckets and a deadline in front of the SDK's entry, with every response byte that differs between servers named in a profile; one `registerTool` seam checks scopes, charges the per-tool buckets, concurrency groups and turn budget, and records every call; `installSeams` does the same for a stdio server; liveness, cached readiness probes and a draining shutdown; `serveSlice` for config; `instructions` (v0.30.0), the server's MCP instructions, size-checked and returned to clients of both protocol eras |
 | `serve/auth` | v0.17.0 | `defineAuth`: one Better Auth instance as an MCP OAuth resource server (JWT, the MCP and CIMD plugins, magic link or Google sign-in, listed redirects, its rate limiter always on), the routes `serve` mounts, `verify` for the MCP path and `assertStoreReady` for startup |
 | `severity` | v0.29.0 | `eventSeverity(event)` and `ERROR_EVENTS`: the log level of a rootstock event, for a sink that ships to a backend with severities. Loads no package (not the MCP SDK); `serve` and `usage` still re-export both |
-| `tools` | v0.30.0 | The default MCP tool pack and its one result envelope (`docs/target.md` §7), with five levels an app extends it at; envelope builders (`shapeCitations`, `untrusted`, `emptyEnvelope`) for tools an app owns (v0.26.0); whole documents (v0.28.0): `read` pages a long body by `offset`, and with `PackDeps.documents` set `search` hands back short results whole and the top N in full within a budget; since v0.29.0, an untrusted path whose top-level key the answer lacks is a violation, and an extra search leg named `citations` is refused; `poolExtraLeg` (v0.30.0) serves the pooling leg, or any leg over `GraphLegInput`, as one of search's extra legs; the answer contract (v0.30.0, opt-in): `answerContract` renders one versioned text on how to answer from the results, and `contractInstructions` serves it as `serve`'s `instructions` to clients that do not declare it; optional `guidance` on an answer and `sourceDate` on a citation (v0.30.0); search paging with a capped count, and filters by surface, date or your own SQL predicate (v0.30.0, opt-in) |
+| `tools` | next | The default MCP tool pack and its one result envelope (`docs/target.md` §7), with five levels an app extends it at; envelope builders (`shapeCitations`, `untrusted`, `emptyEnvelope`) for tools an app owns (v0.26.0); whole documents (v0.28.0): `read` pages a long body by `offset`, and with `PackDeps.documents` set `search` hands back short results whole and the top N in full within a budget; since v0.29.0, an untrusted path whose top-level key the answer lacks is a violation, and an extra search leg named `citations` is refused; `poolExtraLeg` (v0.30.0) serves the pooling leg, or any leg over `GraphLegInput`, as one of search's extra legs; the answer contract (v0.30.0, opt-in): `answerContract` renders one versioned text on how to answer from the results, and `contractInstructions` serves it as `serve`'s `instructions` to clients that do not declare it; optional `guidance` on an answer and `sourceDate` on a citation (v0.30.0); search paging with a capped count, and filters by surface, date or your own SQL predicate (v0.30.0, opt-in); next: `PackDeps.anchorLink` adds a deep `link` to every anchored passage (`mediaFragmentLink`, `pageLink`, `templateLink("{url}&t={start}s")` or your own) |
 | `tools/conformance` | v0.26.0 | The envelope conformance kit: `checkEnvelope`, `checkCitations`, `checkExtension`, `runConformance` over an app's registered tools |
+| `eval` | next | The eval kit (`docs/target.md` §8): `parseQuestionSet` (ids, expected record keys with optional anchors, `answerable: false` for a question the corpus should not answer) and `questionSetHash` to freeze it; `runRecall` (tier 1: hit@k, recall@k, MRR, per language, over any search function, no model calls); `compareRecall` for an A/B between two runs; `chatJudge` and `runJudged` for answer-level runs, the judge versioned by rubric and model |
 | `usage` | v0.17.0 | What a tool call cost and who made it: `postgresCallLog` batches call records into a table you name (rootstock's migration creates `rootstock.mcp_calls`) without ever delaying a call and prunes it to the slice's `callLog.retention` (0.14.0), `prometheusToolMetrics` counts handler calls, `createSpendCeiling` keeps a daily per-caller total (tokens or dollars) and refuses past it, `usageWiring` binds pricing (the `runs` price table) and error classes into `serve`; `usageSlice` for config |
 
 More arrive in phases. Phase 1 extractions must be byte-identical: each
@@ -455,6 +456,51 @@ forward on 0.8.x only: an older line can never ship a migration there.
   `record.start` runs only after a claim returned rows, so an empty drain
   leaves an earlier `running` row as it was.
 
+## Document corpora: positions, languages, re-cuts and evals
+
+A transcript, a PDF or a slide deck is an ordinary document: one entity, one
+body, the same chunk and vector tables, search and tools. What differs is
+opt-in. `examples/corpus` is a whole app built this way: talks in English,
+Spanish and Portuguese, each paragraph with the second it starts at.
+
+- **Positions.** Turn on `chunks: { anchors: true }` in the graph spec, and a
+  mapping's `chunk` can carry `segments`: spans of the body
+  (`charStart`, `charEnd`) with a position in your unit (`start`, `end`:
+  seconds into a video, a page). `joinSegments(parts)` builds a body and its
+  segments from timed parts. `segmentChunker({ maxChars, maxSpan })` packs
+  whole segments into chunks of at most `maxChars` characters and `maxSpan`
+  units, and every chunk stores the range its segments cover. Search hits
+  carry `passage.anchor`, and `PackDeps.anchorLink` turns it into a deep link
+  (`templateLink("{url}&t={start}s")`, `mediaFragmentLink`, `pageLink`).
+- **Languages.** Declare each language with its Postgres configuration
+  (`{ code: "es", config: "spanish" }`) and turn on `chunks: { language: true }`.
+  A mapping's `chunk.lang` stores each chunk's language, and each
+  `tsv_<code>` column stems only the chunks of its own language, so a Spanish
+  chunk is never stemmed as English. A chunk without a language is stemmed
+  in every language, as without the option. Set the language per document,
+  not per show or source: mixed sources are common.
+- **Re-cuts.** A chunker's `version` is stamped on its chunks. After a bump,
+  `recutChunks(tx, spec, chunker, { limit, input })` re-cuts every live
+  entity cut by another version; a chunk whose text did not move keeps its
+  vectors, so the next embed pass re-embeds only what changed. Segments are
+  not stored, so `input` re-reads them from your source; without it the pass
+  refuses an anchored set rather than cut it blind.
+- **Evals.** `@buritica/rootstock/eval` reads a question set (each question
+  names the records that answer it, `kind/slug` by default, optionally with an
+  anchor range; `answerable: false` marks one the corpus should not answer),
+  hashes it so the labels can be frozen, and runs tier-1 recall over any search
+  function: hit@k, recall@k and MRR, overall and per language. `compareRecall`
+  is the A/B between two searches (raw against graph, say). `chatJudge` over
+  `openAiChat` grades answers for an answer-level run; a paid judge run is the
+  owner's call.
+
+```json
+{ "name": "my-set", "questions": [
+  { "id": "q1", "lang": "es", "question": "¿Cuánto dura el compost en frío?",
+    "expect": [{ "key": "artifact/abono-03", "anchor": { "start": 150, "end": 240 } }] },
+  { "id": "q2", "question": "How do I build a walipini?", "expect": [], "answerable": false } ] }
+```
+
 ## Embedding bookkeeping
 
 `@buritica/rootstock/embed` keeps every stored vector stamped with the model
@@ -523,7 +569,32 @@ calls, candidate SELECT and ordering.
 
 ## Model calls
 
-`@buritica/rootstock/llm` sends Gemini `generateContent` and `embedContent`
+**OpenAI-compatible endpoints are the default format.** `openAiEmbedder` and
+`openAiChat` speak `/embeddings` and `/chat/completions`, which llama-server,
+vLLM, Ollama's `/v1` and the hosted providers that copy OpenAI's API all
+serve. rootstock picks no model: the app names the endpoint, the model and
+the vector width, and the bench pins the ones it measures.
+
+```ts
+import { openAiEmbedder } from "@buritica/rootstock/llm";
+
+// The graph's dims and the model's width must agree; a wrong-width answer fails the call.
+const embedder = openAiEmbedder({
+  baseUrl: "http://127.0.0.1:8081/v1", // llama-server --embeddings
+  model: "my-embedding-model",
+  dims: 1024,
+  maxBatch: 64,
+  // prefix: "search_document: ",  // for a model trained with task prefixes; a second embedder for queries
+});
+```
+
+`openAiChat({ baseUrl, model, apiKey? })` answers one completion per call at
+temperature 0 unless asked otherwise, with `format: "json"` for a JSON object.
+Both retry 408, 429, 5xx and transport failures three times
+(`OPENAI_DEFAULT_RETRY`, `Retry-After` honoured up to 30 s); pass `retry` to
+change it, and every error is scrubbed of the API key.
+
+`@buritica/rootstock/llm` also sends Gemini `generateContent` and `embedContent`
 requests. It picks no policy: the model, the request fields, the timeouts,
 the retry policy and what to do with usage are all the caller's, because the
 apps that share it retry differently on purpose.

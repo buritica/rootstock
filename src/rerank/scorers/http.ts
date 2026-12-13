@@ -9,9 +9,11 @@ import { stopOnFailure } from "./stop-on-failure.ts";
  * The server families this adapter speaks. `tei` is Hugging Face's Text
  * Embeddings Inference `/rerank` (the usual way to serve an open-weight
  * cross-encoder locally): `{ query, texts, truncate? }` in, `[{ index, score }]`
- * out. Hosted providers' shapes are not shipped yet.
+ * out. `documents` is the `/v1/rerank` shape llama-server, vLLM, Jina and
+ * Cohere share: `{ model?, query, documents, top_n }` in,
+ * `{ results: [{ index, relevance_score }] }` out.
  */
-export type RerankHttpShape = "tei";
+export type RerankHttpShape = "tei" | "documents";
 
 export interface HttpRerankerOptions {
   readonly fetch: typeof fetch;
@@ -37,6 +39,8 @@ export interface HttpRerankerOptions {
   readonly truncate?: boolean;
   /** TEI's `raw_scores`: logits instead of the default sigmoid scores. */
   readonly rawScores?: boolean;
+  /** The `documents` shape's `model`, for a server that serves more than one. */
+  readonly model?: string;
 }
 
 /**
@@ -97,15 +101,46 @@ interface TeiRequest {
   raw_scores?: boolean;
 }
 
+interface DocumentsRequest {
+  model?: string;
+  query: string;
+  documents: string[];
+  top_n: number;
+}
+
+/** The `documents` shape's answer, as {@link teiScores} reads TEI's. Exported for its fixture test. */
+export function documentsScores(json: unknown, expected: number, from = 0): number[] | string {
+  const results = (json as { results?: unknown } | null)?.results;
+  if (!Array.isArray(results)) return "its body has no results array";
+  return teiScores(
+    results.map((r) => {
+      const { index, relevance_score } = (r ?? {}) as {
+        index?: unknown;
+        relevance_score?: unknown;
+      };
+      return { index, score: relevance_score };
+    }),
+    expected,
+    from,
+  );
+}
+
 async function teiBatch(
   o: HttpRerankerOptions,
   query: string,
   { from, candidates }: Batch,
   signal: AbortSignal,
 ): Promise<number[]> {
-  const body: TeiRequest = { query, texts: candidates.map((c) => c.text) };
-  if (o.truncate !== undefined) body.truncate = o.truncate;
-  if (o.rawScores !== undefined) body.raw_scores = o.rawScores;
+  const texts = candidates.map((c) => c.text);
+  let body: TeiRequest | DocumentsRequest;
+  if (o.shape === "documents") {
+    body = { query, documents: texts, top_n: texts.length };
+    if (o.model !== undefined) body.model = o.model;
+  } else {
+    body = { query, texts };
+    if (o.truncate !== undefined) body.truncate = o.truncate;
+    if (o.rawScores !== undefined) body.raw_scores = o.rawScores;
+  }
   const where = `for candidates ${from} to ${from + candidates.length - 1}`;
   const res = await o.fetch(o.url, {
     method: "POST",
@@ -129,7 +164,10 @@ async function teiBatch(
       { cause },
     );
   });
-  const scores = teiScores(answer, candidates.length, from);
+  const scores =
+    o.shape === "documents"
+      ? documentsScores(answer, candidates.length, from)
+      : teiScores(answer, candidates.length, from);
   if (typeof scores === "string") {
     throw new RerankHttpError(
       `rootstock httpReranker: ${o.shape} answered ${res.status} ${where}, but ${scores}`,
