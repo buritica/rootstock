@@ -7,6 +7,14 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+## 0.30.0 (2026-12-13)
+
+The search and answer-contract release: a vector leg an HNSW index can serve, search in pages and with filters, server instructions and a versioned answer contract, and opt-in pieces for the quality bench (pooling leg, per-document cap and fusion, rerank).
+
+**Who should upgrade:** apps whose vector leg is slow on a large table (with an HNSW index on the embeddings, `halfvec_cosine_ops`, it took about 30 ms instead of 5 s on 719k vectors); apps that want to tell MCP clients how to answer (`serve` `instructions`, `tools` `answerContract`), or to page and filter search; the bench, for the opt-in pooling leg, `perDocument`, `fuseByDocument` and `rerank`. An app that wants none of these can stay on 0.29.0.
+
+**Breaking:** three narrow cases. (1) `graph`: `vectorLeg` now takes the nearest `candidates` vectors first and filters after, so a narrow kind filter, or many archived or stale rows, can leave its list short where it used to be full; the side's `incomplete` and `truncated.vector` say so, and `candidates` and `hnsw.ef_search` raise it. Its SQL text changes, so goldens that freeze it change. (2) `tools`: the pack's output schemas name the new optional `guidance` and citation `sourceDate` fields, so a frozen `tools/list` changes; a tool that answers its own top-level `guidance` must rename it unless it is a one-line string within 300 bytes. (3) `tools`: code that calls an `extraLegs` strategy itself must pass the new third argument (the call's `kinds`). Everything else is opt-in and off by default. Migrations: none. Search date filters need Postgres 16.
+
 ### Changed
 
 - `graph`: `vectorLeg`, `search`'s vector leg, takes the nearest
