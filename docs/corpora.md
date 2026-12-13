@@ -20,7 +20,8 @@ Spanish and Portuguese, each paragraph with the second it starts at.
   `tsv_<code>` column stems only the chunks of its own language, so a Spanish
   chunk is never stemmed as English. A chunk without a language is stemmed
   in every language, as without the option. Set the language per document,
-  not per show or source: mixed sources are common.
+  not per show or source: mixed sources are common. A language the spec does
+  not declare is refused (the record is quarantined): send null for it.
 - **Re-cuts.** A chunker's `version` is stamped on its chunks. After a bump,
   `recutChunks(tx, spec, chunker, { limit, input })` re-cuts every live
   entity cut by another version; a chunk whose text did not move keeps its
@@ -28,14 +29,22 @@ Spanish and Portuguese, each paragraph with the second it starts at.
   not stored, so `input` re-reads them from your source; without it the pass
   refuses a set that was not cut from the stored body alone, rather than cut
   it blind. An entity `input` answers null for stays stale: pass the report's
-  `last` back as `after` to go on past it.
+  `last` back as `after` to go on past it. Run the embed pass right after: until
+  then a chunk whose text changed is found by words only, not by its vector.
+- **Turning options on later.** The template only makes new tables. In an
+  existing graph, first migrate `chunks` to the columns `graphSchemaSql` gives
+  for the new spec: `anchors` adds two, `language` adds `lang` and changes every
+  `tsv_<code>` expression, so drop and re-add those columns and their indexes.
+  Then change the chunker's version and re-cut with `input`: ingest skips
+  unchanged records, so nothing else fills the new columns.
 - **Evals.** `@buritica/rootstock/eval` reads a question set (each question
   names the records that answer it, `kind/slug` by default, optionally with an
   anchor range; `answerable: false` marks one the corpus should not answer),
   hashes it so the labels can be frozen, and runs tier-1 recall over any search
   function: hit@k, recall@k and MRR, overall and per language. `compareRecall`
   is the A/B between two searches (raw against graph, say); both runs need the
-  same set, largest k and anchor tolerance. `chatJudge` over
+  same set, largest k and anchor tolerance. Read `errors` before a score: a
+  search, answer or judge call that threw counts as a miss or a fail. `chatJudge` over
   `openAiChat` grades answers for an answer-level run; a paid judge run is the
   owner's call.
 
@@ -43,7 +52,7 @@ Spanish and Portuguese, each paragraph with the second it starts at.
 { "name": "my-set", "questions": [
   { "id": "q1", "lang": "es", "question": "¿Cuánto dura el compost en frío?",
     "expect": [{ "key": "artifact/abono-03", "anchor": { "start": 150, "end": 240 } }] },
-  { "id": "q2", "question": "How do I build a walipini?", "expect": [], "answerable": false } ] }
+  { "id": "q2", "question": "How do I season a cast-iron pan?", "expect": [], "answerable": false } ] }
 ```
 
 ## OpenAI-compatible models
@@ -68,7 +77,8 @@ const embedder = openAiEmbedder({
 ```
 
 `openAiChat({ baseUrl, model, apiKey? })` answers one completion per call at
-temperature 0 unless asked otherwise, with `format: "json"` for a JSON object.
+temperature 0 unless asked otherwise (`sendTemperature: false` for a model that
+refuses one), with `format: "json"` for a JSON object.
 Both retry 408, 429, 5xx and transport failures three times
 (`OPENAI_DEFAULT_RETRY`, `Retry-After` honoured up to 30 s); pass `retry` to
 change it, and every error is scrubbed of the API key.

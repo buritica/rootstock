@@ -194,6 +194,7 @@ describe("judge", () => {
     expect(j.version).not.toBe(chatJudge({ chat: { ...chat, model: "judge-2" } }).version);
     const report = await runJudged(SET, async () => ({ answer: "A", contexts: ["p1"] }), j);
     expect(report.score).toBe(1);
+    expect(report.errors).toBe(0);
     expect(report.outcomes).toHaveLength(4);
     const last = JSON.stringify(sent.at(-1));
     expect(last).toContain("no answer in the corpus");
@@ -220,6 +221,7 @@ describe("judge", () => {
       j,
     );
     expect(r.passRate).toBe(0);
+    expect(r.errors).toBe(4);
     expect(r.outcomes[0]?.error).toBe("boom");
   });
 });

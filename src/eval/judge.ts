@@ -112,6 +112,8 @@ export interface JudgedReport {
   /** Mean score, 0 to 1. */
   readonly score: number;
   readonly passRate: number;
+  /** Questions whose answer or grading threw. Each scores 0, so check this before reading the score. */
+  readonly errors: number;
   readonly byLang: Readonly<Record<string, { questions: number; score: number }>>;
   readonly outcomes: readonly JudgedOutcome[];
 }
@@ -161,6 +163,7 @@ export async function runJudged(
     passRate: round(
       outcomes.filter((o) => o.verdict.verdict === "pass").length / (outcomes.length || 1),
     ),
+    errors: outcomes.filter((o) => o.error !== undefined).length,
     byLang: perLanguage(outcomes, (os) => ({ questions: os.length, score: mean(os) })),
     outcomes,
   };

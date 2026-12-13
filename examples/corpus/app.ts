@@ -118,13 +118,13 @@ export function config(schema: string): AppConfig {
 
 // --- the mapping: a talk is an artifact with a timed body ---------------------
 
-/** The converter's spans as rootstock segments: each ends where the next starts, the last at the talk's end. */
+/** The converter's spans as rootstock segments: each ends where the next starts, the last at the talk's end (a rounded duration may fall before its start). */
 export function segmentsOf(d: TalkDocument): Segment[] {
   return d.segments.map((s, i) => ({
     charStart: s.start_char,
     charEnd: s.end_char,
     start: s.start_s,
-    end: d.segments[i + 1]?.start_s ?? d.metadata.duration_s,
+    end: d.segments[i + 1]?.start_s ?? Math.max(s.start_s, d.metadata.duration_s),
   }));
 }
 

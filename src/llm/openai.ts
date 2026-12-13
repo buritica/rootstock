@@ -238,6 +238,8 @@ export interface OpenAiChat {
 
 export interface OpenAiChatOptions extends OpenAiConnection {
   readonly model: string;
+  /** False leaves `temperature` out of every request, for a model that refuses it (hosted reasoning models). Default true. */
+  readonly sendTemperature?: boolean | undefined;
 }
 
 /** A chat-completions client over an OpenAI-compatible endpoint: one completion per call. */
@@ -250,7 +252,7 @@ export function openAiChat(o: OpenAiChatOptions): OpenAiChat {
         await post(o, "/chat/completions", "chat", {
           model: o.model,
           messages: r.messages,
-          temperature: r.temperature ?? 0,
+          ...(o.sendTemperature === false ? {} : { temperature: r.temperature ?? 0 }),
           ...(r.maxTokens !== undefined ? { max_tokens: r.maxTokens } : {}),
           ...(r.format === "json" ? { response_format: { type: "json_object" } } : {}),
         }),

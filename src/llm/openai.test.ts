@@ -233,6 +233,14 @@ describe("openAiChat", () => {
       expect((err as LlmResponseError).body).toBe('{"echoed":"<redacted>"}');
     }
   });
+  test("sendTemperature: false leaves the temperature out", async () => {
+    const { f, seen } = fakeFetch(() =>
+      Response.json({ choices: [{ message: { content: "hi" } }] }),
+    );
+    const o = { baseUrl: "http://x/v1", model: "m", fetch: f, sendTemperature: false };
+    await openAiChat(o).complete({ messages: [], temperature: 0 });
+    expect(seen[0]?.body).toEqual({ model: "m", messages: [] });
+  });
   test("a server that reports no model or usage", async () => {
     const { f } = fakeFetch(() => Response.json({ choices: [{ message: { content: "hi" } }] }));
     const chat = openAiChat({ baseUrl: "http://x/v1", model: "m", fetch: f });

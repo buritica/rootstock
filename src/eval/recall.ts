@@ -13,7 +13,8 @@ export interface Ranked {
 /**
  * A search's hits as ranked results: the key is `kind/slug` unless `keyOf`
  * says otherwise, the anchor the passage's. Keeps every hit, so a record
- * that ranks twice (two passages) counts at its first rank.
+ * that ranks twice (two passages) counts at its first rank. `fused` holds one
+ * passage per record: to score several anchors in one record, rank `legs.passages`.
  */
 export function hitsToRanked(
   hits: readonly Hit[],
