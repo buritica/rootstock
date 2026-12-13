@@ -13,8 +13,7 @@ Document corpora: positions, languages, re-cuts, OpenAI-format models and an eva
 
 - `graph`: opt-in chunk columns in the template, `chunks: { anchors, language }`. A mapping's `chunk` (and `writeChunks`' new sixth argument) may carry `segments` and `lang`; passage hits carry `passage.anchor`; with `language`, each `tsv_<code>` stems only its own language's chunks. `segmentChunker({ maxChars, maxSpan? })` cuts on segment boundaries (`Chunker.cut` gains an optional second argument), with `joinSegments`, `checkSegments`, `anchorOf`, `chunkSetHash`. `recutChunks(tx, spec, chunker, { limit, input? })` is the re-cut pass for a chunker bump; text that did not move keeps its vectors.
 - `llm`: `openAiEmbedder` and `openAiChat` over OpenAI-compatible `/embeddings` and `/chat/completions`, with `OPENAI_DEFAULT_RETRY` and `readEmbeddings`. `rerank/scorers`: `httpReranker` `shape: "documents"`, the `/v1/rerank` shape of llama-server, vLLM, Jina and Cohere.
-- `tools`: `PackDeps.anchorLink` adds `passage.link` to anchored search hits (listed as untrusted); `templateLink`, `mediaFragmentLink`, `pageLink`, `linkPassages`.
-- `eval` (new subpath): `parseQuestionSet`, `questionSetHash`, `runRecall`, `compareRecall`, `hitsToRanked`, `chatJudge`, `runJudged`, `readVerdict`.
+- `tools`: `PackDeps.anchorLink` adds `passage.link` to anchored search hits (listed as untrusted); `templateLink`, `mediaFragmentLink`, `pageLink`, `linkPassages`. `eval` (new subpath): `parseQuestionSet`, `questionSetHash`, `runRecall`, `compareRecall`, `hitsToRanked`, `chatJudge`, `runJudged`, `readVerdict`.
 
 Breaking: none (every addition is optional; a spec without `chunks` makes the same template, SQL and answers). Migrations: none from rootstock; an app that turns on `chunks` options in a new graph gets them in its template migration.
 

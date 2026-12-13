@@ -201,6 +201,11 @@ describe("openAiChat", () => {
       response_format: { type: "json_object" },
     });
   });
+  test("a server that reports no model or usage", async () => {
+    const { f } = fakeFetch(() => Response.json({ choices: [{ message: { content: "hi" } }] }));
+    const chat = openAiChat({ baseUrl: "http://x/v1", model: "m", fetch: f });
+    expect(await chat.complete({ messages: [] })).toEqual({ text: "hi", model: "m", usage: null });
+  });
   test("refuses an answer without content", async () => {
     const { f } = fakeFetch(() => Response.json({ choices: [] }));
     await expect(
