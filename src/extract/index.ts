@@ -93,7 +93,7 @@ export interface ExtractOptions {
   /** Only chunks of these entity kinds. */
   readonly kinds?: readonly string[];
   /** Hears each chunk's failure (the state row keeps a short message). */
-  readonly onError?: (chunk: { entityId: string; idx: number }, error: unknown) => void;
+  readonly onError?: (chunk: { entityId: string; idx: number }, error: Error) => void;
 }
 
 export interface ExtractReport {
@@ -256,11 +256,12 @@ export async function extractDue<C>(
       totals.proposed += proposal.claims.length;
       totals.rejected += quoted.length - accepted.length;
       totals.accepted += accepted.length;
-    } catch (error) {
+    } catch (thrown) {
+      const error = thrown instanceof Error ? thrown : new Error(String(thrown));
       o.onError?.({ entityId: row.entity_id, idx: row.idx }, error);
       const attempts = prior + 1;
       const dead = attempts >= o.maxAttempts;
-      const message = (error instanceof Error ? error.message : String(error)).slice(0, 500);
+      const message = error.message.slice(0, 500);
       await db.sql.unsafe(
         `INSERT INTO ${X} (entity_id, idx, extractor, input_hash, status, attempts, next_at, last_error, updated_at)
          VALUES ($1, $2, $3, $4, $5, $6, now() + ($7::float8 * interval '1 millisecond'), $8, now())
