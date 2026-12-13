@@ -11,6 +11,7 @@
  * (the plain functions). The envelope's core fields keep their meaning
  * whatever an extension does; `checkEnvelope` is the conformance check.
  */
+
 import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import type { Sql } from "../db/index.ts";
@@ -34,6 +35,7 @@ import {
   pageOf,
   type Trusted,
 } from "../retrieval/index.ts";
+import { type AnchorLink, type AnchorTokens, tokenNames } from "./anchor-link.ts";
 import { citationsOf, env } from "./answer.ts";
 import { checkPrefix } from "./contract.ts";
 import {
@@ -54,6 +56,15 @@ import {
 import { searchTool } from "./search.ts";
 import { withSourceDates } from "./source-date.ts";
 
+export {
+  type AnchorLink,
+  type AnchorTokens,
+  linkPassages,
+  mediaFragmentLink,
+  pageLink,
+  perEntityTemplateLink,
+  templateLink,
+} from "./anchor-link.ts";
 export {
   type AnswerContract,
   answerContract,
@@ -184,6 +195,23 @@ export interface PackDeps {
    * (Postgres 16 or later), or by id without it.
    */
   readonly filters?: Readonly<Record<string, SearchFilter>>;
+  /**
+   * Deep links for anchored passages (spec `chunks.anchors`): each search
+   * hit whose passage has an `anchor` gets `passage.link`, built from its
+   * entity's citation ({@link mediaFragmentLink}, {@link pageLink},
+   * {@link templateLink}, or the app's own). Absent: anchors, no links.
+   */
+  readonly anchorLink?: AnchorLink;
+  /**
+   * Deep links from a template each entity carries (a converter that writes
+   * one per source): `of` is a trusted SQL expression over the entity row
+   * (alias `e`) giving the template text, such as
+   * `` sql`e.attrs->>'deep_link'` ``, read with `templateLink`'s tokens
+   * (`tokens` renames `{start}` and `{end}`). An entity without one falls
+   * back to `anchorLink`, and one without a citation gets no link either way.
+   * One read per search that has anchored hits.
+   */
+  readonly anchorTemplate?: { readonly of: Fragment | Trusted; readonly tokens?: AnchorTokens };
 }
 
 /** Pipeline strategies for search: the open steps. Order: rewrite, legs, filter, fuse, rerank. */
@@ -577,7 +605,9 @@ async function resultOf(
 }
 
 /** Fails a bad search option at registration, not on the first search. */
-function checkSearchOptions({ documents, paging, filters, limits }: PackDeps): void {
+function checkSearchOptions(d: PackDeps): void {
+  const { documents, paging, filters, limits } = d;
+  tokenNames(d.anchorTemplate?.tokens ?? {});
   if (documents) checkDocumentPolicy(documents, limits.bodyMaxChars);
   if (paging) pagingPolicy(paging, limits.searchMax);
   if (filters) checkFilterNames(filters);

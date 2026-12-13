@@ -66,6 +66,19 @@ export {
   validateJevRequest,
 } from "./jev.ts";
 export {
+  type ChatMessage,
+  type ChatRequest,
+  type ChatResult,
+  OPENAI_DEFAULT_RETRY,
+  type OpenAiChat,
+  type OpenAiChatOptions,
+  type OpenAiConnection,
+  type OpenAiEmbedderOptions,
+  openAiChat,
+  openAiEmbedder,
+  readEmbeddings,
+} from "./openai.ts";
+export {
   API_KEY_BASE_URL,
   type ApiKeyTransportOptions,
   apiKeyTransport,

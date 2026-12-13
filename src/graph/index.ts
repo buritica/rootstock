@@ -1,10 +1,26 @@
 export {
+  type Anchor,
+  anchorOf,
   type Chunker,
   type ChunkPiece,
+  checkSegments,
+  joinSegments,
+  paragraphChunker,
+  type Segment,
+  type SegmentChunkerOptions,
+  segmentChunker,
+  segmentLangOf,
+} from "./chunkers.ts";
+export {
+  type ChunkExtras,
+  chunkSetHash,
   type Embedder,
   type EmbedReport,
   embedChunks,
-  paragraphChunker,
+  type RecutEntity,
+  type RecutOptions,
+  type RecutReport,
+  recutChunks,
   writeChunks,
 } from "./chunks.ts";
 export { defaultEmbedTable } from "./embed-table.ts";
@@ -53,7 +69,13 @@ export {
   type SearchResult,
   search,
 } from "./read.ts";
-export { type GraphSpec, graphSchemaSql, graphSpec, type Language } from "./schema.ts";
+export {
+  type ChunkColumns,
+  type GraphSpec,
+  graphSchemaSql,
+  graphSpec,
+  type Language,
+} from "./schema.ts";
 export { stableJson } from "./sql.ts";
 export {
   CORE_EDGES,

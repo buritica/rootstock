@@ -34,6 +34,15 @@ export function documents(spec: GraphSpec, alias: string, form: LexicalForm, que
   }));
 }
 
+/**
+ * A passage hit's columns: the chunk's position and text, and its anchor
+ * when the spec stores anchors. Without them the text is the v0 select's.
+ */
+export function passageColumns(spec: GraphSpec): string {
+  const base = "e.id AS entity_id, e.kind, e.slug, e.name, c.idx, c.text, c.char_start, c.char_end";
+  return spec.chunks?.anchors ? `${base}, c.anchor_start, c.anchor_end` : base;
+}
+
 export type HitRow = {
   entity_id: string;
   kind: string;
@@ -44,6 +53,8 @@ export type HitRow = {
   text?: string | null;
   char_start?: number | null;
   char_end?: number | null;
+  anchor_start?: number | null;
+  anchor_end?: number | null;
 };
 
 /** A vector hit beside the counts every row repeats; null hit columns when nothing matched. */
@@ -67,6 +78,9 @@ export function toHit(r: HitRow): Hit {
             text: r.text ?? "",
             charStart: r.char_start ?? 0,
             charEnd: r.char_end ?? 0,
+            ...(r.anchor_start == null
+              ? {}
+              : { anchor: { start: Number(r.anchor_start), end: Number(r.anchor_end) } }),
           },
         }),
   };
@@ -154,7 +168,7 @@ export function passageLexicalLeg(
   const C = table(spec, "chunks");
   return lexicalLeg(lexical, (ctx, form, take) =>
     lexicalRanked({
-      select: sql`e.id AS entity_id, e.kind, e.slug, e.name, c.idx, c.text, c.char_start, c.char_end`,
+      select: sql`${trusted(passageColumns(spec))}`,
       from: sql`${trusted(C)} c JOIN ${trusted(E)} e ON e.id = c.entity_id`,
       documents: documents(spec, "c", form, ctx.query),
       where: liveEntity(ctx),
@@ -271,7 +285,7 @@ export function vectorLeg(
       // list: no setting says what an index scan skipped.
       // Ordered by distance, not by score: a zero vector's NaN stays last.
       const f = sql`WITH n AS MATERIALIZED (${nearest}), hits AS (
-  SELECT e.id AS entity_id, e.kind, e.slug, e.name, c.idx, c.text, c.char_start, c.char_end,
+  SELECT ${trusted(passageColumns(spec))},
          n.distance, (1 - n.distance)::float8 AS score
     FROM n
     JOIN ${trusted(C)} c ON c.entity_id = n.entity_id AND c.idx = n.idx AND c.chunk_hash = n.embedded_hash
@@ -396,7 +410,7 @@ export function graphPoolLeg(
       const run = await allThenAny(
         (form) => {
           const ranked = lexicalRanked({
-            select: sql`e.id AS entity_id, e.kind, e.slug, e.name, c.idx, c.text, c.char_start, c.char_end`,
+            select: sql`${trusted(passageColumns(spec))}`,
             from: sql`${C} c JOIN ${E} e ON e.id = c.entity_id`,
             documents: documents(spec, "c", form, ctx.query),
             where: sql`e.archived_at IS NULL AND e.id IN ${idsIn(docIds)}`,

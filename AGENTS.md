@@ -32,6 +32,10 @@ before starting a wave.
   a flag soup. Phase 1 profiles reproduce each consumer's current behavior
   byte-for-byte. The neutrality proof is the consumer repo's own goldens,
   so a profile is not done until a consumer PR shows its goldens unchanged.
+- A kind of source (a transcript, a PDF) is an ordinary document, never a
+  type of its own: what differs goes through generic, opt-in pieces (chunk
+  segments and anchors, per-chunk language). Model clients speak the
+  OpenAI-compatible format by default and pick no model; the bench pins one.
 - Peer dependencies for anything a consumer also loads (better-auth, ai,
   zod, MCP SDK) so there is exactly one copy at runtime.
 

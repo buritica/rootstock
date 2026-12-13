@@ -7,6 +7,15 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+Document corpora: positions, languages, re-cuts, OpenAI-format models and an eval kit (`docs/corpora.md`), proven end to end by `examples/corpus`, a synthetic EN/ES/PT corpus of timed talks. Breaking: none (every addition is optional; a spec without `chunks` makes the same template, SQL and answers). Migrations: none from rootstock; an app that turns on `chunks` options in a new graph gets them in its template migration, and one that turns them on in an existing graph follows `docs/corpora.md`.
+
+### Added
+
+- `graph`: opt-in chunk columns in the template, `chunks: { anchors, language }`. A mapping's `chunk` (and `writeChunks`' new sixth argument) may carry `segments` and `lang`; passage hits carry `passage.anchor`; with `language`, each `tsv_<code>` stems only its own language's chunks. `segmentChunker({ maxChars, maxSpan? })` cuts on segment boundaries (`Chunker.cut` gains an optional second argument), with `joinSegments`, `checkSegments`, `anchorOf`, `chunkSetHash`. Segments may carry `lang`: the chunker splits where it changes, and an undeclared code (`"und"`) stores null (`segmentLangOf`). `recutChunks(tx, spec, chunker, { limit, after?, input? })` is the re-cut pass for a chunker bump; text that did not move keeps its vectors.
+- `llm`: `openAiEmbedder` and `openAiChat` over OpenAI-compatible `/embeddings` and `/chat/completions`, with `OPENAI_DEFAULT_RETRY` and `readEmbeddings`. `rerank/scorers`: `httpReranker` `shape: "documents"`, the `/v1/rerank` shape of llama-server, vLLM, Jina and Cohere.
+- `tools`: `PackDeps.anchorLink` adds `passage.link` to anchored search hits (listed as untrusted); `templateLink` (token names configurable, e.g. `{start_s}`), `perEntityTemplateLink`, `PackDeps.anchorTemplate` (each document's own deep-link template), `mediaFragmentLink`, `pageLink`, `linkPassages`. `eval` (new subpath): `parseQuestionSet`, `questionSetHash`, `runRecall`, `compareRecall`, `hitsToRanked`, `chatJudge`, `runJudged`, `readVerdict`.
+- `extract` (new subpath, experimental): `extractDue` runs generate, quote check, verify, and writes accepted claims with their evidence (quote, offset, anchor) on every edge, kept apart per extractor `name` and replaced per `version`; per-chunk due state with backoff, dead after `maxAttempts`, `redriveExtractions`, usage metered on the run; `extractionSchemaSql`, `extractionCensus`, `unsupportedClaimEdges`.
+
 ## 0.30.0 (2026-12-13)
 
 The search and answer-contract release: a vector leg an HNSW index can serve, search in pages and with filters, server instructions and a versioned answer contract, and opt-in pieces for the quality bench (pooling leg, per-document cap and fusion, rerank).

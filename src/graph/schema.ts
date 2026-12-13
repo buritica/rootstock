@@ -22,6 +22,22 @@ export interface GraphSpec {
   readonly languages: readonly Language[];
   /** Width of every stored vector. */
   readonly dims: number;
+  /** Chunk columns an app opts into; absent, the template is the v0 one. */
+  readonly chunks?: ChunkColumns;
+}
+
+/**
+ * Opt-in chunk columns. `anchors`: each chunk keeps the range of positions
+ * its text covers (`anchor_start`, `anchor_end`, in the app's unit: seconds
+ * into a recording, a page), from the segments its document was written
+ * with. `language`: each chunk has a `lang` (one of the spec's language
+ * codes), and each `tsv_<code>` column stems only the chunks of its own
+ * language; a chunk with no `lang` is stemmed in every language, as without
+ * the option.
+ */
+export interface ChunkColumns {
+  readonly anchors?: boolean;
+  readonly language?: boolean;
 }
 
 const CODE_SHAPE = /^[a-z]{2,8}$/;
@@ -41,7 +57,11 @@ export function graphSpec(spec: GraphSpec): GraphSpec {
   if (!Number.isInteger(spec.dims) || spec.dims < 1 || spec.dims > 4000) {
     throw new Error(`graphSpec: dims must be an integer in 1..4000, got ${spec.dims}`);
   }
-  return Object.freeze({ ...spec, languages: Object.freeze([...spec.languages]) });
+  return Object.freeze({
+    ...spec,
+    languages: Object.freeze([...spec.languages]),
+    ...(spec.chunks ? { chunks: Object.freeze({ ...spec.chunks }) } : {}),
+  });
 }
 
 /** `"<schema>"."<table>"`. */
@@ -53,13 +73,34 @@ function inList(column: string, values: readonly string[]): string {
   return `${column} IN (${values.map((v) => `'${v}'`).join(", ")})`;
 }
 
-function tsvColumns(spec: GraphSpec, text: string): string {
+function tsvColumns(spec: GraphSpec, text: string, byLanguage = false): string {
   return spec.languages
-    .map(
-      (l) =>
-        `  tsv_${l.code} tsvector GENERATED ALWAYS AS (to_tsvector('${l.config}'::regconfig, ${text})) STORED`,
-    )
+    .map((l) => {
+      const tsv = `to_tsvector('${l.config}'::regconfig, ${text})`;
+      const expr = byLanguage
+        ? `CASE WHEN lang IS NULL OR lang = '${l.code}' THEN ${tsv} END`
+        : tsv;
+      return `  tsv_${l.code} tsvector GENERATED ALWAYS AS (${expr}) STORED`;
+    })
     .join(",\n");
+}
+
+/** The opt-in chunk columns' definitions, each line ending in a comma. */
+function chunkOptionColumns(spec: GraphSpec): string {
+  const lines: string[] = [];
+  if (spec.chunks?.anchors) {
+    lines.push("  anchor_start double precision,");
+    lines.push("  anchor_end double precision CHECK (anchor_end >= anchor_start),");
+  }
+  if (spec.chunks?.language) {
+    lines.push(
+      `  lang text CHECK (${inList(
+        "lang",
+        spec.languages.map((l) => l.code),
+      )}),`,
+    );
+  }
+  return lines.map((l) => `${l}\n`).join("");
 }
 
 /**
@@ -164,7 +205,7 @@ CREATE TABLE ${t("chunks")} (
   char_end integer NOT NULL CHECK (char_end >= char_start),
   chunk_hash text NOT NULL,
   doc_hash text NOT NULL,
-${tsvColumns(spec, "text")},
+${chunkOptionColumns(spec)}${tsvColumns(spec, "text", spec.chunks?.language === true)},
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (entity_id, idx)
 );

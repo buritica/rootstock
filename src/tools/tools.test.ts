@@ -162,6 +162,17 @@ describe("registerGraphTools", () => {
     expect(register(contract)).toEqual({ ...register(), contractVersion: contract.version });
   });
 
+  test("a bad link token name is refused at registration, not on the first search", () => {
+    const anchorTemplate = { of: trusted("e.attrs->>'deep_link'"), tokens: { start: "a}" } };
+    expect(() =>
+      registerGraphTools(fake().server, {
+        prefix: "lib",
+        tools: ["search"],
+        deps: { ...deps, anchorTemplate },
+      }),
+    ).toThrow(/bad token name/);
+  });
+
   test("a changed description changes the descriptions version", () => {
     const a = registerGraphTools(fake().server, { prefix: "lib", tools: ["search"], deps });
     const b = registerGraphTools(fake().server, {

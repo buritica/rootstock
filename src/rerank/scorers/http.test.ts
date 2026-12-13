@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { fakeTime } from "../../serve/fakes.test-support.ts";
 import { type RerankCandidate, rerank } from "../rerank.ts";
-import { httpReranker, RerankHttpError, TEI_DEFAULT_MAX_BATCH, teiScores } from "./http.ts";
+import {
+  documentsScores,
+  httpReranker,
+  RerankHttpError,
+  TEI_DEFAULT_MAX_BATCH,
+  teiScores,
+} from "./http.ts";
 
 const cands = (n: number): RerankCandidate[] =>
   Array.from({ length: n }, (_, i) => ({ id: `d${i}`, text: `passage ${i}` }));
@@ -261,6 +267,39 @@ describe("teiScores (the TEI /rerank response fixture)", () => {
     expect(teiScores([{ index: 0, score: 1 }], 2, 32)).toBe("it leaves out candidate 33");
     expect(teiScores([{ index: 0, score: null }], 1, 32)).toBe(
       "its score for candidate 32 is null",
+    );
+  });
+});
+
+describe("httpReranker, documents shape (llama-server, vLLM, Jina, Cohere)", () => {
+  test("posts { model, query, documents, top_n } and reads results[].relevance_score", async () => {
+    const seen: { url: string; body: Record<string, unknown> }[] = [];
+    const server = (async (url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      seen.push({ url, body });
+      const results = (body.documents as string[])
+        .map((t, index) => ({ index, relevance_score: Number(t.split(" ")[1]) / 10 }))
+        .reverse();
+      return Response.json({ model: "r", results });
+    }) as unknown as typeof fetch;
+    const scorer = httpReranker({
+      fetch: server,
+      shape: "documents",
+      url: "http://127.0.0.1:8082/v1/rerank",
+      model: "reranker",
+    });
+    expect(await scorer("q", cands(3), new AbortController().signal)).toEqual([0, 0.1, 0.2]);
+    expect(seen[0]?.body).toEqual({
+      query: "q",
+      documents: ["passage 0", "passage 1", "passage 2"],
+      top_n: 3,
+      model: "reranker",
+    });
+  });
+  test("documentsScores names what is wrong", () => {
+    expect(documentsScores({}, 1)).toBe("its body has no results array");
+    expect(documentsScores({ results: [{ index: 0, relevance_score: 0.5 }] }, 2)).toBe(
+      "it leaves out candidate 1",
     );
   });
 });

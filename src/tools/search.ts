@@ -17,6 +17,7 @@ import {
   sql,
   trusted,
 } from "../retrieval/index.ts";
+import { type AnchorLink, linkPassages, perEntityTemplateLink } from "./anchor-link.ts";
 import { citationsOf, env } from "./answer.ts";
 import type { Envelope, Json } from "./envelope.ts";
 import { type AppliedFilters, appliedFilters } from "./filters.ts";
@@ -251,6 +252,8 @@ const UNTRUSTED_FIELDS = [
   "fused[].slug",
   "fused[].passage.text",
 ];
+/** A passage link is built from a citation's URL, which the source wrote. */
+const UNTRUSTED_LINKS = ["legs.*[].passage.link", "fused[].passage.link"];
 const UNTRUSTED_DOCUMENTS = ["documents[].name", "documents[].slug", "documents[].text"];
 
 /**
@@ -289,20 +292,31 @@ export async function searchTool(
   // Fused hits are cited first, so a citation cap falls on the legs' tail.
   const ids = [...new Set([...fused, ...Object.values(legs).flat()].map((h) => h.entityId))];
   if (docs) truncated.documents = docs.cut;
+  const citations = await citationsOf(d, ids);
+  const link = await anchorLinkFor(d, [...fused, ...Object.values(legs).flat()]);
+  const linked = link
+    ? {
+        legs: Object.fromEntries(
+          Object.entries(legs).map(([k, l]) => [k, linkPassages(l, citations, link)]),
+        ),
+        fused: linkPassages(fused, citations, link),
+      }
+    : { legs, fused };
   return {
     query,
-    legs,
-    fused,
+    legs: linked.legs,
+    fused: linked.fused,
     lexicalMode: found.lexicalMode,
     ...(docs ? { documents: docs.documents } : {}),
     ...pagingFields(d, window, cut, fused.length, count),
     ...env(
       d,
-      await citationsOf(d, ids),
+      citations,
       ids,
       truncated,
       [
         ...UNTRUSTED_FIELDS,
+        ...(link ? UNTRUSTED_LINKS : []),
         ...(docs ? UNTRUSTED_DOCUMENTS : []),
         "citations[].nativeId",
         "citations[].url",
@@ -310,6 +324,22 @@ export async function searchTool(
       found.coverage,
     ),
   };
+}
+
+/** The link builder for this answer: the pack's, or per-entity templates read for the anchored hits. */
+async function anchorLinkFor(d: PackDeps, hits: readonly Hit[]): Promise<AnchorLink | undefined> {
+  const t = d.anchorTemplate;
+  if (!t) return d.anchorLink;
+  const ids = [...new Set(hits.filter((h) => h.passage?.anchor).map((h) => h.entityId))];
+  if (ids.length === 0) return d.anchorLink;
+  const q = sql`SELECT e.id::text AS id, (${t.of})::text AS template
+    FROM ${trusted(table(d.spec, "entities"))} e
+   WHERE e.id IN (SELECT (jsonb_array_elements_text(${JSON.stringify(ids)}::text::jsonb))::uuid)`;
+  const rows = await d.sql.unsafe<{ id: string; template: string | null }>(q.text, [...q.params]);
+  const templates = new Map(
+    rows.flatMap((r) => (r.template ? [[r.id, r.template] as [string, string]] : [])),
+  );
+  return perEntityTemplateLink(templates, t.tokens, d.anchorLink);
 }
 
 /** A search's fused hits as whole documents, by the pack's policy (`PackDeps.documents`). */

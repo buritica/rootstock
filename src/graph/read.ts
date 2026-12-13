@@ -10,6 +10,7 @@ import {
   reciprocalRankFusion,
   runLegs,
 } from "../retrieval/index.ts";
+import type { Anchor } from "./chunkers.ts";
 import type { Embedder } from "./chunks.ts";
 import {
   entityLexicalLeg,
@@ -27,6 +28,10 @@ export interface Passage {
   readonly text: string;
   readonly charStart: number;
   readonly charEnd: number;
+  /** Where the passage sits in its source (spec `chunks.anchors`), when its segments say. */
+  readonly anchor?: Anchor;
+  /** A link to that place in the source, when the tool pack has `anchorLink`. */
+  readonly link?: string;
 }
 
 export interface Hit {

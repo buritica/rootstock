@@ -277,9 +277,22 @@ skip. A holder in another language must produce the same bytes.
   vectors. The default is `paragraphChunker(maxChars)`; rootstock's older
   splitters need an adapter to the `Chunker` shape (not in v0). A block
   longer than `maxChars` is split at whitespace, so no chunk is too long to
-  embed. In v0 a chunker or mapping change reaches a record only when its
-  content changes: both doors skip unchanged records. A re-cut pass is
-  wave 2.
+  embed. Both doors skip unchanged records, so a chunker change reaches a
+  record through the re-cut pass: `recutChunks` re-cuts every live entity
+  whose set another chunker version made, one transaction each; text that
+  did not move keeps its vectors and the rest re-embeds on the next pass.
+- Positions and languages are opt-in template columns
+  (`chunks: { anchors, language }`). A mapping's `chunk` may carry
+  `segments` (body spans, each with a `start` and `end` in the app's unit)
+  and a `lang`; the set's hash then covers them too. `segmentChunker` cuts on
+  segment boundaries within `maxChars` and `maxSpan`; every chunk stores the
+  range of the segments it overlaps (`anchor_start`, `anchor_end`), and with
+  `language` each `tsv_<code>` stems only its own language's chunks (a chunk
+  without one gets every language). A segment may carry its own `lang`: the
+  chunker splits where the tag changes, the chunk takes it over the document's,
+  and a code the spec does not declare stores null. Segments are not stored: a re-cut of an
+  set cut with them re-reads them through `input`, and without one the pass
+  refuses a set its stored body alone did not make.
 - `embedChunks` embeds chunks that have no vector for the model or whose
   vector was made from other text, for active entities only, calls the model
   outside any transaction, and writes each vector only if the chunk still
@@ -287,10 +300,22 @@ skip. A holder in another language must produce the same bytes.
   meanwhile, is counted, and the chunk stays a candidate). A vector of the
   wrong width or with a non-finite value is skipped and counted
   (`badVectors`); the rest of the pass goes on.
-- The embedder is injected (`model`, `dims`, `embed`). `hashEmbedder` is a
-  deterministic stand-in for tests.
+- The embedder is injected (`model`, `dims`, `embed`). The default wire
+  format is OpenAI's `/embeddings` (`llm`'s `openAiEmbedder`), with the
+  model and width the app's. `hashEmbedder` is a deterministic stand-in for
+  tests.
 - Embedding bookkeeping (ceilings, census, run records) is a separate
   layer; this section is the default table it applies to.
+
+**Extraction (opt-in, `extract`).** Claims are proposed per chunk, kept
+only when their quote is in the chunk's text, optionally verified by a
+second model, and written through the write unit. Every edge a claim writes
+carries its evidence (quote, offset, the chunk's anchor, extractor version)
+under a key per extractor and chunk, so a claim several chunks make keeps each
+one, and a chunk whose text changed, or that is gone, takes back what it no
+longer says. Per-chunk state (one row per extractor: done for a version and a
+text hash, failed with a wait, dead until redriven) makes a pass resumable;
+usage goes onto the run.
 
 ## 6. Reads and search
 
@@ -475,6 +500,17 @@ come with the curation flow.
 | `guidance` | Optional, on any answer: one line the server wrote about it (what to do next, say), at most 300 bytes, or null. Trusted text, so it is never built from ingested content and never listed under `untrusted`. The pack sets it only on `search` with paging on, from numbers and fixed words; otherwise an app does, through the pack's `guidance` option, which always wins. Reserved like the five names below |
 | `app` | The app's own output fields; core never writes here, extensions write nowhere else |
 
+**Deep links.** With chunk anchors on, every passage in a search answer
+carries its `anchor` (`start`, `end`, the app's unit). With
+`PackDeps.anchorLink` set, each anchored passage also gets a `link`, built
+from its entity's first citation that the function answers for:
+`templateLink("{url}&t={start}s")`, `mediaFragmentLink` (`#t=start,end`),
+`pageLink` (`#page=N`) or the app's own. `PackDeps.anchorTemplate` names a
+per-entity template column (for example `e.attrs->>'deep_link'`) and its token
+names; an entity that has one is linked with it, the rest with `anchorLink`; one without a citation gets no link.
+The link is built from a URL the source wrote, so `passage.link` is listed
+under `untrusted`.
+
 **Whole documents.** A short document is better read whole than as one
 passage, and a long one page by page. `read` takes an `offset` (characters,
 as Postgres counts them) and answers one window of `limits.bodyMaxChars`
@@ -615,8 +651,11 @@ an answer.
 
 An app's eval questions name the record that answers each one; the minimal
 check is that the record is in the fused top 3 of the pack's search. The
-eval kit (question sets, a runner over the app's own tools, a pinned judge,
-stored runs, a trend) is its own layer and grows from here.
+eval kit (`eval`) has the question-set format (expected keys, optional
+anchors, questions the corpus should not answer) and its hash, tier-1
+recall over any search function (hit@k, recall@k, MRR, per language), an
+A/B comparison, and a judge versioned by rubric and model. Stored runs and
+a trend grow from here.
 
 ## 9. Day-one checklist
 
