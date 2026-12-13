@@ -36,6 +36,12 @@ describe("anchor links", () => {
     );
     expect(templateLink("{url}&t={start}s")(cite(null), a)).toBeNull();
   });
+  test("a passage no citation answers for keeps its anchor and gets no link", () => {
+    const passage = { idx: 0, text: "t", charStart: 0, charEnd: 1, anchor: a };
+    const hit: Hit = { entityId: "e1", kind: "k", slug: "s", name: "n", score: 1, passage };
+    expect(linkPassages([hit], [cite(null)], mediaFragmentLink)).toEqual([hit]);
+    expect(linkPassages([hit], [], mediaFragmentLink)).toEqual([hit]);
+  });
   test("linkPassages links anchored passages from the first citation that answers", () => {
     const hits: Hit[] = [
       {

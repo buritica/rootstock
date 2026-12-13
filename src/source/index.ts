@@ -13,7 +13,8 @@
  * doors share one listing-safety rule, `decideArchival`.
  */
 import { connectionLost, pgCode, type Sql, type TxSql } from "../db/index.ts";
-import { type ChunkExtras, type Chunker, writeChunks } from "../graph/chunks.ts";
+import type { Chunker } from "../graph/chunkers.ts";
+import { type ChunkExtras, writeChunks } from "../graph/chunks.ts";
 import { type GraphSpec, graphSpec, table } from "../graph/schema.ts";
 import { iso, stableJson } from "../graph/sql.ts";
 import {

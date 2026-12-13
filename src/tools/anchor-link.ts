@@ -4,7 +4,7 @@
  * citation and that anchor, by the function the app gives as
  * `PackDeps.anchorLink`. Three ready-made ones cover the usual formats.
  */
-import type { Anchor } from "../graph/chunks.ts";
+import type { Anchor } from "../graph/chunkers.ts";
 import type { Citation, Hit } from "../graph/read.ts";
 
 /** Builds a passage's link, or null for none. Pure; called once per anchored passage. */

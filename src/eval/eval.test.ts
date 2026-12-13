@@ -64,11 +64,27 @@ describe("parseQuestionSet", () => {
       "questions[2].expect: empty when answerable is false",
     ]);
   });
+  test("names a key, lang, tags and reference of the wrong type", () => {
+    const bad = { id: "x", question: "?", expect: [{}], lang: 3, tags: ["a", 1], reference: "" };
+    let problems: readonly string[] = [];
+    try {
+      parseQuestionSet({ name: "n", questions: [bad] });
+    } catch (e) {
+      problems = (e as QuestionSetError).problems;
+    }
+    expect(problems).toEqual([
+      "questions[0].expect[0].key: a non-empty string",
+      "questions[0].lang: a string",
+      "questions[0].reference: a string",
+      "questions[0].tags: an array of strings",
+    ]);
+    expect(() => parseQuestionSet(null)).toThrow(/questions: a non-empty array/);
+  });
   test("the hash moves with any label", () => {
-    const moved = parseQuestionSet({
-      name: "synthetic",
-      questions: SET.questions.map((q, i) => (i === 0 ? { ...q, expect: ["doc/z"] } : q)),
-    });
+    const questions = SET.questions.map((q, i) =>
+      i === 0 ? { ...q, expect: [{ key: "doc/z" }] } : q,
+    );
+    const moved = { ...SET, questions };
     expect(questionSetHash(moved)).not.toBe(questionSetHash(SET));
   });
 });
@@ -111,6 +127,14 @@ describe("runRecall", () => {
 });
 
 describe("compareRecall", () => {
+  test("refuses bad cut-offs, and runs without the asked one or over another set", async () => {
+    const none = async () => [];
+    await expect(runRecall(SET, none, { ks: [0] })).rejects.toThrow("ks must be positive");
+    const a = await runRecall(SET, none, { ks: [3] });
+    expect(() => compareRecall(a, a, 5)).toThrow("k=5 not in both");
+    const other = await runRecall({ ...SET, name: "other" }, none, { ks: [3] });
+    expect(() => compareRecall(a, other)).toThrow("different sets");
+  });
   test("names the questions that moved", async () => {
     const a = await runRecall(SET, async (q) => RESULTS[q.id] ?? [], { ks: [3] });
     const b = await runRecall(SET, async (q) => (q.id === "q1" ? [{ key: "doc/a" }] : []), {
@@ -170,6 +194,17 @@ describe("judge", () => {
     const last = JSON.stringify(sent.at(-1));
     expect(last).toContain("no answer in the corpus");
     expect(last).toContain("[1] p1");
+  });
+  test("chatJudge shows the judge the reference answer", async () => {
+    let sent = "";
+    const complete = async (r: object) => {
+      sent = JSON.stringify(r);
+      return { text: '{"verdict":"pass"}' };
+    };
+    const question = { id: "q", question: "?", expect: [{ key: "k" }], reference: "forty-two" };
+    const j = chatJudge({ chat: { model: "m", complete } });
+    expect((await j.judge({ question, answer: "A", contexts: [] })).reason).toBe("");
+    expect(sent).toContain("Reference answer:\\nforty-two");
   });
   test("an answer that throws is a fail with its error", async () => {
     const j = chatJudge({ chat: { model: "m", complete: async () => ({ text: "{}" }) } });

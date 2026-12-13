@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Sql } from "../db/index.ts";
-import { paragraphChunker } from "./chunks.ts";
+import { paragraphChunker } from "./chunkers.ts";
 import { fuse, type Hit, readEntity } from "./read.ts";
 import { defineVocabulary } from "./vocabulary.ts";
 

@@ -8,9 +8,15 @@
  * slice and search take it as they take any other.
  */
 import type { Embedder } from "../graph/chunks.ts";
+import { isList, type Json, objectOf } from "../json.ts";
 import { type Failure, type RetryPolicy, runAttempts } from "./call.ts";
-import { LlmConfigError, LlmHttpError, LlmResponseError, LlmTransportError } from "./errors.ts";
-import { parseRetryAfter, scrubSecrets } from "./transport.ts";
+import { LlmConfigError, LlmHttpError, LlmResponseError } from "./errors.ts";
+import {
+  INVALID_HEADER_CHARS,
+  parseRetryAfter,
+  scrubSecrets,
+  transportError,
+} from "./transport.ts";
 
 /** Retries 408, 429 and 5xx answers and transport failures: 3 more attempts, 0.5 s then doubling, `Retry-After` honoured up to 30 s. */
 export const OPENAI_DEFAULT_RETRY: RetryPolicy = Object.freeze({
@@ -40,8 +46,13 @@ export interface OpenAiConnection {
 }
 
 /** One POST, retried by policy; resolves the parsed JSON of a 2xx answer. */
-async function post(c: OpenAiConnection, path: string, method: string, body: unknown) {
-  if (c.apiKey !== undefined && /[^\x21-\x7e]/.test(c.apiKey)) {
+async function post(
+  c: OpenAiConnection,
+  path: string,
+  method: string,
+  body: object,
+): Promise<Json> {
+  if (c.apiKey !== undefined && INVALID_HEADER_CHARS.test(c.apiKey)) {
     throw new LlmConfigError(`${method}: the API key holds characters a header cannot carry`);
   }
   const url = `${c.baseUrl.replace(/\/+$/, "")}${path}`;
@@ -70,14 +81,7 @@ async function post(c: OpenAiConnection, path: string, method: string, body: unk
           signal: AbortSignal.timeout(timeoutMs),
         });
       } catch (err) {
-        const e = err as { name?: unknown; code?: unknown; message?: unknown };
-        const detail = scrub(String(e.message ?? err));
-        throw new LlmTransportError(
-          `${method}: request failed: ${detail}`,
-          detail,
-          typeof e.name === "string" ? e.name : undefined,
-          typeof e.code === "string" ? e.code : undefined,
-        );
+        throw transportError(err, method, scrub);
       }
       const text = scrub(await res.text().catch(() => ""));
       if (!res.ok) {
@@ -89,7 +93,7 @@ async function post(c: OpenAiConnection, path: string, method: string, body: unk
         );
       }
       try {
-        return JSON.parse(text) as unknown;
+        return JSON.parse(text) as Json;
       } catch {
         throw new LlmResponseError(`${method}: the answer is not JSON`, "unreadable", text);
       }
@@ -155,26 +159,27 @@ export function openAiEmbedder(o: OpenAiEmbedderOptions): Embedder {
 }
 
 /** The vectors of an `/embeddings` answer, in input order, each checked. */
-export function readEmbeddings(json: unknown, count: number, dims: number): number[][] {
+export function readEmbeddings(json: Json, count: number, dims: number): number[][] {
   const body = JSON.stringify(json).slice(0, 2_000);
-  const data = (json as { data?: unknown } | null)?.data;
-  if (!Array.isArray(data) || data.length !== count) {
+  const data = objectOf(json).data;
+  if (!isList(data) || data.length !== count) {
     throw new LlmResponseError(
-      `embeddings: expected ${count} vectors, got ${Array.isArray(data) ? data.length : "none"}`,
+      `embeddings: expected ${count} vectors, got ${isList(data) ? data.length : "none"}`,
       "missing",
       body,
     );
   }
   const out: number[][] = new Array(count);
-  data.forEach((d: { index?: unknown; embedding?: unknown }, pos) => {
-    const index = typeof d?.index === "number" ? d.index : pos;
-    const v = d?.embedding;
+  data.forEach((item, pos) => {
+    const d = objectOf(item);
+    const index = typeof d.index === "number" ? d.index : pos;
+    const v = d.embedding;
     const ok =
       Number.isInteger(index) &&
       index >= 0 &&
       index < count &&
       out[index] === undefined &&
-      Array.isArray(v) &&
+      isList(v) &&
       v.length === dims &&
       v.every((x) => typeof x === "number" && Number.isFinite(x));
     if (!ok) {
@@ -184,7 +189,7 @@ export function readEmbeddings(json: unknown, count: number, dims: number): numb
         body,
       );
     }
-    out[index] = v as number[];
+    out[index] = v as readonly Json[] as number[];
   });
   return out;
 }
@@ -225,18 +230,17 @@ export function openAiChat(o: OpenAiChatOptions): OpenAiChat {
   return Object.freeze({
     model: o.model,
     async complete(r: ChatRequest): Promise<ChatResult> {
-      const json = (await post(o, "/chat/completions", "chat", {
-        model: o.model,
-        messages: r.messages,
-        temperature: r.temperature ?? 0,
-        ...(r.maxTokens !== undefined ? { max_tokens: r.maxTokens } : {}),
-        ...(r.format === "json" ? { response_format: { type: "json_object" } } : {}),
-      })) as {
-        model?: unknown;
-        choices?: { message?: { content?: unknown } }[];
-        usage?: { prompt_tokens?: unknown; completion_tokens?: unknown };
-      } | null;
-      const text = json?.choices?.[0]?.message?.content;
+      const json = objectOf(
+        await post(o, "/chat/completions", "chat", {
+          model: o.model,
+          messages: r.messages,
+          temperature: r.temperature ?? 0,
+          ...(r.maxTokens !== undefined ? { max_tokens: r.maxTokens } : {}),
+          ...(r.format === "json" ? { response_format: { type: "json_object" } } : {}),
+        }),
+      );
+      const [choice] = isList(json.choices) ? json.choices : [];
+      const text = objectOf(objectOf(choice).message).content;
       if (typeof text !== "string") {
         throw new LlmResponseError(
           "chat: no message content",
@@ -244,12 +248,12 @@ export function openAiChat(o: OpenAiChatOptions): OpenAiChat {
           JSON.stringify(json).slice(0, 2_000),
         );
       }
-      const u = json?.usage;
+      const u = objectOf(json.usage);
       return {
         text,
-        model: typeof json?.model === "string" ? json.model : o.model,
+        model: typeof json.model === "string" ? json.model : o.model,
         usage:
-          typeof u?.prompt_tokens === "number" && typeof u.completion_tokens === "number"
+          typeof u.prompt_tokens === "number" && typeof u.completion_tokens === "number"
             ? { promptTokens: u.prompt_tokens, completionTokens: u.completion_tokens }
             : null,
       };

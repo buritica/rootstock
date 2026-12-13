@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { LlmConfigError, LlmHttpError, LlmResponseError } from "./errors.ts";
+import { LlmConfigError, LlmHttpError, LlmResponseError, LlmTransportError } from "./errors.ts";
 import { OPENAI_DEFAULT_RETRY, openAiChat, openAiEmbedder, readEmbeddings } from "./openai.ts";
 
 type Seen = { url: string; headers: Record<string, string>; body: Record<string, unknown> };
@@ -102,6 +102,52 @@ describe("openAiEmbedder", () => {
   test("refuses bad options", () => {
     expect(() => openAiEmbedder({ baseUrl: "x", model: "m", dims: 0 })).toThrow(LlmConfigError);
     expect(() => openAiEmbedder({ baseUrl: "x", model: "", dims: 1 })).toThrow(LlmConfigError);
+    expect(() => openAiEmbedder({ baseUrl: "x", model: "m", dims: 1, maxBatch: 0 })).toThrow(
+      LlmConfigError,
+    );
+    expect(() => openAiChat({ baseUrl: "x", model: "" })).toThrow(LlmConfigError);
+  });
+
+  test("refuses a key a header cannot carry, without repeating it", async () => {
+    const { f, seen } = fakeFetch(() => new Response("{}"));
+    const e = openAiEmbedder({
+      baseUrl: "http://x/v1",
+      model: "m",
+      dims: 1,
+      apiKey: "k\u00e9y",
+      fetch: f,
+    });
+    const err = await e.embed(["a"]).catch((x) => x);
+    expect(err).toBeInstanceOf(LlmConfigError);
+    expect(String(err)).not.toContain("k\u00e9y");
+    expect(seen).toHaveLength(0);
+  });
+
+  test("retries a request that got no answer, then raises it scrubbed", async () => {
+    let calls = 0;
+    const down = (async () => {
+      calls++;
+      throw new Error("refused for sk-secret");
+    }) as unknown as typeof fetch;
+    const err = await openAiEmbedder({
+      baseUrl: "http://x/v1",
+      model: "m",
+      dims: 1,
+      apiKey: "sk-secret",
+      fetch: down,
+      sleep: async () => {},
+    })
+      .embed(["a"])
+      .catch((x) => x);
+    expect(err).toBeInstanceOf(LlmTransportError);
+    expect((err as LlmTransportError).detail).toBe("refused for <redacted>");
+    expect(calls).toBe(4);
+  });
+
+  test("an answer that is not JSON is a response error", async () => {
+    const { f } = fakeFetch(() => new Response("<html>"));
+    const e = openAiEmbedder({ baseUrl: "http://x/v1", model: "m", dims: 1, fetch: f });
+    await expect(e.embed(["a"])).rejects.toThrow("not JSON");
   });
 
   test("the default retry covers 408, 429, 5xx and transport only", () => {

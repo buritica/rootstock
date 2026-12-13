@@ -3,13 +3,12 @@ import type { TxSql } from "../db/index.ts";
 import {
   anchorOf,
   checkSegments,
-  chunkSetHash,
   joinSegments,
   paragraphChunker,
   type Segment,
   segmentChunker,
-  writeChunks,
-} from "./chunks.ts";
+} from "./chunkers.ts";
+import { chunkSetHash, writeChunks } from "./chunks.ts";
 import { graphSchemaSql, graphSpec } from "./schema.ts";
 import { defineVocabulary } from "./vocabulary.ts";
 

@@ -10,7 +10,8 @@ import {
   reciprocalRankFusion,
   runLegs,
 } from "../retrieval/index.ts";
-import type { Anchor, Embedder } from "./chunks.ts";
+import type { Anchor } from "./chunkers.ts";
+import type { Embedder } from "./chunks.ts";
 import {
   entityLexicalLeg,
   type GraphLegInput,

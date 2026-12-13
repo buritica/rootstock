@@ -37,7 +37,7 @@ export interface LlmTransport {
 export const API_KEY_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
 
 /** A header value is printable ASCII with no whitespace; a runtime refuses anything else and its message repeats the value. */
-const INVALID_HEADER_CHARS = /[^\x21-\x7e]/;
+export const INVALID_HEADER_CHARS = /[^\x21-\x7e]/;
 
 export interface ApiKeyTransportOptions {
   readonly apiKey: string;
@@ -240,9 +240,10 @@ function isAbort(err: unknown): boolean {
   return name === "TimeoutError" || name === "AbortError";
 }
 
-function transportError(
+/** The error of a request that got no answer, its message scrubbed. */
+export function transportError(
   err: unknown,
-  method: ModelMethod,
+  method: string,
   scrub: (text: string) => string,
 ): LlmTransportError {
   const kind = err instanceof Error ? err.name : undefined;

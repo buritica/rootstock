@@ -1,0 +1,71 @@
+# Document corpora: positions, languages, re-cuts and evals
+
+A transcript, a PDF or a slide deck is an ordinary document: one entity, one
+body, the same chunk and vector tables, search and tools. What differs is
+opt-in. `examples/corpus` is a whole app built this way: talks in English,
+Spanish and Portuguese, each paragraph with the second it starts at.
+
+- **Positions.** Turn on `chunks: { anchors: true }` in the graph spec, and a
+  mapping's `chunk` can carry `segments`: spans of the body
+  (`charStart`, `charEnd`) with a position in your unit (`start`, `end`:
+  seconds into a video, a page). `joinSegments(parts)` builds a body and its
+  segments from timed parts. `segmentChunker({ maxChars, maxSpan })` packs
+  whole segments into chunks of at most `maxChars` characters and `maxSpan`
+  units, and every chunk stores the range its segments cover. Search hits
+  carry `passage.anchor`, and `PackDeps.anchorLink` turns it into a deep link
+  (`templateLink("{url}&t={start}s")`, `mediaFragmentLink`, `pageLink`).
+- **Languages.** Declare each language with its Postgres configuration
+  (`{ code: "es", config: "spanish" }`) and turn on `chunks: { language: true }`.
+  A mapping's `chunk.lang` stores each chunk's language, and each
+  `tsv_<code>` column stems only the chunks of its own language, so a Spanish
+  chunk is never stemmed as English. A chunk without a language is stemmed
+  in every language, as without the option. Set the language per document,
+  not per show or source: mixed sources are common.
+- **Re-cuts.** A chunker's `version` is stamped on its chunks. After a bump,
+  `recutChunks(tx, spec, chunker, { limit, input })` re-cuts every live
+  entity cut by another version; a chunk whose text did not move keeps its
+  vectors, so the next embed pass re-embeds only what changed. Segments are
+  not stored, so `input` re-reads them from your source; without it the pass
+  refuses an anchored set rather than cut it blind.
+- **Evals.** `@buritica/rootstock/eval` reads a question set (each question
+  names the records that answer it, `kind/slug` by default, optionally with an
+  anchor range; `answerable: false` marks one the corpus should not answer),
+  hashes it so the labels can be frozen, and runs tier-1 recall over any search
+  function: hit@k, recall@k and MRR, overall and per language. `compareRecall`
+  is the A/B between two searches (raw against graph, say). `chatJudge` over
+  `openAiChat` grades answers for an answer-level run; a paid judge run is the
+  owner's call.
+
+```json
+{ "name": "my-set", "questions": [
+  { "id": "q1", "lang": "es", "question": "¿Cuánto dura el compost en frío?",
+    "expect": [{ "key": "artifact/abono-03", "anchor": { "start": 150, "end": 240 } }] },
+  { "id": "q2", "question": "How do I build a walipini?", "expect": [], "answerable": false } ] }
+```
+
+## OpenAI-compatible models
+
+**OpenAI-compatible endpoints are the default format.** `openAiEmbedder` and
+`openAiChat` speak `/embeddings` and `/chat/completions`, which llama-server,
+vLLM, Ollama's `/v1` and the hosted providers that copy OpenAI's API all
+serve. rootstock picks no model: the app names the endpoint, the model and
+the vector width, and the bench pins the ones it measures.
+
+```ts
+import { openAiEmbedder } from "@buritica/rootstock/llm";
+
+// The graph's dims and the model's width must agree; a wrong-width answer fails the call.
+const embedder = openAiEmbedder({
+  baseUrl: "http://127.0.0.1:8081/v1", // llama-server --embeddings
+  model: "my-embedding-model",
+  dims: 1024,
+  maxBatch: 64,
+  // prefix: "search_document: ",  // for a model trained with task prefixes; a second embedder for queries
+});
+```
+
+`openAiChat({ baseUrl, model, apiKey? })` answers one completion per call at
+temperature 0 unless asked otherwise, with `format: "json"` for a JSON object.
+Both retry 408, 429, 5xx and transport failures three times
+(`OPENAI_DEFAULT_RETRY`, `Retry-After` honoured up to 30 s); pass `retry` to
+change it, and every error is scrubbed of the API key.
