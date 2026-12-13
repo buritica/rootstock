@@ -7,7 +7,7 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
-- Breaking: Bun 1.4.4 or later (`engines.bun` was `>=1.3`). CI's oldest-Bun jobs run 1.4.4 and everything else 1.4.5. An app still on Bun 1.3 moves its image to 1.4.4 before adopting the next release. On Bun 1.3, concurrent queries on one Bun.SQL client could stall.
+- Breaking: Bun 1.4.4 or later (`engines.bun` was `>=1.3`). CI's oldest-Bun jobs run 1.4.4 and everything else 1.4.5. An app still on Bun 1.3 moves its image to 1.4.4 before adopting the next release. Bun does not enforce `engines`, so nothing stops an install on an older one. On Bun 1.3, concurrent queries on one Bun.SQL client could stall.
 
 ## 0.31.0 (2026-12-13)
 
