@@ -14,6 +14,12 @@ Spanish and Portuguese, each paragraph with the second it starts at.
   units, and every chunk stores the range its segments cover. Search hits
   carry `passage.anchor`, and `PackDeps.anchorLink` turns it into a deep link
   (`templateLink("{url}&t={start}s")`, `mediaFragmentLink`, `pageLink`).
+  A source that resolves its own deep-link format per document can store it
+  on the entity (say `attrs.deep_link = "https://…&t={start_s}s"`, or null)
+  and set `PackDeps.anchorTemplate: { of: trusted("e.attrs->>'deep_link'"),
+  tokens: { start: "start_s", end: "end_s" } }`: each hit is linked with its
+  own document's template, and `anchorLink` is the fallback for a document
+  without one. Unknown `{tokens}` are left as written.
 - **Languages.** Declare each language with its Postgres configuration
   (`{ code: "es", config: "spanish" }`) and turn on `chunks: { language: true }`.
   A mapping's `chunk.lang` stores each chunk's language, and each
@@ -22,6 +28,12 @@ Spanish and Portuguese, each paragraph with the second it starts at.
   in every language, as without the option. Set the language per document,
   not per show or source: mixed sources are common. A language the spec does
   not declare is refused (the record is quarantined): send null for it.
+  Segments may carry their own `lang` too (a guest who switches language):
+  `segmentChunker` then starts a new chunk where the language changes, and
+  each chunk takes its segments' language over the document's. A segment code
+  the spec does not declare (`"und"`, a language you don't index) is not
+  refused: its chunk stores null and is stemmed in every language. A chunk
+  whose segments mix declared languages also stores null.
 - **Re-cuts.** A chunker's `version` is stamped on its chunks. After a bump,
   `recutChunks(tx, spec, chunker, { limit, input })` re-cuts every live
   entity cut by another version; a chunk whose text did not move keeps its

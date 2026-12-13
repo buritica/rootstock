@@ -19,6 +19,12 @@ export interface Segment {
   readonly charEnd: number;
   readonly start: number;
   readonly end: number;
+  /**
+   * The segment's own language, when it differs within a document (a
+   * code-switching talk). `segmentChunker` never packs two languages into
+   * one chunk. A code the spec does not declare (`und`) stores no language.
+   */
+  readonly lang?: string | null;
 }
 
 /** The range of positions a chunk covers: its segments' first start to last end. */
@@ -112,7 +118,8 @@ export function checkSegments(body: string, segments: readonly Segment[]): Segme
       s.charEnd <= body.length &&
       Number.isFinite(s.start) &&
       Number.isFinite(s.end) &&
-      s.start <= s.end;
+      s.start <= s.end &&
+      (s.lang == null || typeof s.lang === "string");
     if (!ok) throw new Error(`segments: bad or overlapping segment ${i}: ${JSON.stringify(s)}`);
     prevEnd = s.charEnd;
   }
@@ -125,7 +132,12 @@ export function checkSegments(body: string, segments: readonly Segment[]): Segme
  * reads as prose), each part one segment. A part's own line breaks are kept.
  */
 export function joinSegments(
-  parts: readonly { readonly text: string; readonly start: number; readonly end: number }[],
+  parts: readonly {
+    readonly text: string;
+    readonly start: number;
+    readonly end: number;
+    readonly lang?: string | null;
+  }[],
   separator = " ",
 ): { body: string; segments: Segment[] } {
   let body = "";
@@ -134,9 +146,32 @@ export function joinSegments(
     if (body !== "") body += separator;
     const charStart = body.length;
     body += p.text;
-    segments.push({ charStart, charEnd: body.length, start: p.start, end: p.end });
+    segments.push({
+      charStart,
+      charEnd: body.length,
+      start: p.start,
+      end: p.end,
+      ...(p.lang != null ? { lang: p.lang } : {}),
+    });
   }
   return { body, segments };
+}
+
+/**
+ * The language of `[charStart, charEnd)` from the segments it overlaps: the
+ * one code they carry, `null` when they carry two or more, `undefined` when
+ * none carries one (the document's language then applies).
+ */
+export function segmentLangOf(
+  segments: readonly Segment[],
+  charStart: number,
+  charEnd: number,
+): string | null | undefined {
+  const langs = new Set<string>();
+  for (const s of segments)
+    if (s.charStart < charEnd && s.charEnd > charStart && s.lang != null) langs.add(s.lang);
+  if (langs.size === 0) return undefined;
+  return langs.size === 1 ? ([...langs][0] as string) : null;
 }
 
 /** The anchor of `[charStart, charEnd)`: the segments it overlaps, or none. */
@@ -172,6 +207,7 @@ interface Unit {
   readonly b: number;
   readonly start: number;
   readonly end: number;
+  readonly lang: string | null;
 }
 
 /** A body as units in order: each segment, and each non-blank stretch between segments. */
@@ -179,11 +215,12 @@ function unitsOf(body: string, segments: readonly Segment[]): Unit[] {
   const units: Unit[] = [];
   let at = 0;
   const gap = (a: number, b: number) => {
-    if (/\S/.test(body.slice(a, b))) units.push({ a, b, start: Infinity, end: -Infinity });
+    if (/\S/.test(body.slice(a, b)))
+      units.push({ a, b, start: Infinity, end: -Infinity, lang: null });
   };
   for (const s of checkSegments(body, segments)) {
     gap(at, s.charStart);
-    units.push({ a: s.charStart, b: s.charEnd, start: s.start, end: s.end });
+    units.push({ a: s.charStart, b: s.charEnd, start: s.start, end: s.end, lang: s.lang ?? null });
     at = s.charEnd;
   }
   gap(at, body.length);
@@ -210,13 +247,20 @@ export function segmentChunker(o: SegmentChunkerOptions): Chunker {
       const packed: Unit[] = [];
       for (const u of unitsOf(body, segments)) {
         const last = packed[packed.length - 1];
+        const sameLang = !last?.lang || !u.lang || last.lang === u.lang;
         const joined = last && {
           a: last.a,
           b: u.b,
           start: Math.min(last.start, u.start),
           end: Math.max(last.end, u.end),
+          lang: last.lang ?? u.lang,
         };
-        if (joined && joined.b - joined.a <= maxChars && joined.end - joined.start <= maxSpan)
+        if (
+          joined &&
+          sameLang &&
+          joined.b - joined.a <= maxChars &&
+          joined.end - joined.start <= maxSpan
+        )
           packed[packed.length - 1] = joined;
         else packed.push(u);
       }

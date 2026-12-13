@@ -110,7 +110,7 @@ describe("a timed multilingual corpus", () => {
     const rows = await tx.sql.unsafe<{
       slug: string;
       text: string;
-      lang: string;
+      lang: string | null;
       anchor_start: number;
       anchor_end: number;
     }>(
@@ -125,7 +125,16 @@ describe("a timed multilingual corpus", () => {
       [131, 300],
     ]);
     expect(rain[0]?.text.startsWith("Welcome back.")).toBe(true);
-    expect(new Set(rows.map((r) => r.lang))).toEqual(new Set(["en", "es", "pt"]));
+    expect(new Set(rows.map((r) => r.lang))).toEqual(new Set(["en", "es", "pt", null]));
+    // A segment in another language starts its own chunk, stored in that language.
+    const abono = rows.filter((r) => r.slug === "huerta-viva-abono03");
+    expect(abono.at(-1)?.lang).toBe("pt");
+    expect(abono.at(-1)?.text.startsWith("Nossa convidada")).toBe(true);
+    expect(abono.slice(0, -1).every((r) => r.lang === "es")).toBe(true);
+    // A code the graph does not declare ("und") stores no language, so every
+    // language's stemmer reads the chunk.
+    const bye = rows.find((r) => r.text === "Tchau, tchau!");
+    expect(bye?.lang).toBeNull();
     // Each chunk is stemmed in its own language only.
     const [stems] = await tx.sql.unsafe<{ es_in_en: number; es_in_es: number }>(
       `SELECT count(*) FILTER (WHERE tsv_en IS NOT NULL)::int AS es_in_en,
@@ -134,6 +143,11 @@ describe("a timed multilingual corpus", () => {
     );
     expect(stems?.es_in_en).toBe(0);
     expect(stems?.es_in_es).toBeGreaterThan(0);
+    const [und] = await tx.sql.unsafe<{ all: boolean }>(
+      `SELECT (tsv_en IS NOT NULL AND tsv_es IS NOT NULL AND tsv_pt IS NOT NULL) AS all
+         FROM ${T("chunks")} WHERE text = 'Tchau, tchau!'`,
+    );
+    expect(und?.all).toBe(true);
   });
 
   test("a second sync writes nothing", async () => {

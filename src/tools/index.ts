@@ -35,7 +35,7 @@ import {
   pageOf,
   type Trusted,
 } from "../retrieval/index.ts";
-import type { AnchorLink } from "./anchor-link.ts";
+import type { AnchorLink, AnchorTokens } from "./anchor-link.ts";
 import { citationsOf, env } from "./answer.ts";
 import { checkPrefix } from "./contract.ts";
 import {
@@ -58,9 +58,11 @@ import { withSourceDates } from "./source-date.ts";
 
 export {
   type AnchorLink,
+  type AnchorTokens,
   linkPassages,
   mediaFragmentLink,
   pageLink,
+  perEntityTemplateLink,
   templateLink,
 } from "./anchor-link.ts";
 export {
@@ -200,6 +202,15 @@ export interface PackDeps {
    * {@link templateLink}, or the app's own). Absent: anchors, no links.
    */
   readonly anchorLink?: AnchorLink;
+  /**
+   * Deep links from a template each entity carries (a converter that writes
+   * one per source): `of` is a trusted SQL expression over the entity row
+   * (alias `e`) giving the template text, such as
+   * `` sql`e.attrs->>'deep_link'` ``, read with `templateLink`'s tokens
+   * (`tokens` renames `{start}` and `{end}`). An entity without one falls
+   * back to `anchorLink`. One read per search that has anchored hits.
+   */
+  readonly anchorTemplate?: { readonly of: Fragment | Trusted; readonly tokens?: AnchorTokens };
 }
 
 /** Pipeline strategies for search: the open steps. Order: rewrite, legs, filter, fuse, rerank. */

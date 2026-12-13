@@ -12,7 +12,7 @@
 
 import { mapWithConcurrency } from "../concurrency/index.ts";
 import type { Sql, Transactor, TxSql } from "../db/index.ts";
-import type { Anchor } from "../graph/chunks.ts";
+import type { Anchor } from "../graph/chunkers.ts";
 import { type GraphSpec, graphSpec, table } from "../graph/schema.ts";
 import type { EntityKey, WriteOp, WriteUnit } from "../graph/write.ts";
 import { quoteIdentifier } from "../internal/slice.ts";

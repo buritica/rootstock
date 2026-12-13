@@ -9,6 +9,7 @@ export {
   type Segment,
   type SegmentChunkerOptions,
   segmentChunker,
+  segmentLangOf,
 } from "./chunkers.ts";
 export {
   type ChunkExtras,

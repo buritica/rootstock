@@ -37,7 +37,7 @@ import {
   type Mapping,
   type SourceRecord,
 } from "../../src/source/index.ts";
-import { dateRangeFilter, type PackDeps, templateLink } from "../../src/tools/index.ts";
+import { dateRangeFilter, mediaFragmentLink, type PackDeps } from "../../src/tools/index.ts";
 import { TALKS, type TalkDocument } from "./corpus.ts";
 
 // --- schema: one generic graph, chunk anchors and per-chunk language on ------
@@ -120,11 +120,13 @@ export function config(schema: string): AppConfig {
 
 /** The converter's spans as rootstock segments: each ends where the next starts, the last at the talk's end (a rounded duration may fall before its start). */
 export function segmentsOf(d: TalkDocument): Segment[] {
-  return d.segments.map((s, i) => ({
+  return d.segments.map((s) => ({
     charStart: s.start_char,
     charEnd: s.end_char,
     start: s.start_s,
-    end: d.segments[i + 1]?.start_s ?? Math.max(s.start_s, d.metadata.duration_s),
+    end: Math.max(s.start_s, s.end_s),
+    // `und` is not a declared language: its chunks are stemmed in every one.
+    lang: s.language,
   }));
 }
 
@@ -140,7 +142,7 @@ export const mapTalk: Mapping = (r) => {
         ...doc,
         name: r.title,
         body: r.body,
-        attrs: { ...d.metadata, lang: d.language },
+        attrs: { ...d.metadata, lang: d.language, deep_link: d.anchor.deep_link },
       },
       {
         op: "addRef",
@@ -244,7 +246,12 @@ export const packDeps = (tx: Transactor, c: AppConfig, embedder: Embedder | null
   limits: { searchMax: 20, bodyMaxChars: 2_000, neighborhoodMaxNodes: 50, historyMax: 20 },
   sourceDateOf: PUBLISHED,
   // The converter's own link format: `{url}&t=<seconds>s`.
-  anchorLink: templateLink("{url}&t={start}s"),
+  // Each talk carries its own link template, spelled with the converter's `{start_s}`.
+  anchorTemplate: {
+    of: trusted("e.attrs->>'deep_link'"),
+    tokens: { start: "start_s", end: "end_s" },
+  },
+  anchorLink: mediaFragmentLink,
   filters: {
     ...dateRangeFilter(PUBLISHED),
     tier: {

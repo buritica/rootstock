@@ -1,41 +1,75 @@
 /**
  * A synthetic multilingual corpus of timed talks, in the shape a transcript
- * converter hands an app: prose paragraphs, each with the second it starts
- * at. Written for this example; no real transcript text.
+ * converter hands an app: prose paragraphs, each with its start and end
+ * second and its language (`und` when the converter could not tell), and a
+ * deep-link template per talk. Written for this example; no real transcript text.
  */
+
+/** One timed paragraph: its span of `text`, its seconds and its language. */
+export interface TalkSegment {
+  readonly start_char: number;
+  readonly end_char: number;
+  readonly start_s: number;
+  readonly end_s: number;
+  readonly language: string;
+}
 
 /** One converted talk, as the app's source holds it. */
 export interface TalkDocument {
   readonly id: string;
   readonly title: string;
+  /** The talk's main language. */
   readonly language: "en" | "es" | "pt";
+  /** Each language's share of the text. */
+  readonly languages: Readonly<Record<string, number>>;
   readonly url: string;
+  /** `{start_s}` is the second to open at; null when the source has no deep link. */
+  readonly anchor: {
+    readonly kind: "time";
+    readonly unit: "seconds";
+    readonly deep_link: string | null;
+  };
   readonly text: string;
-  /** Character spans of `text` and the second each starts at; each ends where the next starts. */
-  readonly segments: readonly { start_char: number; end_char: number; start_s: number }[];
+  readonly segments: readonly TalkSegment[];
   readonly metadata: { show: string; tier: "A" | "B"; published: string; duration_s: number };
 }
 
-/** Builds a talk from its paragraphs, each with its start second. */
+/** Builds a talk from its paragraphs: start second, text, and a language when it is not the talk's. */
 function talk(
   id: string,
   title: string,
   language: TalkDocument["language"],
-  meta: Omit<TalkDocument["metadata"], "duration_s"> & { duration_s: number },
-  paragraphs: readonly [number, string][],
+  meta: TalkDocument["metadata"],
+  paragraphs: readonly (readonly [number, string] | readonly [number, string, string])[],
 ): TalkDocument {
   let text = "";
-  const segments: { start_char: number; end_char: number; start_s: number }[] = [];
-  for (const [start_s, p] of paragraphs) {
+  const segments: TalkSegment[] = [];
+  const chars: Record<string, number> = {};
+  paragraphs.forEach(([start_s, p, lang], i) => {
     if (text) text += "\n\n";
-    segments.push({ start_char: text.length, end_char: text.length + p.length, start_s });
+    const end_s = paragraphs[i + 1]?.[0] ?? meta.duration_s;
+    const l = lang ?? language;
+    segments.push({
+      start_char: text.length,
+      end_char: text.length + p.length,
+      start_s,
+      end_s,
+      language: l,
+    });
+    chars[l] = (chars[l] ?? 0) + p.length;
     text += p;
-  }
+  });
+  const total = Object.values(chars).reduce((a, b) => a + b, 0);
+  const url = `https://video.example/watch?v=${id.split("/")[1]}`;
   return {
     id,
     title,
     language,
-    url: `https://video.example/watch?v=${id.split("/")[1]}`,
+    languages: Object.fromEntries(
+      Object.entries(chars).map(([k, n]) => [k, Math.round((n / total) * 100) / 100]),
+    ),
+    url,
+    anchor: { kind: "time", unit: "seconds", deep_link: `${url}&t={start_s}s` },
     text,
     segments,
     metadata: meta,
@@ -109,6 +143,11 @@ export const TALKS: readonly TalkDocument[] = [
         240,
         "Cubrimos la pila con paja para que la lluvia no lave los nutrientes y la humedad se mantenga pareja.",
       ],
+      [
+        290,
+        "Nossa convidada do Brasil explica que, no calor, a pilha precisa de mais palha por cima.",
+        "pt",
+      ],
     ],
   ),
   talk(
@@ -165,6 +204,7 @@ export const TALKS: readonly TalkDocument[] = [
         95,
         "Guarde as sementes em vidro fechado com um pouco de cinza, num lugar fresco e escuro, por até três anos.",
       ],
+      [215, "Tchau, tchau!", "und"],
     ],
   ),
 ];

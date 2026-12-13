@@ -7,7 +7,7 @@
  */
 import { pgCode, type Sql, type Transactor, type TxSql } from "../db/index.ts";
 import { sha256Hex } from "../hash/index.ts";
-import { anchorOf, type Chunker, checkSegments, type Segment } from "./chunkers.ts";
+import { anchorOf, type Chunker, checkSegments, type Segment, segmentLangOf } from "./chunkers.ts";
 import { type GraphSpec, graphSpec, table } from "./schema.ts";
 
 /** What a document's chunk set is cut from, beyond its body. */
@@ -31,7 +31,11 @@ export function chunkSetHash(body: string, extras: ChunkExtras = {}): string {
     JSON.stringify({
       body,
       lang: extras.lang ?? null,
-      segments: (extras.segments ?? []).map((s) => [s.charStart, s.charEnd, s.start, s.end]),
+      segments: (extras.segments ?? []).map((s) =>
+        s.lang != null
+          ? [s.charStart, s.charEnd, s.start, s.end, s.lang]
+          : [s.charStart, s.charEnd, s.start, s.end],
+      ),
     }),
   );
 }
@@ -72,6 +76,7 @@ export async function writeChunks(
   if (!cur && pieces.length === 0) return false;
   const anchors = spec.chunks?.anchors === true;
   const language = spec.chunks?.language === true;
+  const declared = new Set(spec.languages.map((l) => l.code));
   const cols = [...(anchors ? ["anchor_start", "anchor_end"] : []), ...(language ? ["lang"] : [])];
   const sel = [
     ...(anchors ? ["(p->>'as')::float8", "(p->>'ae')::float8"] : []),
@@ -96,6 +101,10 @@ export async function writeChunks(
       JSON.stringify(
         pieces.map((p, idx) => {
           const a = anchors ? anchorOf(segments, p.charStart, p.charEnd) : null;
+          const own = language ? segmentLangOf(segments, p.charStart, p.charEnd) : undefined;
+          // A segment's code the spec does not declare (`und`) stores no language.
+          const chunkLang =
+            own === undefined ? lang : own !== null && declared.has(own) ? own : null;
           return {
             idx,
             text: p.text,
@@ -104,7 +113,7 @@ export async function writeChunks(
             hash: sha256Hex(p.text),
             as: a?.start ?? null,
             ae: a?.end ?? null,
-            lang,
+            lang: chunkLang,
           };
         }),
       ),

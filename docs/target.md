@@ -288,7 +288,9 @@ skip. A holder in another language must produce the same bytes.
   segment boundaries within `maxChars` and `maxSpan`; every chunk stores the
   range of the segments it overlaps (`anchor_start`, `anchor_end`), and with
   `language` each `tsv_<code>` stems only its own language's chunks (a chunk
-  without one gets every language). Segments are not stored: a re-cut of an
+  without one gets every language). A segment may carry its own `lang`: the
+  chunker splits where it changes, the chunk takes it over the document's,
+  and a code the spec does not declare stores null. Segments are not stored: a re-cut of an
   set cut with them re-reads them through `input`, and without one the pass
   refuses a set its stored body alone did not make.
 - `embedChunks` embeds chunks that have no vector for the model or whose
@@ -502,8 +504,11 @@ carries its `anchor` (`start`, `end`, the app's unit). With
 `PackDeps.anchorLink` set, each anchored passage also gets a `link`, built
 from its entity's first citation that the function answers for:
 `templateLink("{url}&t={start}s")`, `mediaFragmentLink` (`#t=start,end`),
-`pageLink` (`#page=N`) or the app's own. The link is built from a URL the
-source wrote, so `passage.link` is listed under `untrusted`.
+`pageLink` (`#page=N`) or the app's own. `PackDeps.anchorTemplate` names a
+per-entity template column (for example `e.attrs->>'deep_link'`) and its token
+names; an entity that has one is linked with it, the rest with `anchorLink`.
+The link is built from a URL the source wrote, so `passage.link` is listed
+under `untrusted`.
 
 **Whole documents.** A short document is better read whole than as one
 passage, and a long one page by page. `read` takes an `offset` (characters,

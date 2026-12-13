@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { Citation, Hit } from "../graph/read.ts";
-import { linkPassages, mediaFragmentLink, pageLink, templateLink } from "./anchor-link.ts";
+import {
+  linkPassages,
+  mediaFragmentLink,
+  pageLink,
+  perEntityTemplateLink,
+  templateLink,
+} from "./anchor-link.ts";
 
 const cite = (url: string | null, entityId = "e1"): Citation => ({
   entityId,
@@ -74,5 +80,32 @@ describe("anchor links", () => {
     expect(out[0]?.passage?.link).toBe("https://v.example/w?v=1&t=59s");
     expect(out[1]).toBe(hits[1] as Hit);
     expect(out[2]).toBe(hits[2] as Hit);
+  });
+});
+
+describe("template tokens", () => {
+  test("templateLink reads the token names a source spells", () => {
+    const link = templateLink("https://v.example/w?t={start_s}s&to={end_s}&x={other}", {
+      start: "start_s",
+      end: "end_s",
+    });
+    expect(link(cite(null), { start: 170.6, end: 200 })).toBe(
+      "https://v.example/w?t=170s&to=200&x={other}",
+    );
+  });
+  test("templateLink refuses a token name that is not a word", () => {
+    expect(() => templateLink("{a}", { start: "a}" })).toThrow(/bad token name/);
+  });
+  test("perEntityTemplateLink uses each entity's own template, else the fallback", () => {
+    const link = perEntityTemplateLink(
+      new Map([["e1", "https://a.example/x?t={start_s}"]]),
+      { start: "start_s" },
+      mediaFragmentLink,
+    );
+    expect(link(cite(null, "e1"), { start: 5, end: 9 })).toBe("https://a.example/x?t=5");
+    expect(link(cite("https://b.example/y", "e2"), { start: 5, end: 9 })).toBe(
+      "https://b.example/y#t=5,9",
+    );
+    expect(perEntityTemplateLink(new Map())(cite(null, "e3"), { start: 1, end: 2 })).toBeNull();
   });
 });

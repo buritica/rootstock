@@ -7,6 +7,7 @@ import {
   paragraphChunker,
   type Segment,
   segmentChunker,
+  segmentLangOf,
 } from "./chunkers.ts";
 import { chunkSetHash, writeChunks } from "./chunks.ts";
 import { graphSchemaSql, graphSpec } from "./schema.ts";
@@ -188,5 +189,30 @@ describe("writeChunks refusals, before any query", () => {
     await expect(writeChunks(tx, spec, "id", "body", chunker, { segments })).rejects.toThrow(
       "segments: bad",
     );
+  });
+});
+
+describe("segment languages", () => {
+  const mixed = joinSegments([
+    { text: "Uno dos.", start: 0, end: 5, lang: "es" },
+    { text: "Tres cuatro.", start: 5, end: 9, lang: "es" },
+    { text: "Cinco seis.", start: 9, end: 12, lang: "pt" },
+    { text: "Siete.", start: 12, end: 14 },
+  ]);
+  test("segmentLangOf names the one language a range covers", () => {
+    const [a, b, c, d] = mixed.segments;
+    expect(segmentLangOf(mixed.segments, a?.charStart ?? 0, b?.charEnd ?? 0)).toBe("es");
+    expect(segmentLangOf(mixed.segments, b?.charStart ?? 0, c?.charEnd ?? 0)).toBeNull();
+    expect(segmentLangOf(mixed.segments, d?.charStart ?? 0, d?.charEnd ?? 0)).toBeUndefined();
+    expect(segmentLangOf([], 0, 5)).toBeUndefined();
+  });
+  test("the chunker starts a new chunk where the language changes", () => {
+    const pieces = segmentChunker({ maxChars: 1000 }).cut(mixed.body, mixed.segments);
+    expect(pieces.map((p) => p.text)).toEqual(["Uno dos. Tres cuatro.", "Cinco seis. Siete."]);
+  });
+  test("checkSegments refuses a language that is not text", () => {
+    expect(() =>
+      checkSegments("abc", [{ charStart: 0, charEnd: 3, start: 0, end: 1, lang: 7 as never }]),
+    ).toThrow(/segments/);
   });
 });

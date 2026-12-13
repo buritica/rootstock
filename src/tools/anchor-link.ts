@@ -29,20 +29,56 @@ export const pageLink: AnchorLink = (c, a) =>
  * `{nativeId}` URL-encoded, the numbers as digits. `https://video.example/watch?v={nativeId}&t={start}s`.
  * Null when the template names `{url}` and the citation has none.
  */
-export function templateLink(template: string): AnchorLink {
+export function templateLink(template: string, tokens: AnchorTokens = {}): AnchorLink {
+  const startName = tokens.start ?? "start";
+  const endName = tokens.end ?? "end";
+  for (const n of [startName, endName])
+    if (!/^\w+$/.test(n)) throw new Error(`templateLink: bad token name "${n}"`);
+  const names = new Set(["url", "nativeId", startName, endName]);
   return (c, a) => {
     if (template.includes("{url}") && !c.url) return null;
     const values: Record<string, string> = {
       url: withoutFragment(c.url ?? ""),
       nativeId: encodeURIComponent(c.nativeId),
-      start: String(Math.floor(a.start)),
-      end: String(Math.floor(a.end)),
+      [startName]: String(Math.floor(a.start)),
+      [endName]: String(Math.floor(a.end)),
     };
     // One pass with a function, so nothing inside a source-written URL is read as a pattern.
-    return template.replace(
-      /\{(url|nativeId|start|end)\}/g,
-      (_, name: string) => values[name] ?? "",
+    return template.replace(/\{(\w+)\}/g, (whole, name: string) =>
+      names.has(name) ? (values[name] ?? "") : whole,
     );
+  };
+}
+
+/**
+ * The names a template spells its position tokens with, when not `{start}`
+ * and `{end}`: `{ start: "start_s", end: "end_s" }` reads `{start_s}`.
+ */
+export interface AnchorTokens {
+  readonly start?: string;
+  readonly end?: string;
+}
+
+/**
+ * Links from a template each entity carries itself (a source that knows its
+ * own deep-link format), read by `PackDeps.anchorTemplate`. `fallback` is
+ * used for an entity without one.
+ */
+export function perEntityTemplateLink(
+  templates: ReadonlyMap<string, string>,
+  tokens: AnchorTokens = {},
+  fallback?: AnchorLink,
+): AnchorLink {
+  const built = new Map<string, AnchorLink>();
+  return (c, a) => {
+    const t = templates.get(c.entityId);
+    if (!t) return fallback ? fallback(c, a) : null;
+    let link = built.get(t);
+    if (!link) {
+      link = templateLink(t, tokens);
+      built.set(t, link);
+    }
+    return link(c, a);
   };
 }
 
