@@ -305,6 +305,15 @@ skip. A holder in another language must produce the same bytes.
 - Embedding bookkeeping (ceilings, census, run records) is a separate
   layer; this section is the default table it applies to.
 
+**Extraction (opt-in, `extract`).** Claims are proposed per chunk, kept
+only when their quote is in the chunk's text, optionally verified by a
+second model, and written through the write unit. Every edge a claim writes
+carries its evidence (quote, offset, the chunk's anchor, extractor version)
+under a key per chunk, so a claim several chunks make keeps each one, and a
+chunk whose text changed takes back what it no longer says. Per-chunk state
+(done for a version and a text hash, failed with a wait, dead until
+redriven) makes a pass resumable; usage goes onto the run.
+
 ## 6. Reads and search
 
 `search(sql, spec, query, { limit, kinds, embedder, lexical })` runs three

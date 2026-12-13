@@ -82,3 +82,24 @@ refuses one), with `format: "json"` for a JSON object.
 Both retry 408, 429, 5xx and transport failures three times
 (`OPENAI_DEFAULT_RETRY`, `Retry-After` honoured up to 30 s); pass `retry` to
 change it, and every error is scrubbed of the API key.
+
+## Extraction (opt-in, experimental)
+
+`@buritica/rootstock/extract` runs generate, then verify, over due chunks.
+`propose` (one model call per chunk) answers claims; each must quote the
+chunk's text (spacing and case aside) or it is dropped; `verify` (optional,
+a Jev question say) judges the rest; `toOps` says what an accepted claim
+writes. Every edge it writes carries its evidence under
+`attrs["evidence:<entity>:<idx>"]`: the quote, its offset in the chunk, the
+chunk's anchor (a time, for a recording) and the extractor version, so a
+claim several chunks make keeps each one.
+
+Save `extractionSchemaSql(spec)` as a migration for the per-chunk state. A
+chunk is due until it is done for the extractor's version and its current
+text; a failure waits `backoffMs` and is tried again, and after
+`maxAttempts` the chunk is dead until `redriveExtractions`. Usage of both
+models goes onto the run you pass (`meter`, plus `extract_*` counts). When a
+chunk's text changes it is due again, and the evidence it no longer gives
+comes off its edges; `unsupportedClaimEdges` lists edges left with none.
+`extractionCensus` says where a version stands. Turn it on only after an
+eval shows the graph beats raw search on your questions.

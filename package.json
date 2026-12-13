@@ -59,7 +59,8 @@
     "./llm": "./src/llm/index.ts",
     "./rerank": "./src/rerank/index.ts",
     "./rerank/scorers": "./src/rerank/scorers/index.ts",
-    "./eval": "./src/eval/index.ts"
+    "./eval": "./src/eval/index.ts",
+    "./extract": "./src/extract/index.ts"
   },
   "scripts": {
     "prepare": "git config core.hooksPath .githooks",
