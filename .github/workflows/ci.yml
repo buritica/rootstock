@@ -77,15 +77,14 @@ jobs:
       command: "bun test"
 
   # Consumers install rootstock as a git dependency and run it on THEIR Bun;
-  # compass's image pins 1.3.x, and package.json engines says >=1.3. That Bun
-  # can't read our lockfile v2 (consumers never read it anyway), so this job
-  # installs fresh and runs the suite on the oldest supported Bun.
+  # package.json engines says >=1.4.4 (the Bun mycel and dian deploy), so this
+  # job installs fresh and runs the suite on the oldest supported Bun.
   test-oldest-bun:
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
     uses: ./.github/workflows/reusable-setup.yml
     with:
-      bun-version: "1.3.14"
+      bun-version: "1.4.4"
       install-args: "--no-save"
       command: "bun test"
 
@@ -110,7 +109,7 @@ jobs:
       command: "bun run test:db --image ${{ matrix.image }} --transactor ${{ matrix.transactor }}"
 
   # Same matrix on the oldest supported Bun; the runner spawns process.execPath,
-  # so the suites really run on 1.3.14.
+  # so the suites really run on 1.4.4.
   test-db-oldest-bun:
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
@@ -121,7 +120,7 @@ jobs:
         transactor: [bun-sql, postgres-js, drizzle]
     uses: ./.github/workflows/reusable-setup.yml
     with:
-      bun-version: "1.3.14"
+      bun-version: "1.4.4"
       install-args: "--no-save"
       command: "bun run test:db --image ${{ matrix.image }} --transactor ${{ matrix.transactor }}"
 

@@ -4,7 +4,7 @@ Shared capabilities for Bun + Postgres knowledge systems: source adapters,
 ingestion, chunking, embeddings, retrieval and versioned judgments. Several
 systems graft onto one tested root.
 
-Plain TypeScript with no build step. Bun runs the source directly.
+Plain TypeScript with no build step. Bun (1.4.4 or later) runs the source directly.
 
 ## Install
 
