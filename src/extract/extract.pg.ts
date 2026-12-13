@@ -10,6 +10,7 @@ import {
   graphSpec,
   joinSegments,
   segmentChunker,
+  WriteContentionError,
   writeChunks,
   writeUnit,
 } from "../graph/index.ts";
@@ -346,6 +347,47 @@ describe("extractDue", () => {
     // An empty list narrows to nothing; it is not "every entity".
     expect(await redriveExtractions(tx.sql, spec, broken, { entityIds: [] })).toBe(0);
     expect(await redriveExtractions(tx.sql, spec, broken, { entityIds: [talkId] })).toBe(1);
+  });
+
+  test("a write that loses its lock wait is tried again without paying for the model twice", async () => {
+    const contended = (losses: number): typeof unit => ({
+      ...unit,
+      apply: async (t, actor, ops) => {
+        if (losses-- > 0) throw new WriteContentionError("held", "55P03");
+        return unit.apply(t, actor, ops);
+      },
+    });
+    const one = { ...opts, limit: 1 };
+    const before = calls;
+    const held = { ...extractor, name: "held" };
+    expect(await extractDue(tx, spec, contended(2), held, one)).toMatchObject({ done: 1 });
+    expect(calls).toBe(before + 1);
+    const stuck = { ...extractor, name: "stuck" };
+    expect(await extractDue(tx, spec, contended(9), stuck, one)).toMatchObject({ failed: 1 });
+  });
+
+  test("an edge type the vocabulary no longer has does not stop the pass", async () => {
+    const old = { ...extractor, name: "old" };
+    await extractDue(tx, spec, unit, old, opts);
+    const held = async () =>
+      Object.values(await evidenceKeys())
+        .flat()
+        .filter((k) => k.startsWith("evidence:old:")).length;
+    const before = await held();
+    expect(before).toBeGreaterThan(0);
+    const { vocabulary: v } = spec;
+    const narrower = {
+      ...spec,
+      vocabulary: { ...v, edges: v.edges.filter((e) => e !== "TEACHES") },
+    };
+    const narrow = writeUnit(narrower, { audit: true, lockTimeoutMs: 2_000 });
+    const silent = { ...old, version: "v2", propose: async () => ({ claims: [] }) };
+    const reread = await extractDue(tx, narrower, narrow, silent, opts);
+    expect(reread).toMatchObject({ due: 2, done: 2 });
+    await writeTalk(PARTS.slice(2));
+    expect(await extractDue(tx, narrower, narrow, silent, opts)).toMatchObject({ lost: 0 });
+    expect(await held()).toBe(before);
+    await writeTalk(PARTS);
   });
 
   test("kinds narrows the pass, and an empty list is none", async () => {

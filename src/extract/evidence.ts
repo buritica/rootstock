@@ -78,6 +78,15 @@ const liveEdges = (spec: GraphSpec) => `${table(spec, "relationships")} r
        JOIN ${table(spec, "entities")} s ON s.id = r.source_id AND s.archived_at IS NULL
        JOIN ${table(spec, "entities")} t ON t.id = r.target_id AND t.archived_at IS NULL`;
 
+/**
+ * Keeps the edges the write unit still takes: it refuses a kind or edge type
+ * the app has since dropped from its vocabulary, and one such edge would end
+ * every pass. `$2` is `termsOf(spec)`.
+ */
+const KNOWN_TERMS = `($2::text::jsonb -> 'edges') ? r.rel_type
+        AND ($2::text::jsonb -> 'kinds') ? s.kind AND ($2::text::jsonb -> 'kinds') ? t.kind`;
+const termsOf = ({ vocabulary: { kinds, edges } }: GraphSpec) => JSON.stringify({ kinds, edges });
+
 const rowOf = (op: RelateOp): EdgeRow => ({
   s_kind: op.source.kind,
   s_slug: op.source.slug,
@@ -141,8 +150,9 @@ export async function writeClaims(
     .map(rowOf);
   // ponytail: reads every active edge per chunk; add a GIN index on relationships.attrs when that read passes 50 ms
   const holding = await tx.unsafe<EdgeRow>(
-    `SELECT ${EDGE_COLUMNS} FROM ${liveEdges(spec)} WHERE r.archived_at IS NULL AND r.attrs ? $1`,
-    [key],
+    `SELECT ${EDGE_COLUMNS} FROM ${liveEdges(spec)}
+      WHERE r.archived_at IS NULL AND r.attrs ? $1 AND ${KNOWN_TERMS}`,
+    [key, termsOf(spec)],
   );
   const notOurs = await tx.unsafe<EdgeRow>(
     `SELECT ${EDGE_COLUMNS} FROM ${liveEdges(spec)}
@@ -183,15 +193,15 @@ export async function takeBackLost(
     `WITH held AS MATERIALIZED (
        SELECT r.id, ${EDGE_COLUMNS}, k
          FROM ${liveEdges(spec)} CROSS JOIN LATERAL jsonb_object_keys(r.attrs) k
-        WHERE r.archived_at IS NULL AND starts_with(k, $1))
+        WHERE r.archived_at IS NULL AND starts_with(k, $1) AND ${KNOWN_TERMS})
      SELECT s_kind, s_slug, t_kind, t_slug, rel_type, jsonb_agg(k)::text AS keys
        FROM held h
       WHERE NOT EXISTS (SELECT 1 FROM ${table(spec, "chunks")} c
                          WHERE c.entity_id = split_part(h.k, ':', 3)::uuid
                            AND c.idx = split_part(h.k, ':', 4)::int)
       GROUP BY h.id, s_kind, s_slug, t_kind, t_slug, rel_type
-      ORDER BY h.id LIMIT $2`,
-    [`evidence:${name}:`, limit],
+      ORDER BY h.id LIMIT $3`,
+    [`evidence:${name}:`, termsOf(spec), limit],
   );
   if (lost.length === 0) return 0;
   const unsets = lost.map((e) => unsetOp(e, JSON.parse(e.keys) as string[]));

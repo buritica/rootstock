@@ -14,7 +14,7 @@ import { mapWithConcurrency } from "../concurrency/index.ts";
 import type { Transactor } from "../db/index.ts";
 import type { Anchor } from "../graph/chunkers.ts";
 import { type GraphSpec, graphSpec, table } from "../graph/schema.ts";
-import type { WriteOp, WriteUnit } from "../graph/write.ts";
+import { WriteContentionError, type WriteOp, type WriteUnit } from "../graph/write.ts";
 import {
   type Evidence,
   findQuote,
@@ -124,6 +124,20 @@ export interface ExtractReport {
   readonly unquoted: number;
   readonly rejected: number;
   readonly accepted: number;
+}
+
+/** Tries at one chunk's write when other writers hold its locks: the model calls are already paid for. */
+const WRITE_TRIES = 3;
+
+/** Runs `write` again after lost lock waits; each wait is already bounded by the write unit. */
+async function throughContention(write: () => Promise<void>): Promise<void> {
+  for (let left = WRITE_TRIES - 1; ; left--) {
+    try {
+      return await write();
+    } catch (err) {
+      if (!(err instanceof WriteContentionError) || left === 0) throw err;
+    }
+  }
 }
 
 /** Rolls a chunk's write back when its text is no longer what was read. */
@@ -253,7 +267,7 @@ export async function extractDue<C>(
   await mapWithConcurrency([...due], o.concurrency ?? 2, async (row) => {
     try {
       const found = await claimsOf(extractor, inputOf(row), o);
-      await write(row, found);
+      await throughContention(() => write(row, found));
       ended.done++;
       for (const k of ["proposed", "unquoted", "rejected", "accepted"] as const)
         claims[k] += found.counts[k];

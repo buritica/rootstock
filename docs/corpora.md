@@ -126,3 +126,18 @@ extraction created that are left with none; an edge something else made gets
 evidence but is never listed. Archiving a document leaves its evidence where it is.
 `extractionCensus` says where a version stands. Turn it on only after an
 eval shows the graph beats raw search on your questions.
+
+Before you run it for real:
+
+- **An outage spends attempts.** Every chunk a pass reads while the model is
+  down fails once. Keep `limit` small and `backoffMs` long enough to outlast
+  one, or stop the run early; `redriveExtractions` brings dead chunks back.
+- **State is by position.** A paragraph added at the top, or a chunker bump,
+  moves the text of the chunks after it, and each is read (and paid for) again.
+- **To retire an extractor**, run one last version whose `propose` answers no
+  claims: that takes its evidence back. Deleting or renaming it does not. Do it
+  before its edge types leave the vocabulary; after, those edges are left alone.
+- **Edges carry their quotes.** `neighborhood` and `contextPack` return edge
+  attrs whole, so an edge many chunks support is a long answer.
+- **On Bun 1.3**, concurrent queries on one `Bun.SQL` client have stalled a CI
+  run. There, use postgres.js or pass `concurrency: 1` (to `runRecall` too).
