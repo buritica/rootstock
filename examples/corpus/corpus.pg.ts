@@ -190,7 +190,9 @@ describe("a timed multilingual corpus", () => {
     const report = await runRecall(
       set,
       async (q) => hitsToRanked((await searchTool(deps(), { query: q.question, limit: 10 })).fused),
-      { ks: [1, 3, 10] },
+      // One search at a time: on Bun 1.3.14, concurrent queries on one Bun.SQL
+      // client can stall (1.4 is fine), and this test runs on both.
+      { ks: [1, 3, 10], concurrency: 1 },
     );
     expect(report.unanswerable).toEqual(["q07"]);
     expect(report.errors).toBe(0);
