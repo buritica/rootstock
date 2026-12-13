@@ -144,6 +144,20 @@ describe("openAiEmbedder", () => {
     expect(calls).toBe(4);
   });
 
+  test("retries a body that times out half read", async () => {
+    const { f, seen } = fakeFetch((b, n) =>
+      n < 2
+        ? new Response(
+            new ReadableStream({ start: (c) => c.error(new DOMException("late", "TimeoutError")) }),
+          )
+        : vectorsFor(b.input as string[], 1),
+    );
+    const sleep = async () => {};
+    const e = openAiEmbedder({ baseUrl: "http://x/v1", model: "m", dims: 1, fetch: f, sleep });
+    expect(await e.embed(["a"])).toEqual([[1]]);
+    expect(seen).toHaveLength(2);
+  });
+
   test("an answer that is not JSON is a response error", async () => {
     const { f } = fakeFetch(() => new Response("<html>"));
     const e = openAiEmbedder({ baseUrl: "http://x/v1", model: "m", dims: 1, fetch: f });
@@ -200,6 +214,24 @@ describe("openAiChat", () => {
       temperature: 0,
       response_format: { type: "json_object" },
     });
+  });
+  test("an answer that holds the key's text comes back whole; an error does not", async () => {
+    const text = "none of the passages say";
+    const { f } = fakeFetch(() => Response.json({ choices: [{ message: { content: text } }] }));
+    const chat = openAiChat({ baseUrl: "http://x/v1", model: "m", apiKey: "none", fetch: f });
+    expect((await chat.complete({ messages: [] })).text).toBe(text);
+    const echo = fakeFetch(() => Response.json({ echoed: "sk-secret" }));
+    const o = { baseUrl: "http://x/v1", model: "m", apiKey: "sk-secret", fetch: echo.f };
+    const chatErr = await openAiChat(o)
+      .complete({ messages: [] })
+      .catch((x) => x);
+    const embedErr = await openAiEmbedder({ ...o, dims: 1 })
+      .embed(["a"])
+      .catch((x) => x);
+    for (const err of [chatErr, embedErr]) {
+      expect(err).toBeInstanceOf(LlmResponseError);
+      expect((err as LlmResponseError).body).toBe('{"echoed":"<redacted>"}');
+    }
   });
   test("a server that reports no model or usage", async () => {
     const { f } = fakeFetch(() => Response.json({ choices: [{ message: { content: "hi" } }] }));

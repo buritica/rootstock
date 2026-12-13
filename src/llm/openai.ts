@@ -45,6 +45,10 @@ export interface OpenAiConnection {
   readonly sleep?: ((ms: number) => Promise<void>) | undefined;
 }
 
+/** Removes the connection's key from text bound for an error. An answer is never scrubbed: a placeholder key ("none") may be a word in it. */
+const scrubOf = (c: OpenAiConnection) => (text: string) =>
+  scrubSecrets(text, c.apiKey ? [c.apiKey] : [], "<redacted>");
+
 /** One POST, retried by policy; resolves the parsed JSON of a 2xx answer. */
 async function post(
   c: OpenAiConnection,
@@ -56,8 +60,7 @@ async function post(
     throw new LlmConfigError(`${method}: the API key holds characters a header cannot carry`);
   }
   const url = `${c.baseUrl.replace(/\/+$/, "")}${path}`;
-  const secrets = c.apiKey ? [c.apiKey] : [];
-  const scrub = (t: string) => scrubSecrets(t, secrets, "<redacted>");
+  const scrub = scrubOf(c);
   const timeoutMs = c.timeoutMs ?? 60_000;
   const headers: Record<string, string> = {
     "content-type": "application/json",
@@ -83,19 +86,25 @@ async function post(
       } catch (err) {
         throw transportError(err, method, scrub);
       }
-      const text = scrub(await res.text().catch(() => ""));
       if (!res.ok) {
         throw new LlmHttpError(
           method,
           res.status,
-          text,
+          scrub(await res.text().catch(() => "")),
           parseRetryAfter(res.headers.get("retry-after")),
         );
       }
+      const text = await res.text().catch((err) => {
+        throw transportError(err, method, scrub);
+      });
       try {
         return JSON.parse(text) as Json;
       } catch {
-        throw new LlmResponseError(`${method}: the answer is not JSON`, "unreadable", text);
+        throw new LlmResponseError(
+          `${method}: the answer is not JSON`,
+          "unreadable",
+          scrub(text).slice(0, 2_000),
+        );
       }
     },
   );
@@ -120,7 +129,9 @@ export interface OpenAiEmbedderOptions extends OpenAiConnection {
    * Put before every text, for a model trained with task prefixes
    * (`search_query: ` and `search_document: `, `query: ` and `passage: `).
    * Build one embedder per prefix with the same `model`: one for chunks,
-   * one for search queries.
+   * one for search queries. A vector is stamped with `model` alone, so after
+   * changing the document prefix delete that model's stored vectors: nothing
+   * else marks them stale.
    */
   readonly prefix?: string | undefined;
 }
@@ -151,22 +162,27 @@ export function openAiEmbedder(o: OpenAiEmbedderOptions): Embedder {
           encoding_format: "float",
           ...(o.sendDimensions ? { dimensions: o.dims } : {}),
         });
-        out.push(...readEmbeddings(json, batch.length, o.dims));
+        out.push(...readEmbeddings(json, batch.length, o.dims, scrubOf(o)));
       }
       return out;
     },
   });
 }
 
-/** The vectors of an `/embeddings` answer, in input order, each checked. */
-export function readEmbeddings(json: Json, count: number, dims: number): number[][] {
-  const body = JSON.stringify(json).slice(0, 2_000);
+/** The vectors of an `/embeddings` answer, in input order, each checked. `scrub` cleans the body an error quotes. */
+export function readEmbeddings(
+  json: Json,
+  count: number,
+  dims: number,
+  scrub: (text: string) => string = (t) => t,
+): number[][] {
+  const body = () => scrub(JSON.stringify(json)).slice(0, 2_000);
   const data = objectOf(json).data;
   if (!isList(data) || data.length !== count) {
     throw new LlmResponseError(
       `embeddings: expected ${count} vectors, got ${isList(data) ? data.length : "none"}`,
       "missing",
-      body,
+      body(),
     );
   }
   const out: number[][] = new Array(count);
@@ -186,7 +202,7 @@ export function readEmbeddings(json: Json, count: number, dims: number): number[
       throw new LlmResponseError(
         `embeddings: item ${pos} is not ${dims} finite numbers at a fresh index`,
         "missing",
-        body,
+        body(),
       );
     }
     out[index] = v as readonly Json[] as number[];
@@ -245,7 +261,7 @@ export function openAiChat(o: OpenAiChatOptions): OpenAiChat {
         throw new LlmResponseError(
           "chat: no message content",
           "missing",
-          JSON.stringify(json).slice(0, 2_000),
+          scrubOf(o)(JSON.stringify(json)).slice(0, 2_000),
         );
       }
       const u = objectOf(json.usage);

@@ -160,8 +160,8 @@ export interface SegmentChunkerOptions {
   readonly maxChars: number;
   /**
    * Longest span of positions one chunk may cover (`end - start`, in the
-   * segments' unit), so a chunk of a recording is at most this many seconds.
-   * Omitted: no cap but `maxChars`.
+   * segments' unit): seconds of a recording, say. A segment that alone covers
+   * more is kept whole. Omitted: no cap but `maxChars`.
    */
   readonly maxSpan?: number;
 }

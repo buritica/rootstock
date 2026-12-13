@@ -71,6 +71,7 @@ export interface RecallReport extends RecallSummary, Unanswerable {
   readonly set: string;
   readonly setHash: string;
   readonly ks: readonly number[];
+  readonly anchorTolerance: number;
   /** The same summary per question language (`-` for none). */
   readonly byLang: Readonly<Record<string, RecallSummary>>;
   readonly outcomes: readonly QuestionOutcome[];
@@ -150,6 +151,7 @@ export async function runRecall(
     set: set.name,
     setHash: questionSetHash(set),
     ks,
+    anchorTolerance: tolerance,
     ...summarize(outcomes),
     unanswerable: set.questions.filter((q) => q.answerable === false).map((q) => q.id),
     byLang: perLanguage(outcomes, summarize),
@@ -172,10 +174,13 @@ export interface RecallComparison {
 /**
  * A/B between two runs of the same question set (raw search against a
  * graph search, say): deltas at `k` and the questions that moved. Refuses
- * runs over different sets.
+ * runs that cannot be compared: different sets, largest cut-offs (a deeper
+ * run finds more) or anchor tolerances.
  */
 export function compareRecall(a: RecallReport, b: RecallReport, k = 3): RecallComparison {
   if (a.setHash !== b.setHash) throw new Error("compareRecall: the runs used different sets");
+  if (a.ks.at(-1) !== b.ks.at(-1) || a.anchorTolerance !== b.anchorTolerance)
+    throw new Error("compareRecall: the runs used different depths or anchor tolerances");
   if (!a.ks.includes(k) || !b.ks.includes(k)) throw new Error(`compareRecall: k=${k} not in both`);
   const rankOf = new Map(b.outcomes.map((o) => [o.id, o.rank]));
   const better: string[] = [];

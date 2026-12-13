@@ -6,7 +6,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { openTestTransactor } from "../../src/db/transactor.pg-support.ts";
 import { hitsToRanked, parseQuestionSet, runRecall } from "../../src/eval/index.ts";
-import { embedChunks, recutChunks, segmentChunker } from "../../src/graph/index.ts";
+import {
+  embedChunks,
+  paragraphChunker,
+  recutChunks,
+  segmentChunker,
+  writeChunks,
+} from "../../src/graph/index.ts";
 import { hashEmbedder } from "../../src/graph/testing.ts";
 import { openAiEmbedder } from "../../src/llm/index.ts";
 import {
@@ -180,8 +186,14 @@ describe("a timed multilingual corpus", () => {
 
   test("a chunker bump re-cuts every set; only moved text re-embeds", async () => {
     const finer = segmentChunker({ maxChars: 200, maxSpan: 180 });
-    // Segments are not stored: the default refuses to cut anchored sets without them.
-    await expect(recutChunks(tx, c.spec, finer, { limit: 100 })).rejects.toThrow(/anchored chunks/);
+    // Segments are not stored: the default refuses a set that was cut with them.
+    await expect(recutChunks(tx, c.spec, finer, { limit: 100 })).rejects.toThrow(/give input/);
+    // Skipped entities stay stale; `after` goes on past them.
+    const skip = { limit: 4, input: async () => null };
+    const first = await recutChunks(tx, c.spec, finer, skip);
+    expect(first).toMatchObject({ candidates: 4, rewritten: 0, skipped: 4 });
+    const rest = await recutChunks(tx, c.spec, finer, { ...skip, after: first.last as string });
+    expect(rest.candidates).toBe(2);
     const bySlug = new Map(TALKS.map((t) => [t.id.replace(/[^a-z0-9]+/gi, "-").toLowerCase(), t]));
     const r = await recutChunks(tx, c.spec, finer, {
       limit: 100,
@@ -190,7 +202,7 @@ describe("a timed multilingual corpus", () => {
         return t ? { body: t.text, segments: segmentsOf(t), lang: t.language } : null;
       },
     });
-    expect(r).toEqual({ candidates: 6, rewritten: 6, skipped: 0 });
+    expect(r).toMatchObject({ candidates: 6, rewritten: 6, skipped: 0 });
     expect((await recutChunks(tx, c.spec, finer, { limit: 100 })).candidates).toBe(0);
     const [n] = await tx.sql.unsafe<{ chunks: number; stale: number }>(
       `SELECT count(*)::int AS chunks,
@@ -202,5 +214,22 @@ describe("a timed multilingual corpus", () => {
     expect(again.candidates).toBeGreaterThan(0);
     // Chunks whose text did not move kept their vectors.
     expect(again.candidates).toBeLessThan(n?.chunks as number);
+  });
+
+  test("without input, a re-cut takes the stored body only when the set was cut from it", async () => {
+    const [e] = await tx.sql.unsafe<{ id: string; body: string }>(
+      `SELECT id, body FROM ${T("entities")} ORDER BY id LIMIT 1`,
+    );
+    const { id, body } = e as { id: string; body: string };
+    const chunksOf = () =>
+      tx.sql.unsafe(`SELECT text FROM ${T("chunks")} WHERE entity_id = $1 ORDER BY idx`, [id]);
+    const one = { limit: 1 };
+    const old = paragraphChunker(150);
+    await tx.begin((t) => writeChunks(t, c.spec, id, "Another text.", old, { lang: "en" }));
+    await expect(recutChunks(tx, c.spec, paragraphChunker(160), one)).rejects.toThrow(/give input/);
+    expect(await chunksOf()).toHaveLength(1);
+    await tx.begin((t) => writeChunks(t, c.spec, id, body, old, { lang: "en" }));
+    const r = await recutChunks(tx, c.spec, paragraphChunker(160), one);
+    expect(r).toEqual({ candidates: 1, rewritten: 1, skipped: 0, last: id });
   });
 });

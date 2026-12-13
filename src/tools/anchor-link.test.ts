@@ -35,6 +35,10 @@ describe("anchor links", () => {
       "https://v.example/show%2Fabc%201?t=59-120",
     );
     expect(templateLink("{url}&t={start}s")(cite(null), a)).toBeNull();
+    // Nothing in the source's URL is a pattern or a placeholder, and its fragment goes.
+    expect(
+      templateLink("{url}&t={start}s")(cite("https://v.example/w?a=$$b$&c={start}#x"), a),
+    ).toBe("https://v.example/w?a=$$b$&c={start}&t=59s");
   });
   test("a passage no citation answers for keeps its anchor and gets no link", () => {
     const passage = { idx: 0, text: "t", charStart: 0, charEnd: 1, anchor: a };

@@ -25,18 +25,24 @@ export const pageLink: AnchorLink = (c, a) =>
 
 /**
  * A template: `{url}`, `{nativeId}`, `{start}` and `{end}` (whole units,
- * rounded down) are replaced, `{url}` and `{nativeId}` as they are, the
- * numbers as digits. `https://video.example/watch?v={nativeId}&t={start}s`.
+ * rounded down) are replaced: `{url}` as it is but for any `#fragment`,
+ * `{nativeId}` URL-encoded, the numbers as digits. `https://video.example/watch?v={nativeId}&t={start}s`.
  * Null when the template names `{url}` and the citation has none.
  */
 export function templateLink(template: string): AnchorLink {
   return (c, a) => {
     if (template.includes("{url}") && !c.url) return null;
-    return template
-      .replaceAll("{url}", c.url ?? "")
-      .replaceAll("{nativeId}", encodeURIComponent(c.nativeId))
-      .replaceAll("{start}", String(Math.floor(a.start)))
-      .replaceAll("{end}", String(Math.floor(a.end)));
+    const values: Record<string, string> = {
+      url: withoutFragment(c.url ?? ""),
+      nativeId: encodeURIComponent(c.nativeId),
+      start: String(Math.floor(a.start)),
+      end: String(Math.floor(a.end)),
+    };
+    // One pass with a function, so nothing inside a source-written URL is read as a pattern.
+    return template.replace(
+      /\{(url|nativeId|start|end)\}/g,
+      (_, name: string) => values[name] ?? "",
+    );
   };
 }
 

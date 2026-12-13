@@ -134,6 +134,10 @@ describe("compareRecall", () => {
     expect(() => compareRecall(a, a, 5)).toThrow("k=5 not in both");
     const other = await runRecall({ ...SET, name: "other" }, none, { ks: [3] });
     expect(() => compareRecall(a, other)).toThrow("different sets");
+    const deeper = await runRecall(SET, none, { ks: [3, 10] });
+    expect(() => compareRecall(a, deeper)).toThrow("different depths");
+    const looser = await runRecall(SET, none, { ks: [3], anchorTolerance: 5 });
+    expect(() => compareRecall(a, looser)).toThrow("different depths or anchor tolerances");
   });
   test("names the questions that moved", async () => {
     const a = await runRecall(SET, async (q) => RESULTS[q.id] ?? [], { ks: [3] });

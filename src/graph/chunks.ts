@@ -127,12 +127,15 @@ export interface RecutEntity {
 export interface RecutOptions {
   /** Most entities in one pass. */
   readonly limit: number;
+  /** Only entities whose id sorts after this one: the last pass's `last`, to go on past skipped ones. */
+  readonly after?: string;
   /**
    * What to cut an entity from: its body and extras, or null to skip it.
-   * Default: the stored body and the stored language, no segments. Segments
-   * are not stored, so an app whose documents have them must give this (it
-   * re-reads them from its source); the default refuses an entity whose
-   * chunks carry anchors rather than cut it without them.
+   * Default: the stored body and the stored language, no segments, refusing
+   * (it throws) an entity whose chunk set was cut from anything else, by its
+   * `doc_hash`. Segments are not stored, so an app whose documents have them
+   * must give this (it re-reads them from its source), as must one that
+   * chunks a text other than the entity's body.
    */
   readonly input?: (
     entity: RecutEntity,
@@ -145,6 +148,8 @@ export interface RecutReport {
   readonly rewritten: number;
   /** Entities `input` answered null for: still stale. */
   readonly skipped: number;
+  /** The last candidate's id, or null when there was none: the next pass's `after`. */
+  readonly last: string | null;
 }
 
 /**
@@ -166,23 +171,23 @@ export async function recutChunks(
   const E = table(spec, "entities");
   const C = table(spec, "chunks");
   const lang = spec.chunks?.language ? "c.lang" : "NULL::text";
-  const anchored = spec.chunks?.anchors ? "c.anchor_start IS NOT NULL" : "false";
   const stale = await db.sql.unsafe<{
     id: string;
     kind: string;
     slug: string;
     body: string | null;
     lang: string | null;
-    anchored: boolean;
+    doc_hash: string;
   }>(
     `SELECT e.id, e.kind, e.slug, e.body,
             (SELECT ${lang} FROM ${C} c WHERE c.entity_id = e.id ORDER BY c.idx LIMIT 1) AS lang,
-            EXISTS (SELECT 1 FROM ${C} c WHERE c.entity_id = e.id AND ${anchored}) AS anchored
+            (SELECT c.doc_hash FROM ${C} c WHERE c.entity_id = e.id ORDER BY c.idx LIMIT 1) AS doc_hash
        FROM ${E} e
       WHERE e.archived_at IS NULL
         AND EXISTS (SELECT 1 FROM ${C} c WHERE c.entity_id = e.id AND c.chunking <> $1)
+        AND ($3::uuid IS NULL OR e.id > $3::uuid)
       ORDER BY e.id LIMIT $2`,
-    [chunker.version, opts.limit],
+    [chunker.version, opts.limit, opts.after ?? null],
   );
   let rewritten = 0;
   let skipped = 0;
@@ -196,11 +201,12 @@ export async function recutChunks(
     };
     let source: ({ readonly body: string } & ChunkExtras) | null;
     if (opts.input) source = await opts.input(entity);
-    else if (row.anchored)
+    else if (row.body !== null && chunkSetHash(row.body, { lang: row.lang }) === row.doc_hash)
+      source = { body: row.body, lang: row.lang };
+    else
       throw new Error(
-        `recutChunks: ${row.kind}/${row.slug} has anchored chunks; give input to re-read its segments`,
+        `recutChunks: ${row.kind}/${row.slug} was not cut from its stored body alone; give input to re-read its body and segments`,
       );
-    else source = { body: row.body ?? "", lang: row.lang };
     if (!source) {
       skipped++;
       continue;
@@ -208,7 +214,7 @@ export async function recutChunks(
     const { body, ...extras } = source;
     if (await db.begin((tx) => writeChunks(tx, spec, row.id, body, chunker, extras))) rewritten++;
   }
-  return { candidates: stale.length, rewritten, skipped };
+  return { candidates: stale.length, rewritten, skipped, last: stale.at(-1)?.id ?? null };
 }
 
 export interface EmbedReport {

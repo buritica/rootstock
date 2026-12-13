@@ -26,13 +26,16 @@ Spanish and Portuguese, each paragraph with the second it starts at.
   entity cut by another version; a chunk whose text did not move keeps its
   vectors, so the next embed pass re-embeds only what changed. Segments are
   not stored, so `input` re-reads them from your source; without it the pass
-  refuses an anchored set rather than cut it blind.
+  refuses a set that was not cut from the stored body alone, rather than cut
+  it blind. An entity `input` answers null for stays stale: pass the report's
+  `last` back as `after` to go on past it.
 - **Evals.** `@buritica/rootstock/eval` reads a question set (each question
   names the records that answer it, `kind/slug` by default, optionally with an
   anchor range; `answerable: false` marks one the corpus should not answer),
   hashes it so the labels can be frozen, and runs tier-1 recall over any search
   function: hit@k, recall@k and MRR, overall and per language. `compareRecall`
-  is the A/B between two searches (raw against graph, say). `chatJudge` over
+  is the A/B between two searches (raw against graph, say); both runs need the
+  same set, largest k and anchor tolerance. `chatJudge` over
   `openAiChat` grades answers for an answer-level run; a paid judge run is the
   owner's call.
 

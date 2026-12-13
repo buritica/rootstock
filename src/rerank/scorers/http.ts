@@ -81,7 +81,7 @@ export function httpReranker(o: HttpRerankerOptions): Scorer {
     const scored = await stopOnFailure(caller, (signal) =>
       mapWithConcurrency(batches, concurrency, async (batch) => {
         signal.throwIfAborted();
-        return teiBatch(o, query, batch, signal);
+        return postBatch(o, query, batch, signal);
       }),
     );
     return scored.flat();
@@ -125,7 +125,7 @@ export function documentsScores(json: unknown, expected: number, from = 0): numb
   );
 }
 
-async function teiBatch(
+async function postBatch(
   o: HttpRerankerOptions,
   query: string,
   { from, candidates }: Batch,

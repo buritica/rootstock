@@ -289,7 +289,8 @@ skip. A holder in another language must produce the same bytes.
   range of the segments it overlaps (`anchor_start`, `anchor_end`), and with
   `language` each `tsv_<code>` stems only its own language's chunks (a chunk
   without one gets every language). Segments are not stored: a re-cut of an
-  anchored set re-reads them through `input`.
+  set cut with them re-reads them through `input`, and without one the pass
+  refuses a set its stored body alone did not make.
 - `embedChunks` embeds chunks that have no vector for the model or whose
   vector was made from other text, for active entities only, calls the model
   outside any transaction, and writes each vector only if the chunk still
