@@ -596,14 +596,14 @@ any answer holding ingested text carries `untrusted`; retrieval answers
 (search, read, neighborhood, context pack) carry all of it. A not-found is
 an `isError` answer, `{"error": "<kind>/<slug> not found"}` (serve's labeled
 error shape), with no envelope, and the call log records it as not ok.
-`serve`'s spent-budget answer is `isError: true` for a tool with an output schema (next release), so it needs no envelope. `content[0]` is
+`serve`'s spent-budget answer is `isError: true` for a tool with an output schema (0.33.0), so it needs no envelope. `content[0]` is
 always the whole answer as JSON text, and `structuredContent` the same
 object. Text values are never rewritten.
 
 **MCP spec.** Every tool declares an input and an output schema, returns
 structured content (and the same JSON as text), and carries annotations
 (read-only, not destructive, idempotent, closed world). Each call is logged
-by `serve`'s call log. Next release: the call log can keep a request's
+by `serve`'s call log. Since 0.33.0: the call log can keep a request's
 trace context and audit `_meta` (opt-in), resources and prompts are served
 only under a scope (`ToolScopes.resources` / `prompts`), listings included,
 and their reads are logged, skills come over MCP (SEP-2640) from rootstock's `packSkillFiles` and
