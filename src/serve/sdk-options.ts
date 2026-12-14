@@ -26,7 +26,7 @@ export interface CacheHintOptions {
   cacheHints?: CacheHints;
 }
 
-/** Listings five minutes, reads one: lists change only on deploy, and every entry is private. */
+/** What changes only on deploy five minutes, resource listings and reads one; every entry is private. */
 export const RECOMMENDED_CACHE_HINTS: CacheHints = Object.freeze({
   "tools/list": { ttlMs: 300_000 },
   "prompts/list": { ttlMs: 300_000 },

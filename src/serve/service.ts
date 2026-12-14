@@ -60,7 +60,7 @@ import {
   UNPARSABLE,
 } from "./protocol-era.ts";
 import { type CacheHintOptions, sdkServerOptions } from "./sdk-options.ts";
-import { attachSkills, type SkillOptions } from "./skills.ts";
+import { attachSkills, checkSkills, type SkillOptions } from "./skills.ts";
 import {
   type Caller,
   type Clock,
@@ -387,6 +387,7 @@ interface Entry {
 
 export function createMcpService(o: McpServiceOptions): McpService {
   validate(o);
+  checkSkills(o);
   const { clock, timers, toolScopes, hooks } = o;
   // A copy: the profile validate() checked is the one every request sees.
   const profile: ServeProfile = Object.freeze({ ...o.profile });

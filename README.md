@@ -17,7 +17,7 @@ bun add --exact @buritica/rootstock
 The office-document extractor needs its optional peers (`jszip`, `mammoth`,
 `unpdf`, 1.x or 2.x); nothing else pulls them in. `chunkedPdfReader` also needs `pdf-lib`,
 loaded on its first read, so an app that never calls it need not install it. `serve` needs the MCP SDK server
-(`@modelcontextprotocol/server >=2.4.0 <3`) and `zod ^4.5.4`; `serve/auth`
+(`@modelcontextprotocol/server >=2.4.0 <3`) and `zod ^4.5.4`, `tools` the same two; `serve/auth`
 also needs `better-auth`, `@better-auth/mcp` and `@better-auth/cimd`, each
 `>=1.7.17 <1.8`. All are optional peers, so the app's own copies are the ones
 that load; `serve` itself never loads Better Auth. An optional peer that is
@@ -71,7 +71,7 @@ main that are not released yet. `CHANGELOG.md` has what each release changed.
 | `source/drive` | v0.29.0 | The Google Drive connector on the source contract (`docs/target.md` §4): `createDriveClient` (every call a read, paced by your bucket, throttles waited and 5xx, timeouts and resets retried through `retry`'s envelope; the transport injected, `fetchTransport` or an app's own), a breadth-first folder walk with exclusions and skips that throws rather than report a partial listing, content for Google-native exports, plain text, PDF and OOXML (the extractor injected, `office-extract`'s functions) and model reads of text-less scans and figures (`vertexReader`; `pacedModelClient`, since v0.25.0, paces every model call through one bucket, waits out 429s and retries 5xx and timeouts, so a chunked scan no longer dies on one throttle), refusing a body over its caps rather than truncating it; Docs heading anchors and page ranges for parts (`anchoredPartUrls`, `partPageRanges`), and `driveConnector`: every file under its roots as one complete listing, hashed by `contentHashOf`; with `stamps` (v0.29.0, opt-in: a `DriveStampStore` the app keeps) a file that lists as it did at its last settled fetch carries that fetch's hash on its ref, so the runner counts it `unchanged` without downloading it, text-less scans (`scanTextless`) included |
 | `source/slack` | v0.22.0 | Slack on the source contract's building blocks (`docs/target.md` §4): `createSlackClient` (every call a read, paced by your bucket, a 429 or an `ok:false ratelimited` waited as long as Slack asks, 5xx and dropped connections retried through `retry`'s envelope, `ok:false` and 4xx refused at once as `SlackApiError`; the HTTP call, sleeper and timeout signal injected; `call`, `paginate`, `download` of a `url_private`, `fetchMessages` with thread fan-out, `canvasIds`, `canvasMeta`, `userNames`), `toMessage` (noise denylist, placeholders for threaded roots, NUL stripped, bad ts dropped, `dropAppIds`), `composeDayDigests` (one digest per channel per UTC day, ts floored, replies under the root's day, orphans labelled, speaker lines unforgeable; `blockSeparator`, `paragraphs` and `blankLines` are yours, and every day carries its blocks for an app that packs parts), `renderCanvasBody` (canvas markup to Markdown, closed vocabulary, loud on the unknown), `readSlackFile` (which shared files to read and the message they cite) and `readSlackEvent` (a verified Events API body to a channel-day or file pointer, never text) |
 | `source/push` | v0.24.0 | The holder's half of the push door, for a process that reads a source only it can reach: `createPushClient` (`pushRecords`, `pushManifest` with `emptied` and extra listing fields; the HTTP call and timeout signal injected; imports nothing else, so a holder whose own state is not Postgres can use it). It never throws: a failure is `unknown` (timed out, probably landed), `unreachable`, `refused` (with the app's status), `invalid` (a 2xx of the wrong shape) or `rejected` (over the ceilings, before sending). `batchRecords` splits a list inside the ceilings |
-| `serve` | next | An MCP server behind one `handle(req)`: `createMcpService` runs auth, Host/Origin checks, body limits, the refusal and serving buckets and a deadline in front of the SDK's entry, with every response byte that differs between servers named in a profile; one `registerTool` seam checks scopes, charges the per-tool buckets, concurrency groups and turn budget, and records every call; `installSeams` does the same for a stdio server; liveness, cached readiness probes and a draining shutdown; `serveSlice` for config; `instructions` (v0.30.0), the server's MCP instructions, size-checked and returned to clients of both protocol eras; next: a default-deny gate on every request but `tools/call`, so resources, prompts and skills reach only callers holding the scope `ToolScopes.resources` (URI prefix) or `ToolScopes.prompts` gives them (a denial answers like a missing entry, reads are recorded, unknown methods refused); skills over MCP (SEP-2640): `loadServeSkills` merges rootstock's and the app's skill folders into one catalog, served through `createMcpService({ skills })`; `cacheHints` (`ttlMs`, always private; `RECOMMENDED_CACHE_HINTS`); `registerFeedbackTool` with a store the app picks; `instructions` functions get the caller; the call record can keep `_meta` audit and trace keys (`keepRequestMeta`) |
+| `serve` | next | An MCP server behind one `handle(req)`: `createMcpService` runs auth, Host/Origin checks, body limits, the refusal and serving buckets and a deadline in front of the SDK's entry, with every response byte that differs between servers named in a profile; one `registerTool` seam checks scopes, charges the per-tool buckets, concurrency groups and turn budget, and records every call; `installSeams` does the same for a stdio server; liveness, cached readiness probes and a draining shutdown; `serveSlice` for config; `instructions` (v0.30.0), the server's MCP instructions, size-checked and returned to clients of both protocol eras; next: a default-deny gate on every request but `tools/call`, so resources, prompts and skills reach only callers holding the scope `ToolScopes.resources` (URI prefix) or `ToolScopes.prompts` gives them (listings drop what the caller may not read, a denial answers like a missing entry, reads are recorded, unknown methods refused); skills over MCP (SEP-2640): `loadServeSkills` merges rootstock's and the app's skill folders into one catalog, served through `createMcpService({ skills })`; `cacheHints` (`ttlMs`, always private; `RECOMMENDED_CACHE_HINTS`); `registerFeedbackTool` with a store the app picks; `instructions` functions get the caller; the call record can keep `_meta` audit and trace keys (`keepRequestMeta`) |
 | `serve/auth` | v0.17.0 | `defineAuth`: one Better Auth instance as an MCP OAuth resource server (JWT, the MCP and CIMD plugins, magic link or Google sign-in, listed redirects, its rate limiter always on), the routes `serve` mounts, `verify` for the MCP path and `assertStoreReady` for startup |
 | `severity` | v0.29.0 | `eventSeverity(event)` and `ERROR_EVENTS`: the log level of a rootstock event, for a sink that ships to a backend with severities. Loads no package (not the MCP SDK); `serve` and `usage` still re-export both |
 | `tools` | next | The default MCP tool pack and its one result envelope (`docs/target.md` §7), with five levels an app extends it at; envelope builders (`shapeCitations`, `untrusted`, `emptyEnvelope`) for tools an app owns (v0.26.0); whole documents (v0.28.0): `read` pages a long body by `offset`, and with `PackDeps.documents` set `search` hands back short results whole and the top N in full within a budget; since v0.29.0, an untrusted path whose top-level key the answer lacks is a violation, and an extra search leg named `citations` is refused; `poolExtraLeg` (v0.30.0) serves the pooling leg, or any leg over `GraphLegInput`, as one of search's extra legs; the answer contract (v0.30.0, opt-in): `answerContract` renders one versioned text on how to answer from the results, and `contractInstructions` serves it as `serve`'s `instructions` to clients that do not declare it; optional `guidance` on an answer and `sourceDate` on a citation (v0.30.0); search paging with a capped count, and filters by surface, date or your own SQL predicate (v0.30.0, opt-in); v0.31.0: `PackDeps.anchorLink` adds a deep `link` to every anchored passage (`mediaFragmentLink`, `pageLink`, `templateLink("{url}&t={start}s")` or your own), and `PackDeps.anchorTemplate` links each hit with its own document's stored template (token names configurable, e.g. `{start_s}`); next: `envelopeOutputSchema` and `envelopeResult` give an app's own tools the pack's structured output (same text, plus `structuredContent`), and `packSkillFiles` is rootstock's own skill for the pack, written from the tools it registered |
@@ -779,7 +779,11 @@ process.on("SIGTERM", async () => {
   SDK's output-validation error, and a `ProtocolError` the handler throws,
   whose message reaches the client as written (including one a proxy tool
   rethrows from an upstream MCP server). An `aroundCall` hook
-  sees the result the client gets. Added in 0.13.0 (required).
+  sees the result the client gets. Added in 0.13.0 (required). Next: a
+  resource, prompt, listing or completion callback's throw follows the same
+  setting, answering "Internal error"; a read's record keeps the message, and
+  a throw nobody records is logged as `serve.request_threw` {method,
+  errorClass, message}.
 - **A request with no usable URL is refused, not a 500.** Bun hands `fetch`
   a bare path when it cannot build an absolute URL: HTTP/1.0 with no Host,
   or a Host that does not parse (HTTP/1.1 without Host gets Bun's own 400).
@@ -819,6 +823,7 @@ process.on("SIGTERM", async () => {
   also from `serve` or `usage`, 0.17.0) answers `"error"`
   for `ERROR_EVENTS` (a lost answer, record or send: `serve.request_failed`,
   `serve.uncaught`, `serve.auth_threw`, `serve.tool_threw`,
+  `serve.request_threw` (next),
   `serve.instructions_failed` (v0.30.0),
   `usage.sink_failed`, `usage.call_log_failed`, `usage.call_log_dropped`,
   `usage.call_log_prune_failed`, `usage.spend_record_failed`,
@@ -861,6 +866,41 @@ process.on("SIGTERM", async () => {
   each call a `currentCall()` handle (`setResultIds`, `meter`,
   `assertWithinSpend`) whose record reaches every sink once the call ends.
   A stdio server builds its own `McpServer` and calls `installSeams`.
+- **Resources, prompts and skills need a scope** (next). Nothing but a tool
+  is served until `defineToolScopes` says who may read it: `resources` maps a
+  URI prefix (ending in "/", or a bare scheme) to a scope, the longest prefix
+  winning, and `prompts` maps a prompt's name. What a caller may not read is
+  missing from every listing and answers like an entry that does not exist.
+  An entry no prefix covers is removed and logged once as
+  `serve.resource_unscoped`. Skills are files under `skill://`:
+
+  ```ts
+  const toolScopes = defineToolScopes({
+    id: "notes",
+    tools: { echo: "mcp:tools", feedback: "mcp:tools" },
+    implies: { "mcp:tools": ["mcp:tools"], hr: ["hr"] },
+    resources: { "skill://": "mcp:tools", "notes://app/": "mcp:tools", "notes://app/hr/": "hr" },
+    prompts: { summarize: "mcp:tools" },
+  });
+  const skills = await loadServeSkills(
+    [packSkillFiles({ prefix: "notes", tools: ["search", "read"] }), appSkillFiles],
+    { log },
+  );
+  createMcpService({
+    ...rest,
+    toolScopes,
+    skills,
+    cacheHints: RECOMMENDED_CACHE_HINTS,
+    registerTools(server) {
+      registerFeedbackTool(server, { store: postgresFeedbackStore({ sql }) });
+    },
+  });
+  ```
+
+  Reads land in the call log beside tool calls (`resource:<name>`,
+  `prompt:<name>`, `skills/get`, `resources/directory/read`), so a query that
+  counts tool calls must leave those names out. They are not charged to the
+  per-tool buckets or the turn budget.
 - **Auth routes are served for you.** With `auth`, the profile's
   `authPrefixes` (the well-known metadata and Better Auth's API, `/jwks`
   unmetered), `/login`, `/consent` and the assets go to the auth layer, and
@@ -927,9 +967,9 @@ process.on("SIGTERM", async () => {
   database error render with `status: null`, so the counters stay, and
   pair the rule with `absent(..._retention_overdue)`. A consumer without
   Prometheus runs the status from a scheduled check instead. Added in
-  0.16.0. Both
-  rootstock migrations (`mcp_calls`,
-  `spend`) are additive and run with rootstock's own (`applyRootstockMigrations`
+  0.16.0. The
+  rootstock migrations behind `usage` (`mcp_calls`, `spend` and, next,
+  `mcp_feedback`) are additive and run with rootstock's own (`applyRootstockMigrations`
   or `migrateCli`).
 - **The spend ceiling is checked only where you ask.** `createSpendCeiling`
   charges what each call meters; a tool calls `assertWithinSpend()` before

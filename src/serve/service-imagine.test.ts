@@ -15,7 +15,7 @@ import {
   TRANSPORT_TEXT,
 } from "./service.test-support.ts";
 import type { McpServiceOptions } from "./service.ts";
-import type { CallSink, ServeProfile, UsageWiring } from "./types.ts";
+import { type CallSink, defineToolScopes, type ServeProfile, type UsageWiring } from "./types.ts";
 
 const both = { bearer: true, oauth: true };
 const withAuth = (
@@ -213,6 +213,53 @@ describe("the deadline's edges", () => {
     gate.resolve();
     expect(await settle(done, time)).toMatchObject({ drained: true });
     expect(rowsAtPoolEnd).toBe(1);
+  });
+
+  test("a resource read past the deadline records DeadlineExceeded and holds shutdown like a tool call", async () => {
+    const gate = signal();
+    const started = signal();
+    const { service, time, records } = withAuth(TRANSPORT_EMPTY, {
+      toolScopes: defineToolScopes({
+        id: "reads",
+        tools: {},
+        implies: { "mcp:tools": ["mcp:tools"] },
+        resources: { "docs://h/": "mcp:tools" },
+      }),
+      registerTools: (server: McpServer) => {
+        server.registerResource("slow", "docs://h/slow", {}, async (uri) => {
+          started.resolve();
+          await gate.promise;
+          return { contents: [{ uri: uri.href, text: "late" }] };
+        });
+      },
+    });
+    const body = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "resources/read",
+      params: { uri: "docs://h/slow" },
+    };
+    const res = service.handle(mcpRequest(body, { token: "good:u" }), {});
+    await started.promise;
+    time.advance(1_000);
+    expect((await res)?.status).toBe(500);
+    let rowsAtPoolEnd = -1;
+    const done = service.shutdown({
+      signal: "SIGTERM",
+      server: { stop: () => {}, pending: () => 0 },
+      endPool: async () => {
+        rowsAtPoolEnd = records.length;
+      },
+    });
+    await until(() => time.pending() > 0);
+    gate.resolve();
+    expect(await settle(done, time)).toMatchObject({ drained: true });
+    expect(rowsAtPoolEnd).toBe(1);
+    expect(records[0]).toMatchObject({
+      tool: "resource:slow",
+      ok: false,
+      errorClass: "DeadlineExceeded",
+    });
   });
 
   test("an orphan still running when the drain window closes: drained is false", async () => {

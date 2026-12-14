@@ -14,8 +14,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { type McpServer, ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
 import { isRecord, safeHook } from "../internal/slice.ts";
-import { className, configError, safeLog } from "./errors.ts";
-import { installGate, requestMetaOf, withSeamExtra } from "./gate.ts";
+import { className, clientFacing, configError, errorMessage, safeLog } from "./errors.ts";
+import { installGate, requestMetaOf, seamFault, withSeamExtra } from "./gate.ts";
 import {
   type BucketLimits,
   createConcurrencyLimiter,
@@ -336,13 +336,6 @@ export function checkToolThrow(fn: string, value: unknown): void {
   }
 }
 
-/** rootstock's own refusals thrown from inside a handler (the spend ceiling) carry this mark. */
-const CLIENT_FACING = Symbol.for("rootstock.clientFacing");
-const clientFacing = (err: unknown): boolean =>
-  typeof err === "object" &&
-  err !== null &&
-  (err as Record<symbol, unknown>)[CLIENT_FACING] === true;
-
 /** The labeled-error envelope: one JSON text block `{"error": text}`, `isError: true`. */
 function labeledError(text: string) {
   return {
@@ -369,14 +362,6 @@ function rejectionClass(text: string, tool: string): "UnknownTool" | "RejectedBe
   return text === `Tool ${tool} not found` ? "UnknownTool" : "RejectedBeforeHandler";
 }
 
-function errorMessage(err: unknown): string | null {
-  try {
-    return err instanceof Error ? err.message : String(err);
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Installs both seams. Call it before the first `registerTool`: a server that
  * already has a `tools/call` handler throws ERR_ROOTSTOCK_SERVE_CONFIG.
@@ -387,16 +372,13 @@ export function installSeams(server: McpServer, o: InstallSeamsOptions): void {
   installSeamsWith(server, o, { timedOut: () => false });
 }
 
-/** The generic answer to a throw out of rootstock's own seam: never its message. */
-const seamFault = () => new ProtocolError(ProtocolErrorCode.InternalError, "Internal error");
-
 /** installSeams plus the per-request deadline flag the service owns (internal). */
 export function installSeamsWith(
   server: McpServer,
   o: InstallSeamsOptions,
   extra: {
     timedOut: () => boolean;
-    /** Sees each tool call's promise as it starts (the service tracks calls past a deadline). */
+    /** Sees each tool call's and each gated read's promise as it starts (the service tracks calls past a deadline). */
     onCall?: (call: Promise<unknown>) => void;
   },
 ): void {
@@ -505,10 +487,14 @@ export function installSeamsWith(
     toolScopes,
     caller,
     clock,
-    log,
+    log: o.log,
     record: (r) => handOut(r),
     wiring: usage,
     ctx,
+    genericThrow,
+    classOf,
+    timedOut: extra.timedOut,
+    onCall: extra.onCall,
   });
 
   /** Hands one record to every sink; a sink that throws or rejects is logged, never felt by the call. */
@@ -546,11 +532,12 @@ export function installSeamsWith(
     }
     // Every other method is default-deny: pass-through only when known to
     // read nothing a scope guards; the readers check the caller first.
-    const at = rest.length - 1;
+    // The SDK takes (method, handler) or (method, {params}, handler): the
+    // first handler is given the request, the second its params.
+    const paramsForm = typeof rest[0] !== "function";
+    const at = paramsForm ? 1 : 0;
     const inner = rest[at];
     if (typeof inner !== "function") return setRequestHandler(method, ...rest);
-    // Core handlers take the request; extension handlers ({params} schema form) take its params.
-    const paramsForm = rest.length === 2;
     rest[at] = gate.wrap(
       method,
       inner as (input: unknown, reqCtx: unknown) => Promise<unknown>,

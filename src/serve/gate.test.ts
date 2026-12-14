@@ -234,23 +234,45 @@ for (const profile of [TRANSPORT_EMPTY, TRANSPORT_TEXT, HANDLER_JSON]) {
 }
 
 describe("registration and config", () => {
-  test("an unknown method is refused (MethodNotFound) and logged once", async () => {
+  test("an unknown method is refused (MethodNotFound) and logged once, however many servers are built", async () => {
     const lines: string[] = [];
-    const gate = installGate(new McpServer({ name: "t", version: "0" }), {
+    const options = {
       toolScopes: SCOPES,
-      caller: { name: "app", kind: "bearer", scopes: new Set(ALL) },
+      caller: { name: "app", kind: "bearer" as const, scopes: new Set(ALL) },
       clock: { now: () => 0, monotonic: () => 0 },
-      log: (e) => lines.push(e),
+      log: (e: string) => void lines.push(e),
       record: () => {},
       wiring: null,
       ctx: {} as never,
-    });
-    const peek = gate.wrap("custom/peek", async () => ({ peek: true }), false);
-    await expect(peek({}, {})).rejects.toThrow("Method not found");
-    await expect(peek({}, {})).rejects.toThrow("Method not found");
+      genericThrow: true,
+      classOf: () => "Error",
+      timedOut: () => false,
+    };
+    for (let i = 0; i < 3; i++) {
+      const gate = installGate(new McpServer({ name: "t", version: "0" }), options);
+      const peek = gate.wrap("custom/peek", async () => ({ peek: true }), false);
+      await expect(peek({}, {})).rejects.toThrow("Method not found");
+    }
     expect(lines).toEqual(["serve.method_refused"]);
+    const gate = installGate(new McpServer({ name: "t", version: "0" }), options);
     const listing = async () => ({ ok: true });
     expect(gate.wrap("tools/list", listing, false)).toBe(listing);
+  });
+
+  test("a handler followed by undefined is still gated", async () => {
+    const s = build(["mcp:tools"], TRANSPORT_TEXT, {
+      skills: undefined,
+      registerTools: (server) => {
+        registerSynthetic(server);
+        server.server.registerCapabilities({ resources: {} });
+        const set = server.server.setRequestHandler.bind(server.server) as (
+          ...a: unknown[]
+        ) => unknown;
+        set("resources/read", async () => ({ contents: [{ uri: "x:y", text: "raw" }] }), undefined);
+      },
+    });
+    const r = await rpc(s, "2025", "resources/read", { uri: "docs://h/private/7" });
+    expect(r.error?.message).toBe("Resource not found: docs://h/private/7");
   });
 
   test("a resource prefix must end in / or be a bare scheme", () => {
@@ -261,6 +283,14 @@ describe("registration and config", () => {
     expect(() => defineToolScopes({ ...base, resources: { "docs://h/pub/": "nope" } })).toThrow(
       /implies does not declare/,
     );
+    for (const escaped of ["docs://h/%70ub/", "docs://h/a%2Fb/"]) {
+      expect(() => defineToolScopes({ ...base, resources: { [escaped]: "s" } })).toThrow(
+        /needless percent-escapes/,
+      );
+    }
+    expect(
+      defineToolScopes({ ...base, resources: { "docs://h/my docs/": "s" } }).resources,
+    ).toEqual({ "docs://h/my%20docs/": "s" });
     expect(defineToolScopes({ ...base, resources: { "SKILL://": "s" } }).resources).toEqual({
       "skill://": "s",
     });
@@ -366,7 +396,202 @@ describe("registration and config", () => {
   });
 });
 
+// A caller on a broad prefix must see nothing of a narrower one, through any
+// method and any spelling of the URI.
+describe("a narrower prefix under a broader one", () => {
+  const NESTED = defineToolScopes({
+    id: "nested",
+    tools: {},
+    implies: { staff: ["staff"], hr: ["hr"] },
+    resources: {
+      "docs://h/": "staff",
+      "docs://h/priv/": "hr",
+      "skill://": "staff",
+      "skill://secret/": "hr",
+    },
+    prompts: { p: "staff" },
+  });
+  const skillText = (name: string) =>
+    `---\nname: ${name}\ndescription: About ${name}.\n---\n\nUse ${name}.\n`;
+  const nested = async (
+    scopes: string[],
+    profile: ServeProfile = TRANSPORT_TEXT,
+    over: Parameters<typeof makeService>[0] = {},
+  ) =>
+    build(scopes, profile, {
+      toolScopes: NESTED,
+      skills: await loadServeSkills(
+        [
+          memorySkillFiles({
+            "open/SKILL.md": skillText("open"),
+            "secret/SKILL.md": skillText("secret"),
+          }),
+        ],
+        { log: () => {} },
+      ),
+      registerTools: (server) => {
+        const list = async () => ({
+          resources: [
+            { uri: "docs://h/x", name: "x" },
+            { uri: "docs://h/priv/plan", name: "layoffs" },
+          ],
+        });
+        server.registerResource(
+          "docs",
+          new ResourceTemplate("docs://h/{+path}", { list }),
+          {},
+          async (uri, { path }) => {
+            if (path === "boom") throw new Error("pg: relation secret_table");
+            return { contents: [{ uri: uri.href, text: `body of ${path}` }] };
+          },
+        );
+        server.registerPrompt("p", {}, () => {
+          throw new TypeError("pg: prompt table");
+        });
+      },
+      ...over,
+    });
+
+  for (const era of ERAS) {
+    test(`listings and directories show only what the caller may read (${era})`, async () => {
+      const staff = await nested(["staff"]);
+      const both = await nested(["staff", "hr"]);
+      const uris = async (s: typeof staff, method: string, field: string, params = {}) =>
+        ((await rpc(s, era, method, params)).result as Record<string, { uri: string }[]>)[
+          field
+        ]?.map((e) => e.uri);
+      expect(await uris(staff, "resources/list", "resources")).toEqual([
+        "skill://open/SKILL.md",
+        "docs://h/x",
+      ]);
+      expect(await uris(staff, "skills/list", "skills")).toEqual(["skill://open/SKILL.md"]);
+      expect(await uris(both, "resources/list", "resources")).toContain("docs://h/priv/plan");
+      expect(await uris(both, "skills/list", "skills")).toContain("skill://secret/SKILL.md");
+      expect(
+        await uris(both, "resources/directory/read", "resources", { uri: "skill://secret" }),
+      ).toEqual(["skill://secret/SKILL.md"]);
+    });
+  }
+
+  test("a denied skill or directory, with or without the final slash, answers like a missing one", async () => {
+    const s = await nested(["staff"]);
+    for (const [method, uri, missing] of [
+      ["skills/get", "skill://secret/SKILL.md", "skill://absent/SKILL.md"],
+      ["resources/directory/read", "skill://secret", "skill://absent"],
+    ] as const) {
+      const denied = await rpc(s, "2025", method, { uri });
+      const absent = await rpc(s, "2025", method, { uri: missing });
+      expect(absent.error?.message).toContain(missing);
+      expect(JSON.stringify(denied).replaceAll(uri, missing)).toBe(JSON.stringify(absent));
+    }
+  });
+
+  test("an escaped spelling needs the narrower scope too; an ordinary escape does not", async () => {
+    const staff = await nested(["staff"]);
+    const both = await nested(["staff", "hr"]);
+    const read = async (s: typeof staff, uri: string) => rpc(s, "2025", "resources/read", { uri });
+    for (const uri of [
+      "docs://h/%70riv/plan",
+      "docs://h/%2570riv/plan",
+      "docs://h/a%2F..%2Fpriv/plan",
+      "docs://h/a%3F%2F..%2F..%2Fpriv/plan",
+      `docs://h/%${"25".repeat(20)}70riv/plan`,
+    ]) {
+      expect((await read(staff, uri)).error?.message).toBe(`Resource not found: ${uri}`);
+    }
+    expect((await read(both, "docs://h/%70riv/plan")).result).toBeDefined();
+    for (const uri of ["docs://h/100%25", "docs://h/a%20b%2Fc", "docs://h/%C3%A9%FF", "docs://h/%"])
+      expect((await read(staff, uri)).result).toBeDefined();
+  });
+
+  test("a resource or prompt throw is masked under generic, sent under message, recorded either way", async () => {
+    for (const toolThrow of ["generic", "message"] as const) {
+      const s = await nested(["staff"], { ...TRANSPORT_TEXT, toolThrow });
+      const read = await rpc(s, "2025", "resources/read", { uri: "docs://h/boom" });
+      const prompt = await rpc(s, "2025", "prompts/get", { name: "p" });
+      const generic = toolThrow === "generic";
+      expect(read.error?.message).toBe(generic ? "Internal error" : "pg: relation secret_table");
+      expect(prompt.error?.message).toBe(generic ? "Internal error" : "pg: prompt table");
+      expect(s.records.map((r) => [r.tool, r.stage, r.ok, r.errorMessage])).toEqual([
+        ["resource:docs", "handler", false, "pg: relation secret_table"],
+        ["prompt:p", "handler", false, "pg: prompt table"],
+      ]);
+    }
+  });
+
+  test("a masked throw nobody records is logged: a listing, and a read with no sink", async () => {
+    const s = await nested(
+      ["staff"],
+      { ...TRANSPORT_TEXT, toolThrow: "generic" },
+      {
+        usage: null,
+        registerTools: (server) => {
+          const fail = async () => {
+            throw new Error("pg: down");
+          };
+          server.registerResource(
+            "docs",
+            new ResourceTemplate("docs://h/{id}", { list: fail }),
+            {},
+            fail,
+          );
+        },
+      },
+    );
+    for (const [method, params] of [
+      ["resources/list", {}],
+      ["resources/read", { uri: "docs://h/1" }],
+    ] as const)
+      expect((await rpc(s, "2025", method, params)).error?.message).toBe("Internal error");
+    expect(s.log.lines.filter(([e]) => e === "serve.request_threw").map(([, f]) => f)).toEqual([
+      { method: "resources/list", errorClass: "Error", message: "pg: down" },
+      { method: "resource:docs", errorClass: "Error", message: "pg: down" },
+    ]);
+  });
+
+  test("an app's error class named like a denial is still a handler error", async () => {
+    class AccessDenied extends Error {
+      override name = "AccessDenied";
+    }
+    const s = await nested(["staff"], TRANSPORT_TEXT, {
+      registerTools: (server) => {
+        server.registerResource("docs", "docs://h/1", {}, async () => {
+          throw new AccessDenied("upstream");
+        });
+      },
+    });
+    await rpc(s, "2025", "resources/read", { uri: "docs://h/1" });
+    expect(s.records.map((r) => [r.tool, r.stage])).toEqual([["resource:docs", "handler"]]);
+    expect(s.records[0]?.errorClass).not.toBe("ResourceDenied");
+  });
+
+  test("an unscoped entry is logged once per service, not once per request", async () => {
+    const s = build(ALL, TRANSPORT_TEXT);
+    for (let i = 0; i < 3; i++) await rpc(s, "2025", "tools/list");
+    const names = s.log.lines.filter(([e]) => e === "serve.resource_unscoped").map(([, f]) => f);
+    expect(names).toEqual([
+      { kind: "resource", name: "stray" },
+      { kind: "prompt", name: "unlisted" },
+    ]);
+  });
+});
+
 describe("skills config", () => {
+  test("a catalog no resource scope covers is refused at startup", () => {
+    const uncovered = defineToolScopes({ id: "x", tools: {}, implies: {} });
+    expect(() => build(ALL, TRANSPORT_TEXT, { toolScopes: uncovered })).toThrow(
+      /skills needs a scope for "skill:\/\/"/,
+    );
+  });
+
+  test("a file beside the skill folders of two layers is no collision", async () => {
+    const layer = (name: string, readme: string) =>
+      memorySkillFiles({ "README.md": readme, [`${name}/SKILL.md`]: "x" });
+    const merged = mergeSkillFiles([layer("a", "first"), layer("b", "second")]);
+    expect((await merged.list("")).map((e) => e.name).sort()).toEqual(["README.md", "a", "b"]);
+    expect(new TextDecoder().decode(await merged.read("README.md"))).toBe("first");
+  });
+
   const file = memorySkillFiles({ "research/SKILL.md": SKILL_MD });
   test("refuses no layers, a missing logger and a bad ttl; a prefix moves the base URI", async () => {
     const log = () => {};

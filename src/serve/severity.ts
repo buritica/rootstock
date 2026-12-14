@@ -18,6 +18,7 @@ export const ERROR_EVENTS: ReadonlySet<string> = readOnly(
     "serve.uncaught",
     "serve.auth_threw",
     "serve.tool_threw",
+    "serve.request_threw",
     "serve.instructions_failed",
     "usage.sink_failed",
     "usage.call_log_failed",

@@ -605,8 +605,8 @@ structured content (and the same JSON as text), and carries annotations
 (read-only, not destructive, idempotent, closed world). Each call is logged
 by `serve`'s call log. Next release: the call log can keep a request's
 trace context and audit `_meta` (opt-in), resources and prompts are served
-only under a scope (`ToolScopes.resources` / `prompts`) and their reads are
-logged, skills come over MCP (SEP-2640) from rootstock's `packSkillFiles` and
+only under a scope (`ToolScopes.resources` / `prompts`), listings included,
+and their reads are logged, skills come over MCP (SEP-2640) from rootstock's `packSkillFiles` and
 the app's own folders, an app's own tools get the same structured output
 through `envelopeOutputSchema` and `envelopeResult`, and a feedback tool
 writes to a store the app picks. Client-credentials machine auth with dynamic

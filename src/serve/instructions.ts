@@ -10,9 +10,9 @@ export interface InstructionOptions {
    * `server/discover`. Absent: none. A string is checked when the service is
    * built. A function is called per such request with the caller's headers
    * and (0.33.0) the caller, after auth, so text that names scoped tools or
-   * skills can leave them out for a caller who lacks the scope, and may answer undefined for none; a result that is too long
-   * or not a string, or a throw, sends none and logs
-   * `serve.instructions_failed`. The request is served either way.
+   * skills can leave them out for a caller who lacks the scope. It may answer
+   * undefined for none; a result that is too long or not a string, or a
+   * throw, sends none and logs `serve.instructions_failed`. The request is served either way.
    */
   instructions?: string | ((request: { headers: Headers; caller: Caller }) => string | undefined);
   /**

@@ -7,7 +7,13 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import type { SkillCatalog, SkillFiles } from "@modelcontextprotocol/server/ext/skills";
 import { SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
 import { configError } from "./errors.ts";
-import { type Caller, canReadResource, type LogEvent, type ToolScopes } from "./types.ts";
+import {
+  type Caller,
+  canReadResource,
+  type LogEvent,
+  resourceScope,
+  type ToolScopes,
+} from "./types.ts";
 
 export type { SkillFiles } from "@modelcontextprotocol/server/ext/skills";
 export { memorySkillFiles } from "@modelcontextprotocol/server/ext/skills";
@@ -55,6 +61,8 @@ export function mergeSkillFiles(layers: readonly SkillFiles[]): SkillFiles {
     const map = new Map<string, SkillFiles>();
     for (const layer of layers) {
       for (const entry of await layer.list("")) {
+        // A file beside the skill folders (a README) is no skill: the first layer's is kept.
+        if (entry.kind !== "directory" && map.has(entry.name)) continue;
         if (map.has(entry.name)) {
           throw configError(
             "mergeSkillFiles",
@@ -76,7 +84,9 @@ export function mergeSkillFiles(layers: readonly SkillFiles[]): SkillFiles {
         // A walk starts here: re-index, so a reload sees each layer's current folders.
         owners = await indexLayers();
         const out = [];
-        for (const layer of layers) out.push(...(await layer.list("")));
+        for (const layer of layers) {
+          out.push(...(await layer.list("")).filter((e) => owners?.get(e.name) === layer));
+        }
         return out;
       }
       return (await ownerOf(split(dir))).list(dir);
@@ -115,6 +125,16 @@ export async function loadServeSkills(
   });
   const baseUri = o.prefix === undefined ? "skill://" : `skill://${o.prefix}/`;
   return Object.freeze({ catalog, baseUri });
+}
+
+/** Refuses skills nobody could read: no prefix of `toolScopes.resources` covers the catalog. */
+export function checkSkills(o: SkillOptions & { toolScopes: ToolScopes }): void {
+  if (o.skills === undefined || resourceScope(o.toolScopes, o.skills.baseUri) !== undefined) return;
+  throw configError(
+    "createMcpService",
+    `skills needs a scope for ${JSON.stringify(o.skills.baseUri)} in toolScopes.resources`,
+    Object.keys(o.toolScopes.resources ?? {}),
+  );
 }
 
 /**
