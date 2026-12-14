@@ -56,13 +56,11 @@ export {
   probePool,
   readiness,
 } from "./probes.ts";
+export { type CacheableMethod, type CacheHints, RECOMMENDED_CACHE_HINTS } from "./sdk-options.ts";
 export {
-  type CacheableMethod,
-  type CacheHints,
   createMcpService,
   type McpService,
   type McpServiceOptions,
-  RECOMMENDED_CACHE_HINTS,
 } from "./service.ts";
 export { ERROR_EVENTS, eventSeverity } from "./severity.ts";
 export {

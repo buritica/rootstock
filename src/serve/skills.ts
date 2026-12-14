@@ -3,10 +3,11 @@
 // built at startup from layers of skill folders (rootstock's own, the app's),
 // and attached to each request's server when the caller may read skills.
 
+import type { McpServer } from "@modelcontextprotocol/server";
 import type { SkillCatalog, SkillFiles } from "@modelcontextprotocol/server/ext/skills";
 import { SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
 import { configError } from "./errors.ts";
-import type { LogEvent } from "./types.ts";
+import { type Caller, canReadResource, type LogEvent, type ToolScopes } from "./types.ts";
 
 export type { SkillFiles } from "@modelcontextprotocol/server/ext/skills";
 export { memorySkillFiles } from "@modelcontextprotocol/server/ext/skills";
@@ -16,6 +17,15 @@ export interface ServeSkills {
   readonly catalog: SkillCatalog;
   /** The URI every skill file is served under (`skill://`, or `skill://<prefix>/`). */
   readonly baseUri: string;
+}
+
+export interface SkillOptions {
+  /**
+   * Skills over MCP (SEP-2640), from `loadServeSkills`: attached to each
+   * request's server, before `registerTools`, when the caller holds the scope
+   * `toolScopes.resources` gives the catalog's base URI. Absent: none (0.33.0).
+   */
+  skills?: ServeSkills;
 }
 
 export interface ServeSkillsOptions {
@@ -105,4 +115,19 @@ export async function loadServeSkills(
   });
   const baseUri = o.prefix === undefined ? "skill://" : `skill://${o.prefix}/`;
   return Object.freeze({ catalog, baseUri });
+}
+
+/**
+ * Attaches the catalog to one request's server when the caller may read it.
+ * Before the app's own registrations: there is one skills extension per
+ * server, and an app's registerResource must not take the skill:// template's
+ * place.
+ */
+export function attachSkills(
+  server: McpServer,
+  o: SkillOptions & { toolScopes: ToolScopes },
+  caller: Caller,
+): void {
+  if (o.skills !== undefined && canReadResource(o.toolScopes, caller, o.skills.baseUri))
+    o.skills.catalog.attach(server);
 }

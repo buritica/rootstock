@@ -8,6 +8,7 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { registerFeedbackTool } from "./feedback.ts";
 import { installGate, PASS_THROUGH, requestMetaOf, withSeamExtra } from "./gate.ts";
+import { sdkLogger } from "./sdk-options.ts";
 import {
   fakeAuth,
   HANDLER_JSON,
@@ -283,6 +284,15 @@ describe("registration and config", () => {
     );
     const line = s.log.lines.find(([e]) => e === "serve.sdk_warning");
     expect(String(line?.[1].message)).toContain("bad name");
+  });
+
+  test("a diagnostic's arguments become one capped text, whatever they are", () => {
+    const lines: unknown[] = [];
+    const loop: Record<string, unknown> = {};
+    loop.self = loop;
+    sdkLogger((_, f) => lines.push(f.message)).warn("a", new TypeError("b"), { c: 1 }, loop);
+    sdkLogger((_, f) => lines.push(f.message)).warn("x".repeat(600));
+    expect(lines).toEqual(['a TypeError: b {"c":1} (unprintable)', "x".repeat(500)]);
   });
 
   test("resources and prompts must be objects of declared scopes", () => {

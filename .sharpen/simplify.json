@@ -38,7 +38,7 @@
     },
     {
       "metric": "any_unknown",
-      "path": "src/serve/service.ts",
+      "path": "src/serve/sdk-options.ts",
       "reason": "cacheHints is checked at startup as untyped config, and the SDK's logger option hands its diagnostics over as unknown[]."
     },
     {
