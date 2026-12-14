@@ -11,6 +11,7 @@ test("usage exports exactly its surface", async () => {
     "errorClassOf",
     "eventSeverity",
     "postgresCallLog",
+    "postgresFeedbackStore",
     "postgresSpendStore",
     "prometheusToolMetrics",
     "renderCallLogMetrics",

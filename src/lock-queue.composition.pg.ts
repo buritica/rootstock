@@ -236,6 +236,7 @@ describe("lock and queue composed", () => {
     expect(tables.map((r) => r.t)).toEqual([
       "cursors",
       "mcp_calls",
+      "mcp_feedback",
       "quarantine",
       "run_locks",
       "runs",

@@ -59,9 +59,11 @@ import {
   parseBody,
   UNPARSABLE,
 } from "./protocol-era.ts";
+import type { ServeSkills } from "./skills.ts";
 import {
   type Caller,
   type Clock,
+  canReadResource,
   expandScopes,
   type LogEvent,
   type MethodAnswer,
@@ -115,6 +117,18 @@ export interface McpServiceOptions extends InstructionOptions {
    */
   resolveScopes?: (claims: Readonly<Record<string, unknown>>) => Promise<readonly string[]>;
   toolScopes: ToolScopes;
+  /**
+   * Skills over MCP (SEP-2640), from `loadServeSkills`: attached to each
+   * request's server, before `registerTools`, when the caller holds the scope
+   * `toolScopes.resources` gives the catalog's base URI. Absent: none (0.33.0).
+   */
+  skills?: ServeSkills;
+  /**
+   * `ttlMs` for the cacheable results of the 2026-07-28 revision, per method;
+   * always `cacheScope: "private"` (answers depend on the caller's token).
+   * Absent: the SDK's default, 0 (0.33.0). See `RECOMMENDED_CACHE_HINTS`.
+   */
+  cacheHints?: CacheHints;
   limits: Limits;
   usage: UsageWiring | null;
   hooks: ServeHooks;
@@ -127,6 +141,76 @@ export interface McpServiceOptions extends InstructionOptions {
    * A throwing logger loses its line, never the request.
    */
   log: LogEvent;
+}
+
+/** The methods whose 2026-07-28 results carry `ttlMs`; `server/discover` is left out on purpose (per-caller instructions). */
+export type CacheableMethod =
+  | "tools/list"
+  | "prompts/list"
+  | "resources/list"
+  | "resources/templates/list"
+  | "resources/read";
+
+export type CacheHints = Readonly<Partial<Record<CacheableMethod, { ttlMs: number }>>>;
+
+const CACHEABLE: readonly CacheableMethod[] = [
+  "tools/list",
+  "prompts/list",
+  "resources/list",
+  "resources/templates/list",
+  "resources/read",
+];
+
+/** Listings five minutes, reads one: lists change only on deploy, and every entry is private. */
+export const RECOMMENDED_CACHE_HINTS: CacheHints = Object.freeze({
+  "tools/list": { ttlMs: 300_000 },
+  "prompts/list": { ttlMs: 300_000 },
+  "resources/list": { ttlMs: 60_000 },
+  "resources/templates/list": { ttlMs: 300_000 },
+  "resources/read": { ttlMs: 60_000 },
+});
+
+/** The SDK's `cacheHints` for `hints`, every entry private; refuses an unknown method or a bad ttl. */
+function sdkCacheHints(
+  hints: CacheHints | undefined,
+): Partial<Record<CacheableMethod, { ttlMs: number; cacheScope: "private" }>> | undefined {
+  if (hints === undefined) return undefined;
+  if (typeof hints !== "object" || hints === null)
+    throw configError("createMcpService", "cacheHints must be an object", hints);
+  const out: Partial<Record<CacheableMethod, { ttlMs: number; cacheScope: "private" }>> = {};
+  for (const [method, hint] of Object.entries(hints)) {
+    if (!CACHEABLE.includes(method as CacheableMethod))
+      throw configError(
+        "createMcpService",
+        `cacheHints has no method ${JSON.stringify(method)}`,
+        CACHEABLE,
+      );
+    const ttlMs = (hint as { ttlMs?: unknown } | undefined)?.ttlMs;
+    if (!isNonNegativeInteger(ttlMs))
+      throw configError(
+        "createMcpService",
+        `cacheHints[${JSON.stringify(method)}].ttlMs must be an integer >= 0`,
+        ttlMs,
+      );
+    out[method as CacheableMethod] = { ttlMs, cacheScope: "private" };
+  }
+  return out;
+}
+
+/** The text of an SDK diagnostic's arguments, capped. */
+function sdkText(args: readonly unknown[]): string {
+  const parts = args.map((a) => {
+    try {
+      return a instanceof Error
+        ? `${a.name}: ${a.message}`
+        : typeof a === "string"
+          ? a
+          : JSON.stringify(a);
+    } catch {
+      return "(unprintable)";
+    }
+  });
+  return parts.join(" ").slice(0, 500);
 }
 
 export interface McpService {
@@ -396,6 +480,13 @@ export function createMcpService(o: McpServiceOptions): McpService {
     ),
   );
   const instructionsOf = instructionsFor(o, log);
+  const cacheHints = sdkCacheHints(o.cacheHints);
+  // SDK 2.5.0 server diagnostics: to the service's log (2.4.0 ignores the
+  // option). The HTTP handler keeps the SDK's default: its one diagnostic is
+  // a startup note on JSON responses, which would move every app's log goldens.
+  const sdkLogger = {
+    warn: (...args: unknown[]) => log("serve.sdk_warning", { message: sdkText(args) }),
+  };
   const limiter = (b: Limits["refusal"]): BucketLimiter | null =>
     b === null ? null : createBucketLimiter({ ...b, clock });
   const refusal = limiter(o.limits.refusal);
@@ -491,7 +582,11 @@ export function createMcpService(o: McpServiceOptions): McpService {
   const orphans = new Set<Promise<unknown>>();
 
   const buildServer = async (x: Exchange): Promise<McpServer> => {
-    const server = new McpServer(o.serverInfo, { instructions: x.instructions });
+    const server = new McpServer(o.serverInfo, {
+      instructions: x.instructions,
+      logger: sdkLogger,
+      ...(cacheHints === undefined ? {} : { cacheHints }),
+    });
     x.server = server;
     installSeamsWith(
       server,
@@ -515,6 +610,10 @@ export function createMcpService(o: McpServiceOptions): McpService {
         },
       },
     );
+    // Skills first: one skills extension per server, and an app's own
+    // registerResource calls must not take the skill:// template's place.
+    if (o.skills !== undefined && canReadResource(toolScopes, x.ctx.caller, o.skills.baseUri))
+      o.skills.catalog.attach(server);
     await o.registerTools(server, x.ctx);
     return server;
   };
@@ -1059,7 +1158,10 @@ export function createMcpService(o: McpServiceOptions): McpService {
         });
         return bodies.tooManyRequests();
       }
-      x.instructions = instructionsOf(parsed, r.headers, { caller: caller.name, ...idField });
+      x.instructions = instructionsOf(parsed, r.headers, caller, {
+        caller: caller.name,
+        ...idField,
+      });
       // 5.9–5.10. On expiry the per-request server is closed, but a tool
       // handler cannot be stopped: one that never returns keeps its
       // concurrency slot until it does. raceDeadline keeps the losing

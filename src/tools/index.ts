@@ -109,6 +109,7 @@ export {
   SearchRefusedError,
 } from "./paging.ts";
 export { poolExtraLeg, type SearchInput, searchTool } from "./search.ts";
+export { type PackSkillOptions, packSkillFiles } from "./skill.ts";
 
 export const TOOL_NAMES = [
   "search",
@@ -406,6 +407,36 @@ const envelopeSchema = (tier: EnvelopeTier) =>
         coverage: ENVELOPE_SCHEMA.coverage.optional(),
         truncated: ENVELOPE_SCHEMA.truncated.optional(),
       };
+
+/**
+ * An output schema for an app's own tool that answers the envelope: its own
+ * fields (typed as the app likes) plus the envelope's, kept loose so a
+ * countdown or a later field never fails validation (0.33.0).
+ */
+export function envelopeOutputSchema(
+  own: Readonly<Record<string, z.ZodType>> = {},
+  tier: EnvelopeTier = "full",
+) {
+  return z.looseObject({ ...own, ...envelopeSchema(tier) });
+}
+
+/**
+ * The success answer of a tool whose output schema is `envelopeOutputSchema`:
+ * the same JSON text block as before (clients reading the text see no change)
+ * plus `structuredContent`. Checks the envelope first and throws on a broken
+ * one (a tool with an output schema must never answer without it). 0.33.0.
+ */
+export function envelopeResult(
+  answer: object,
+  o: { tier?: EnvelopeTier; paging?: boolean } = {},
+): { content: { type: "text"; text: string }[]; structuredContent: Record<string, unknown> } {
+  const problems = checkEnvelope(answer, { tier: o.tier ?? "full", paging: o.paging ?? false });
+  if (problems.length > 0) throw new Error(`envelope broken (${problems.join("; ")})`);
+  return {
+    content: [{ type: "text", text: JSON.stringify(answer) }],
+    structuredContent: answer as Record<string, unknown>,
+  };
+}
 
 /** The field a not-found answer leaves null, per tool. */
 const SUBJECT: Partial<Record<ToolName, string>> = {

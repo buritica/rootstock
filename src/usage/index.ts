@@ -18,6 +18,7 @@ export {
 } from "./call-log-health.ts";
 export { CALL_ERROR_CLASSES, type CallErrorClass, errorClassOf } from "./error-class.ts";
 export { RootstockUsageError, type UsageErrorCode, usageErrorCode } from "./errors.ts";
+export { type PostgresFeedbackStoreOptions, postgresFeedbackStore } from "./feedback-store.ts";
 export { type PrometheusToolMetrics, prometheusToolMetrics } from "./prometheus.ts";
 export { type UsageSlice, type UsageSliceInput, usageSlice } from "./slice.ts";
 export {
