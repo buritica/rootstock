@@ -872,7 +872,10 @@ process.on("SIGTERM", async () => {
   winning, and `prompts` maps a prompt's name. What a caller may not read is
   missing from every listing and answers like an entry that does not exist.
   An entry no prefix covers is removed and logged once as
-  `serve.resource_unscoped`. Skills are files under `skill://`:
+  `serve.resource_unscoped`. Completion answers only for a prompt or template
+  the caller may use, but the values a completer returns are yours to filter:
+  a broad template can complete ids a narrower prefix guards. Skills are files
+  under `skill://`:
 
   ```ts
   const toolScopes = defineToolScopes({
@@ -900,7 +903,9 @@ process.on("SIGTERM", async () => {
   Reads land in the call log beside tool calls (`resource:<name>`,
   `prompt:<name>`, `skills/get`, `resources/directory/read`), so a query that
   counts tool calls must leave those names out. They are not charged to the
-  per-tool buckets or the turn budget.
+  per-tool buckets or the turn budget, and `prometheusToolMetrics` counts tools
+  only: watch failing reads in the call log. Apply the `mcp_feedback` migration
+  before the deploy that registers the feedback tool, or every report fails.
 - **Auth routes are served for you.** With `auth`, the profile's
   `authPrefixes` (the well-known metadata and Better Auth's API, `/jwks`
   unmetered), `/login`, `/consent` and the assets go to the auth layer, and

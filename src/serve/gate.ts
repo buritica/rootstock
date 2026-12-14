@@ -30,10 +30,10 @@ import {
 } from "./types.ts";
 
 /**
- * Methods that need no scope of their own. Listings show what the
- * registration seam kept for this caller, and the gate drops every entry of
- * `resources/list` and `skills/list` the caller may not read; completion only
- * reaches prompts and templates the caller kept.
+ * Methods that need no scope of their own. The gate still drops every listed
+ * resource, template, prompt and skill the caller may not read (`LISTINGS`),
+ * and completes only for a prompt or template the caller may use: an app's own
+ * handler or a renamed entry never went through the registration seam.
  */
 export const PASS_THROUGH: ReadonlySet<string> = new Set([
   "initialize",
@@ -49,10 +49,36 @@ export const PASS_THROUGH: ReadonlySet<string> = new Set([
   "skills/list",
 ]);
 
-/** Listings an app or an extension fills through a callback, and the field their entries are in. */
-const LISTINGS: ReadonlyMap<string, string> = new Map([
-  ["resources/list", "resources"],
-  ["skills/list", "skills"],
+type Entry = Readonly<Record<string, unknown>>;
+
+/** A field of an answer that lists entries, and whether the caller may see one of them. */
+interface Listing {
+  field: string;
+  readable: (e: Entry, reg: ToolScopes, caller: Caller) => boolean;
+}
+
+const byUri: Listing["readable"] = (e, reg, caller) =>
+  typeof e.uri === "string" && canReadResource(reg, caller, e.uri);
+
+/** Every listing but `tools/list`, whatever registered or wrote its entries. */
+const LISTINGS: ReadonlyMap<string, Listing> = new Map<string, Listing>([
+  ["resources/list", { field: "resources", readable: byUri }],
+  ["skills/list", { field: "skills", readable: byUri }],
+  [
+    "resources/templates/list",
+    {
+      field: "resourceTemplates",
+      readable: (e, reg, caller) =>
+        typeof e.uriTemplate === "string" && canReadTemplate(reg, caller, e.uriTemplate),
+    },
+  ],
+  [
+    "prompts/list",
+    {
+      field: "prompts",
+      readable: (e, reg, caller) => typeof e.name === "string" && canGetPrompt(reg, caller, e.name),
+    },
+  ],
 ]);
 
 interface UriRead {
@@ -60,8 +86,8 @@ interface UriRead {
   tool: string | null;
   /** What the SDK answers for an entry that is not there; a denial answers the same. */
   missing: (uri: string) => Error;
-  /** The field of the answer that lists further entries. */
-  lists?: string;
+  /** The part of the answer that lists further entries. */
+  lists?: Listing;
 }
 
 const invalidParams = (message: string) =>
@@ -79,7 +105,7 @@ const URI_READS: ReadonlyMap<string, UriRead> = new Map<string, UriRead>([
     {
       tool: "resources/directory/read",
       missing: (uri) => invalidParams(`${uri} is not a directory resource`),
-      lists: "resources",
+      lists: { field: "resources", readable: byUri },
     },
   ],
 ]);
@@ -141,12 +167,16 @@ export function withSeamExtra(
  * The literal start of a resource template's URI (everything before its
  * first expression), canonicalised, or null when there is none to check.
  */
-export function templatePrefix(template: ResourceTemplate): string | null {
-  const text = template.uriTemplate.toString();
+export function templatePrefix(text: string): string | null {
   const at = text.indexOf("{");
   const literal = at < 0 ? text : text.slice(0, at);
   if (/^[a-z][a-z0-9+.-]*:\/\/$/i.test(literal)) return literal.toLowerCase();
   return canonicalUri(literal);
+}
+
+function canReadTemplate(reg: ToolScopes, caller: Caller, text: string): boolean {
+  const prefix = templatePrefix(text);
+  return prefix !== null && canReadResource(reg, caller, prefix);
 }
 
 /** A registrar as the gate overrides it: any arguments in, an entry that can be removed out. */
@@ -209,7 +239,9 @@ export function installGate(server: McpServer, o: GateOptions): Gate {
     // The SDK's registerResource threw already on anything but a string or a template.
     const template = typeof uriOrTemplate === "string" ? null : (uriOrTemplate as ResourceTemplate);
     const prefix =
-      template === null ? canonicalUri(uriOrTemplate as string) : templatePrefix(template);
+      template === null
+        ? canonicalUri(uriOrTemplate as string)
+        : templatePrefix(template.uriTemplate.toString());
     if (prefix === null || !canReadResource(o.toolScopes, o.caller, prefix)) {
       entry.remove();
       if (prefix === null || resourceScope(o.toolScopes, prefix) === undefined)
@@ -240,12 +272,17 @@ export function installGate(server: McpServer, o: GateOptions): Gate {
       const listed = LISTINGS.get(method);
       if (listed !== undefined)
         return masked(method, async (...args) => keepReadable(await handler(...args), listed));
-      if (method === "completion/complete") return masked(method, handler);
-      if (PASS_THROUGH.has(method) || method.startsWith("notifications/")) return handler;
       const paramsOf = (input: unknown) => {
         const params = paramsForm ? input : isRecord(input) ? input.params : undefined;
         return isRecord(params) ? params : {};
       };
+      if (method === "completion/complete") {
+        return masked(method, async (input, reqCtx) => {
+          mayComplete(paramsOf(input).ref);
+          return handler(input, reqCtx);
+        });
+      }
+      if (PASS_THROUGH.has(method) || method.startsWith("notifications/")) return handler;
       const read = URI_READS.get(method);
       if (read !== undefined) {
         return async (input, reqCtx) => {
@@ -310,18 +347,24 @@ export function installGate(server: McpServer, o: GateOptions): Gate {
     }
   }
 
+  /** Throws what the SDK throws for a missing entry unless the caller may use the prompt or template `ref` names. */
+  function mayComplete(ref: unknown): void {
+    const { type, name, uri } = isRecord(ref) ? ref : {};
+    if (type === "ref/prompt" && typeof name === "string") {
+      if (!canGetPrompt(o.toolScopes, o.caller, name))
+        throw invalidParams(`Prompt ${name} not found`);
+    } else if (typeof uri !== "string" || !canReadTemplate(o.toolScopes, o.caller, uri)) {
+      throw invalidParams(`Resource template ${uri} not found`);
+    }
+  }
+
   /** `result` without the entries the caller may not read, whatever callback listed them. */
-  function keepReadable(result: unknown, field: string): unknown {
+  function keepReadable(result: unknown, { field, readable: may }: Listing): unknown {
     if (!isRecord(result) || !Array.isArray(result[field])) return result;
     const entries: readonly unknown[] = result[field];
     return {
       ...result,
-      [field]: entries.filter(
-        (e) =>
-          isRecord(e) &&
-          typeof e.uri === "string" &&
-          canReadResource(o.toolScopes, o.caller, e.uri),
-      ),
+      [field]: entries.filter((e) => isRecord(e) && may(e, o.toolScopes, o.caller)),
     };
   }
 

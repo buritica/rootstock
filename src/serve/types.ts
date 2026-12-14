@@ -141,7 +141,11 @@ export interface FeedbackInput {
   agentContext: string | null;
 }
 
-/** Where feedback reports go. `record` resolves once the report is stored, with its id. */
+/**
+ * Where feedback reports go. `record` resolves once the report is stored, with
+ * its id. One that outlives the request deadline may still store it after the
+ * agent heard an error, so a retried report can be there twice.
+ */
 export interface FeedbackStore {
   record(input: FeedbackInput): Promise<{ id: string }>;
 }

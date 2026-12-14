@@ -473,6 +473,67 @@ describe("a narrower prefix under a broader one", () => {
     });
   }
 
+  for (const era of ERAS) {
+    test(`an app's own handlers and a renamed prompt leak nothing a caller may not read (${era})`, async () => {
+      const ref = (type: string, over: object) => ({
+        ref: { type: `ref/${type}`, ...over },
+        argument: { name: "x", value: "s" },
+      });
+      const own = (scopes: string[]) =>
+        build(scopes, TRANSPORT_TEXT, {
+          skills: undefined,
+          registerTools: ({ server }) => {
+            server.registerCapabilities({ prompts: {}, resources: {}, completions: {} });
+            server.setRequestHandler("prompts/list", async () => ({
+              prompts: [{ name: "summarize" }, { name: "unlisted" }],
+            }));
+            server.setRequestHandler("resources/templates/list", async () => ({
+              resourceTemplates: [
+                { name: "a", uriTemplate: "docs://h/public/{x}" },
+                { name: "b", uriTemplate: "docs://h/private/{x}" },
+              ],
+            }));
+            server.setRequestHandler("completion/complete", async () => ({
+              completion: { values: ["secret"] },
+            }));
+          },
+        });
+      const s = own(["mcp:tools", "docs:public", "prompts"]);
+      const prompts = await rpc(s, era, "prompts/list");
+      expect(prompts.result?.prompts).toEqual([{ name: "summarize" }]);
+      const templates = await rpc(s, era, "resources/templates/list");
+      expect(templates.result?.resourceTemplates).toEqual([
+        { name: "a", uriTemplate: "docs://h/public/{x}" },
+      ]);
+      const complete = (params: Record<string, unknown>) =>
+        rpc(s, era, "completion/complete", params);
+      for (const allowed of [
+        ref("prompt", { name: "summarize" }),
+        ref("resource", { uri: "docs://h/public/{x}" }),
+      ])
+        expect((await complete(allowed)).result?.completion).toEqual({ values: ["secret"] });
+      expect((await complete(ref("prompt", { name: "unlisted" }))).error).toMatchObject({
+        code: -32602,
+        message: "Prompt unlisted not found",
+      });
+      expect(
+        (await complete(ref("resource", { uri: "docs://h/private/{x}" }))).error,
+      ).toMatchObject({
+        code: -32602,
+        message: "Resource template docs://h/private/{x} not found",
+      });
+
+      const renamed = build(ALL, TRANSPORT_TEXT, {
+        registerTools: (server) => {
+          server
+            .registerPrompt("summarize", {}, () => ({ messages: [] }))
+            .update({ name: "unlisted" });
+        },
+      });
+      expect((await rpc(renamed, era, "prompts/list")).result?.prompts).toEqual([]);
+    });
+  }
+
   test("a denied skill or directory, with or without the final slash, answers like a missing one", async () => {
     const s = await nested(["staff"]);
     for (const [method, uri, missing] of [
