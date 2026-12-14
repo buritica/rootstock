@@ -779,7 +779,7 @@ process.on("SIGTERM", async () => {
   SDK's output-validation error, and a `ProtocolError` the handler throws,
   whose message reaches the client as written (including one a proxy tool
   rethrows from an upstream MCP server). An `aroundCall` hook
-  sees the result the client gets. Added in 0.13.0 (required). Next: a
+  sees the result the client gets. Added in 0.13.0 (required). Since v0.33.0 a
   resource, prompt, listing or completion callback's throw follows the same
   setting, answering "Internal error"; a read's record keeps the message, and
   a throw nobody records is logged as `serve.request_threw` {method,
@@ -823,7 +823,7 @@ process.on("SIGTERM", async () => {
   also from `serve` or `usage`, 0.17.0) answers `"error"`
   for `ERROR_EVENTS` (a lost answer, record or send: `serve.request_failed`,
   `serve.uncaught`, `serve.auth_threw`, `serve.tool_threw`,
-  `serve.request_threw` (next),
+  `serve.request_threw` (v0.33.0),
   `serve.instructions_failed` (v0.30.0),
   `usage.sink_failed`, `usage.call_log_failed`, `usage.call_log_dropped`,
   `usage.call_log_prune_failed`, `usage.spend_record_failed`,
@@ -866,7 +866,7 @@ process.on("SIGTERM", async () => {
   each call a `currentCall()` handle (`setResultIds`, `meter`,
   `assertWithinSpend`) whose record reaches every sink once the call ends.
   A stdio server builds its own `McpServer` and calls `installSeams`.
-- **Resources, prompts and skills need a scope** (next). Nothing but a tool
+- **Resources, prompts and skills need a scope** (v0.33.0). Nothing but a tool
   is served until `defineToolScopes` says who may read it: `resources` maps a
   URI prefix (ending in "/", or a bare scheme) to a scope, the longest prefix
   winning, and `prompts` maps a prompt's name. What a caller may not read is
@@ -973,7 +973,7 @@ process.on("SIGTERM", async () => {
   pair the rule with `absent(..._retention_overdue)`. A consumer without
   Prometheus runs the status from a scheduled check instead. Added in
   0.16.0. The
-  rootstock migrations behind `usage` (`mcp_calls`, `spend` and, next,
+  rootstock migrations behind `usage` (`mcp_calls`, `spend` and, since v0.33.0,
   `mcp_feedback`) are additive and run with rootstock's own (`applyRootstockMigrations`
   or `migrateCli`).
 - **The spend ceiling is checked only where you ask.** `createSpendCeiling`
