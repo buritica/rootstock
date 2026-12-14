@@ -2,7 +2,13 @@
 
 import { describe, expect, test } from "bun:test";
 import { loadServeSkills } from "../serve/skills.ts";
-import { emptyEnvelope, envelopeOutputSchema, envelopeResult, packSkillFiles } from "./index.ts";
+import {
+  emptyEnvelope,
+  envelopeOutputSchema,
+  envelopeResult,
+  packSkillFiles,
+  TOOL_NAMES,
+} from "./index.ts";
 
 describe("packSkillFiles", () => {
   test("names only the tools registered, under the pack's prefix, and loads as a valid skill", async () => {
@@ -14,6 +20,17 @@ describe("packSkillFiles", () => {
     expect(text).not.toContain("lib_neighborhood");
     const { catalog } = await loadServeSkills([files], { log: () => {} });
     expect(catalog.entries.map((e) => e.uri)).toEqual(["skill://graph-research/SKILL.md"]);
+  });
+
+  test("the whole pack: one numbered step per tool it has, the graph tools in one step", async () => {
+    const files = packSkillFiles({ prefix: "lib", tools: TOOL_NAMES });
+    const text = new TextDecoder().decode(await files.read("graph-research/SKILL.md"));
+    expect(text.match(/^\d+\./gm)).toEqual(["1.", "2.", "3.", "4.", "5."]);
+    expect(text).toContain("`lib_context_pack` or `lib_neighborhood`");
+    const one = packSkillFiles({ prefix: "lib", tools: ["search", "neighborhood"], name: "graph" });
+    const short = new TextDecoder().decode(await one.read("graph/SKILL.md"));
+    expect(short).toContain("2. When the answer depends on how things relate");
+    expect(short).toContain("follow the graph with `lib_neighborhood`.");
   });
 
   test("refuses a pack without search, a bad name and a bad prefix", () => {

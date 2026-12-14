@@ -12,15 +12,10 @@
 // hands one CallRecord to every sink.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import {
-  type McpServer,
-  ProtocolError,
-  ProtocolErrorCode,
-  ResourceNotFoundError,
-} from "@modelcontextprotocol/server";
+import { type McpServer, ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
 import { isRecord, safeHook } from "../internal/slice.ts";
 import { className, configError, safeLog } from "./errors.ts";
-import { gateOf, requestMetaOf, templatePrefix, withSeamExtra } from "./gate.ts";
+import { installGate, requestMetaOf, withSeamExtra } from "./gate.ts";
 import {
   type BucketLimits,
   createConcurrencyLimiter,
@@ -40,9 +35,6 @@ import {
   type CallStage,
   type Clock,
   canCallTool,
-  canGetPrompt,
-  canonicalUri,
-  canReadResource,
   type LogEvent,
   type ServeProfile,
   type ToolScopes,
@@ -435,8 +427,6 @@ export function installSeamsWith(
   // ---- registration seam
   /** Tools that declare an output schema: a refusal without structuredContent must be isError for them. */
   const schemaTools = new Set<string>();
-  /** Registered resources and templates, so a read is recorded under the name it was registered with. */
-  const resourceNames: { name: string; uri?: string; match?: (uri: string) => unknown }[] = [];
   const register = server.registerTool.bind(server) as (...a: unknown[]) => { remove(): void };
   server.registerTool = ((name: string, ...rest: unknown[]) => {
     hooks.onRegister?.(name, rest);
@@ -460,63 +450,6 @@ export function installSeamsWith(
     }
     return tool;
   }) as typeof server.registerTool;
-
-  // Resources and prompts: an entry the caller may not read is removed at
-  // once, so every list, template list, read and completion fails closed and
-  // a denied entry answers exactly like a missing one.
-  const registerResource = server.registerResource.bind(server) as (...a: unknown[]) => {
-    remove(): void;
-  };
-  server.registerResource = ((name: string, uriOrTemplate: unknown, ...rest: unknown[]) => {
-    const entry = registerResource(name, uriOrTemplate, ...rest);
-    const fixed = typeof uriOrTemplate === "string" ? canonicalUri(uriOrTemplate) : null;
-    const prefix = fixed ?? templatePrefix(uriOrTemplate);
-    if (prefix === null || !canReadResource(toolScopes, caller, prefix)) {
-      entry.remove();
-      if (prefix === null || resourceScopeMissing(prefix)) unscoped("resource", name);
-      return entry;
-    }
-    resourceNames.push(
-      fixed !== null
-        ? { name, uri: fixed }
-        : {
-            name,
-            match: (uri: string) =>
-              (uriOrTemplate as { uriTemplate: { match(u: string): unknown } }).uriTemplate.match(
-                uri,
-              ),
-          },
-    );
-    return entry;
-  }) as typeof server.registerResource;
-  const registerPrompt = server.registerPrompt.bind(server) as (...a: unknown[]) => {
-    remove(): void;
-  };
-  server.registerPrompt = ((name: string, ...rest: unknown[]) => {
-    const entry = registerPrompt(name, ...rest);
-    if (!canGetPrompt(toolScopes, caller, name)) {
-      entry.remove();
-      if (toolScopes.prompts === undefined || !Object.hasOwn(toolScopes.prompts, name))
-        unscoped("prompt", name);
-    }
-    return entry;
-  }) as typeof server.registerPrompt;
-
-  function resourceScopeMissing(uri: string): boolean {
-    return gate.scopeOf(uri) === undefined;
-  }
-  function unscoped(kind: "resource" | "prompt", name: string) {
-    if (!gate.firstUnscoped(`${kind}\u0000${name}`)) return;
-    log("serve.resource_unscoped", { kind, name });
-  }
-  function resourceNameOf(uri: string): string {
-    const canonical = canonicalUri(uri);
-    if (canonical === null) return "unknown";
-    for (const r of resourceNames) {
-      if (r.uri !== undefined ? r.uri === canonical : r.match?.(canonical)) return r.name;
-    }
-    return "unknown";
-  }
 
   function wrapTool(name: string, handler: (...a: unknown[]) => unknown) {
     return async (...args: unknown[]): Promise<unknown> => {
@@ -568,26 +501,25 @@ export function installSeamsWith(
   }
 
   // ---- the gate on every request other than tools/call
-  const gate = gateOf({
+  const gate = installGate(server, {
     toolScopes,
     caller,
     clock,
     log,
-    nameOf: resourceNameOf,
-    record: (r) => handOut(r, "read"),
+    record: (r) => handOut(r),
     wiring: usage,
     ctx,
-    denied: (uri: string) => new ResourceNotFoundError(uri),
   });
 
-  /** Hands one record to every sink (the read path; tool calls use record()). */
-  function handOut(r: CallRecord, stage: string) {
-    if (sinks.length === 0 || usage === null) return;
+  /** Hands one record to every sink; a sink that throws or rejects is logged, never felt by the call. */
+  function handOut(r: CallRecord) {
     const failed = (err: unknown) =>
-      log("usage.sink_failed", { tool: r.tool, stage, errorClass: className(err) });
+      log("usage.sink_failed", { tool: r.tool, stage: "record", errorClass: className(err) });
     for (const sink of sinks) {
       try {
         const out: unknown = sink.record(r);
+        // An async sink's rejection is logged like a throw, never left
+        // unhandled (safeHook attaches the handler and swallows its faults).
         safeHook((p: unknown) => {
           if (typeof (p as PromiseLike<unknown> | undefined)?.then === "function") {
             (p as PromiseLike<unknown>).then(undefined, failed);
@@ -619,12 +551,11 @@ export function installSeamsWith(
     if (typeof inner !== "function") return setRequestHandler(method, ...rest);
     // Core handlers take the request; extension handlers ({params} schema form) take its params.
     const paramsForm = rest.length === 2;
-    const wrapped = gate.wrap(
+    rest[at] = gate.wrap(
       method,
       inner as (input: unknown, reqCtx: unknown) => Promise<unknown>,
       paramsForm,
     );
-    rest[at] = wrapped;
     return setRequestHandler(method, ...rest);
   }) as typeof sdk.setRequestHandler;
 
@@ -754,22 +685,7 @@ export function installSeamsWith(
         log("usage.sink_failed", { tool: state.tool, stage: "build", errorClass: className(err) });
         return;
       }
-      const failed = (err: unknown) =>
-        log("usage.sink_failed", { tool: state.tool, stage: "record", errorClass: className(err) });
-      for (const sink of sinks) {
-        try {
-          const out: unknown = sink.record(r);
-          // An async sink's rejection is logged like a throw, never left
-          // unhandled (safeHook attaches the handler and swallows its faults).
-          safeHook((p: unknown) => {
-            if (typeof (p as PromiseLike<unknown> | undefined)?.then === "function") {
-              (p as PromiseLike<unknown>).then(undefined, failed);
-            }
-          }, out);
-        } catch (err) {
-          failed(err);
-        }
-      }
+      handOut(r);
     }
 
     function buildRecord(

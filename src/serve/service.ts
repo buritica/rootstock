@@ -144,22 +144,17 @@ export interface McpServiceOptions extends InstructionOptions {
 }
 
 /** The methods whose 2026-07-28 results carry `ttlMs`; `server/discover` is left out on purpose (per-caller instructions). */
-export type CacheableMethod =
-  | "tools/list"
-  | "prompts/list"
-  | "resources/list"
-  | "resources/templates/list"
-  | "resources/read";
-
-export type CacheHints = Readonly<Partial<Record<CacheableMethod, { ttlMs: number }>>>;
-
-const CACHEABLE: readonly CacheableMethod[] = [
+const CACHEABLE = [
   "tools/list",
   "prompts/list",
   "resources/list",
   "resources/templates/list",
   "resources/read",
-];
+] as const;
+
+export type CacheableMethod = (typeof CACHEABLE)[number];
+
+export type CacheHints = Readonly<Partial<Record<CacheableMethod, { ttlMs: number }>>>;
 
 /** Listings five minutes, reads one: lists change only on deploy, and every entry is private. */
 export const RECOMMENDED_CACHE_HINTS: CacheHints = Object.freeze({

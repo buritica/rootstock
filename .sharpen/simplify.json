@@ -25,6 +25,26 @@
       "metric": "any_unknown",
       "path": "src/serve/instructions.ts",
       "reason": "instructionsFor reads the method of a parsed HTTP body before the MCP SDK has validated it; the body is unknown until then, as in the service's own entry."
+    },
+    {
+      "metric": "any_unknown",
+      "path": "src/serve/call.ts",
+      "reason": "The seams wrap the MCP SDK's own registrars and request handlers: the arguments, the request before the SDK validated it, a handler's result and a thrown value pass through as they came, and are narrowed (isRecord, typeof) before any use."
+    },
+    {
+      "metric": "any_unknown",
+      "path": "src/serve/gate.ts",
+      "reason": "The gate wraps the MCP SDK's handlers and registrars like call.ts, and request _meta and a handler's extra are client- or app-supplied JSON; each is narrowed (isRecord, typeof) before any use."
+    },
+    {
+      "metric": "any_unknown",
+      "path": "src/serve/service.ts",
+      "reason": "cacheHints is checked at startup as untyped config, and the SDK's logger option hands its diagnostics over as unknown[]."
+    },
+    {
+      "metric": "any_unknown",
+      "path": "src/tools/index.ts",
+      "reason": "structuredContent is Record<string, unknown> in the MCP SDK's own CallToolResult type."
     }
   ]
 }

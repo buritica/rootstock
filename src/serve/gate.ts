@@ -5,7 +5,13 @@
 // exactly like a missing entry), and any method rootstock does not know is
 // refused, so a handler an SDK upgrade adds cannot serve unguarded data.
 
-import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
+import {
+  type McpServer,
+  ProtocolError,
+  ProtocolErrorCode,
+  ResourceNotFoundError,
+  type ResourceTemplate,
+} from "@modelcontextprotocol/server";
 import { isRecord } from "../internal/slice.ts";
 import type { RequestContext } from "./call.ts";
 import { className } from "./errors.ts";
@@ -102,33 +108,25 @@ export function withSeamExtra(
  * The literal start of a resource template's URI (everything before its
  * first expression), canonicalised, or null when there is none to check.
  */
-export function templatePrefix(template: unknown): string | null {
-  let text: string;
-  try {
-    const t = (template as { uriTemplate?: { toString(): string } } | null)?.uriTemplate;
-    if (t === undefined || t === null) return null;
-    text = t.toString();
-  } catch {
-    return null;
-  }
+export function templatePrefix(template: ResourceTemplate): string | null {
+  const text = template.uriTemplate.toString();
   const at = text.indexOf("{");
   const literal = at < 0 ? text : text.slice(0, at);
   if (/^[a-z][a-z0-9+.-]*:\/\/$/i.test(literal)) return literal.toLowerCase();
   return canonicalUri(literal);
 }
 
+/** A registrar as the gate overrides it: any arguments in, an entry that can be removed out. */
+type Register = (...args: unknown[]) => { remove(): void };
+
 export interface GateOptions {
   toolScopes: ToolScopes;
   caller: Caller;
   clock: Clock;
   log: LogEvent;
-  /** The registered name a resource URI was read under ("unknown" when none). */
-  nameOf: (uri: string) => string;
   record: (r: CallRecord) => void;
   wiring: UsageWiring | null;
   ctx: RequestContext;
-  /** The error a missing resource answers with; a denial answers the same. */
-  denied: (uri: string) => Error;
 }
 
 export interface Gate {
@@ -137,21 +135,54 @@ export interface Gate {
     handler: (input: unknown, reqCtx: unknown) => Promise<unknown>,
     paramsForm: boolean,
   ): (input: unknown, reqCtx: unknown) => Promise<unknown>;
-  scopeOf(uri: string): string | undefined;
-  /** True the first time a key is seen on this server (one log line per name). */
-  firstUnscoped(key: string): boolean;
 }
 
-export function gateOf(o: GateOptions): Gate {
-  const seen = new Set<string>();
+/**
+ * Installs the gate on `server`: overrides `registerResource` and
+ * `registerPrompt` so an entry the caller may not read is removed at once
+ * (every list, read and completion then fails closed, and a denied entry
+ * answers exactly like a missing one), and returns the wrapper the call seam
+ * puts around every request handler but `tools/call`.
+ */
+export function installGate(server: McpServer, o: GateOptions): Gate {
+  const unscopedSeen = new Set<string>();
   const refusedMethods = new Set<string>();
+  /** Registered resources and templates, so a read is recorded under the name it was registered with. */
+  const readable: { name: string; covers: (uri: string) => boolean }[] = [];
+
+  const registerResource = server.registerResource.bind(server) as Register;
+  server.registerResource = ((name: string, uriOrTemplate: unknown, ...rest: unknown[]) => {
+    const entry = registerResource(name, uriOrTemplate, ...rest);
+    // The SDK's registerResource threw already on anything but a string or a template.
+    const template = typeof uriOrTemplate === "string" ? null : (uriOrTemplate as ResourceTemplate);
+    const prefix =
+      template === null ? canonicalUri(uriOrTemplate as string) : templatePrefix(template);
+    if (prefix === null || !canReadResource(o.toolScopes, o.caller, prefix)) {
+      entry.remove();
+      if (prefix === null || resourceScope(o.toolScopes, prefix) === undefined)
+        unscoped("resource", name);
+      return entry;
+    }
+    readable.push({
+      name,
+      covers: (uri) =>
+        template === null ? uri === prefix : template.uriTemplate.match(uri) !== null,
+    });
+    return entry;
+  }) as typeof server.registerResource;
+
+  const registerPrompt = server.registerPrompt.bind(server) as Register;
+  server.registerPrompt = ((name: string, ...rest: unknown[]) => {
+    const entry = registerPrompt(name, ...rest);
+    if (!canGetPrompt(o.toolScopes, o.caller, name)) {
+      entry.remove();
+      if (o.toolScopes.prompts === undefined || !Object.hasOwn(o.toolScopes.prompts, name))
+        unscoped("prompt", name);
+    }
+    return entry;
+  }) as typeof server.registerPrompt;
+
   return {
-    scopeOf: (uri) => resourceScope(o.toolScopes, uri),
-    firstUnscoped(key) {
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    },
     wrap(method, handler, paramsForm) {
       if (PASS_THROUGH.has(method) || method.startsWith("notifications/")) return handler;
       const read = URI_READS[method];
@@ -161,9 +192,8 @@ export function gateOf(o: GateOptions): Gate {
           const uri = isRecord(params) && typeof params.uri === "string" ? params.uri : "";
           // An unparsable URI is the SDK's to refuse (its invalid-URI error).
           if (canonicalUri(uri) !== null && !canReadResource(o.toolScopes, o.caller, uri)) {
-            const err = o.denied(uri);
             recordRead(nameFor(read, uri), uri, false, "ResourceDenied", 0);
-            throw err;
+            throw new ResourceNotFoundError(uri);
           }
           const started = o.clock.monotonic();
           try {
@@ -213,10 +243,23 @@ export function gateOf(o: GateOptions): Gate {
     },
   };
 
+  function unscoped(kind: "resource" | "prompt", name: string): void {
+    const key = `${kind}\u0000${name}`;
+    if (unscopedSeen.has(key)) return;
+    unscopedSeen.add(key);
+    o.log("serve.resource_unscoped", { kind, name });
+  }
+
+  function registeredName(uri: string): string {
+    const canonical = canonicalUri(uri);
+    if (canonical === null) return "unknown";
+    return readable.find((r) => r.covers(canonical))?.name ?? "unknown";
+  }
+
   function nameFor(kind: "resource" | "skill" | "directory", uri: string): string {
     if (kind === "skill") return "skills/get";
     if (kind === "directory") return "resources/directory/read";
-    return `resource:${o.nameOf(uri).slice(0, 64)}`;
+    return `resource:${registeredName(uri).slice(0, 64)}`;
   }
 
   function recordRead(

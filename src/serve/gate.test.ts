@@ -7,7 +7,7 @@ import { describe, expect, test } from "bun:test";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { registerFeedbackTool } from "./feedback.ts";
-import { PASS_THROUGH, requestMetaOf, withSeamExtra } from "./gate.ts";
+import { installGate, PASS_THROUGH, requestMetaOf, withSeamExtra } from "./gate.ts";
 import {
   fakeAuth,
   HANDLER_JSON,
@@ -235,17 +235,14 @@ for (const profile of [TRANSPORT_EMPTY, TRANSPORT_TEXT, HANDLER_JSON]) {
 describe("registration and config", () => {
   test("an unknown method is refused (MethodNotFound) and logged once", async () => {
     const lines: string[] = [];
-    const { gateOf } = await import("./gate.ts");
-    const gate = gateOf({
+    const gate = installGate(new McpServer({ name: "t", version: "0" }), {
       toolScopes: SCOPES,
       caller: { name: "app", kind: "bearer", scopes: new Set(ALL) },
       clock: { now: () => 0, monotonic: () => 0 },
       log: (e) => lines.push(e),
-      nameOf: () => "x",
       record: () => {},
       wiring: null,
       ctx: {} as never,
-      denied: (uri) => new Error(uri),
     });
     const peek = gate.wrap("custom/peek", async () => ({ peek: true }), false);
     await expect(peek({}, {})).rejects.toThrow("Method not found");
@@ -266,6 +263,37 @@ describe("registration and config", () => {
     expect(defineToolScopes({ ...base, resources: { "SKILL://": "s" } }).resources).toEqual({
       "skill://": "s",
     });
+  });
+
+  test("an SDK diagnostic goes to the log as serve.sdk_warning", async () => {
+    const s = makeService({
+      profile: TRANSPORT_TEXT,
+      registerTools: (server) => {
+        server.registerTool("bad name", { inputSchema: z.object({}) }, async () => ({
+          content: [],
+        }));
+      },
+    });
+    await s.service.handle(
+      mcpRequest(
+        { jsonrpc: "2.0", id: 1, method: "tools/list" },
+        { token: "good:agent", headers: { host: "app.example.test" } },
+      ),
+      {},
+    );
+    const line = s.log.lines.find(([e]) => e === "serve.sdk_warning");
+    expect(String(line?.[1].message)).toContain("bad name");
+  });
+
+  test("resources and prompts must be objects of declared scopes", () => {
+    const base = { id: "x", tools: {}, implies: { s: ["s"] } };
+    expect(() => defineToolScopes({ ...base, resources: [] as never })).toThrow(
+      /resources must be/,
+    );
+    expect(() => defineToolScopes({ ...base, prompts: { p: "" } })).toThrow(/non-empty string/);
+    expect(() => defineToolScopes({ ...base, resources: { "not a url/": "s" } })).toThrow(
+      /ending in/,
+    );
   });
 
   test("no resources map: no resource or prompt is served at all", async () => {
@@ -328,6 +356,41 @@ describe("registration and config", () => {
   });
 });
 
+describe("skills config", () => {
+  const file = memorySkillFiles({ "research/SKILL.md": SKILL_MD });
+  test("refuses no layers, a missing logger and a bad ttl; a prefix moves the base URI", async () => {
+    const log = () => {};
+    await expect(loadServeSkills([], { log })).rejects.toThrow(/layers must not be empty/);
+    await expect(loadServeSkills([file], {} as never)).rejects.toThrow(/log must be a function/);
+    await expect(loadServeSkills([file], { log, ttlMs: -1 })).rejects.toThrow(/ttlMs/);
+    const acme = await loadServeSkills([file], { log, prefix: "acme" });
+    expect(acme.baseUri).toBe("skill://acme/");
+    expect(acme.catalog.entries.map((e) => e.uri)).toEqual(["skill://acme/research/SKILL.md"]);
+  });
+
+  test("an SDK warning while loading goes to the log, and a logger that throws loses only its line", async () => {
+    const lines: unknown[] = [];
+    const stray = memorySkillFiles({ "research/SKILL.md": SKILL_MD, "notes/skill.md": "stray" });
+    const log = (event: string, fields: unknown) => {
+      lines.push([event, fields]);
+      throw new Error("logger down");
+    };
+    const loaded = await loadServeSkills([stray], { log });
+    expect(loaded.catalog.entries).toHaveLength(1);
+    expect(lines).toEqual([
+      ["serve.skill_warning", { path: expect.any(String), message: expect.any(String) }],
+    ]);
+  });
+
+  test("merged layers read from the layer that owns the folder; an unknown folder is refused", async () => {
+    const other = memorySkillFiles({ "notes/SKILL.md": "n" });
+    const merged = mergeSkillFiles([file, other]);
+    expect(new TextDecoder().decode(await merged.read("notes/SKILL.md"))).toBe("n");
+    expect((await merged.list("research")).map((e) => e.name)).toEqual(["SKILL.md"]);
+    await expect(merged.read("none/SKILL.md")).rejects.toThrow(/no skill folder "none"/);
+  });
+});
+
 describe("request metadata and extra", () => {
   const wiring = (keepRequestMeta: boolean, keepArgs = true) =>
     ({ keepRequestMeta, keepArgs }) as unknown as UsageWiring;
@@ -346,6 +409,11 @@ describe("request metadata and extra", () => {
     });
     const big = { "io.modelcontextprotocol/aiInvocation": { userIntent: "x".repeat(3000) } };
     expect(requestMetaOf(req(big), wiring(true))).toEqual({ truncated: true });
+    const loop: Record<string, unknown> = {};
+    loop.self = loop;
+    expect(requestMetaOf(req({ tracestate: loop }), wiring(true))).toEqual({ truncated: true });
+    expect(requestMetaOf(req({ other: 1 }), wiring(true))).toBeUndefined();
+    expect(requestMetaOf({}, wiring(true))).toBeUndefined();
   });
   test("the handler's extra keeps its keys beside requestMeta", () => {
     expect(withSeamExtra({ feedbackId: "f" }, { traceparent: "t" })).toEqual({
@@ -358,6 +426,13 @@ describe("request metadata and extra", () => {
 });
 
 describe("feedback tool", () => {
+  test("refuses a store without record and a bad maxChars", () => {
+    const server = new McpServer({ name: "t", version: "0" });
+    const store = { record: async () => ({ id: "x" }) };
+    expect(() => registerFeedbackTool(server, { store: {} as never })).toThrow(/store.record/);
+    expect(() => registerFeedbackTool(server, { store, maxChars: 0 })).toThrow(/maxChars/);
+  });
+
   test("stores the report, answers received, and the record keeps its id", async () => {
     const stored: unknown[] = [];
     const s = build(["mcp:tools"], TRANSPORT_TEXT, {

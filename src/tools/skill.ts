@@ -5,15 +5,13 @@
 
 import { memorySkillFiles, type SkillFiles } from "@modelcontextprotocol/server/ext/skills";
 import { checkPrefix } from "./contract.ts";
-
-/** The pack tools the skill can name (`TOOL_NAMES` in index.ts). */
-type PackTool = "search" | "read" | "neighborhood" | "context_pack" | "resolve" | "history";
+import type { ToolName } from "./index.ts";
 
 export interface PackSkillOptions {
   /** The pack's prefix, as passed to `registerGraphTools`. */
   prefix: string;
   /** The pack tools registered, as passed to `registerGraphTools`. */
-  tools: readonly PackTool[];
+  tools: readonly ToolName[];
   /** The skill's folder and `name`. Default "graph-research". Lowercase letters, digits and hyphens. */
   name?: string;
 }
@@ -30,7 +28,7 @@ export function packSkillFiles(o: PackSkillOptions): SkillFiles {
     );
   const has = new Set(o.tools);
   if (!has.has("search")) throw new Error("packSkillFiles: the skill needs the search tool");
-  const t = (tool: PackTool) => `\`${o.prefix}_${tool}\``;
+  const t = (tool: ToolName) => `\`${o.prefix}_${tool}\``;
   const steps: string[] = [
     `1. Start with ${t("search")}. Ask in the user's own words; add a second search with other words when the first misses. Read \`lexicalMode\`: "any" means no result matched every word, so treat the list as weak.`,
   ];
