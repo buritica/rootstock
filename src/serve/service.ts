@@ -59,6 +59,8 @@ import {
   parseBody,
   UNPARSABLE,
 } from "./protocol-era.ts";
+import { type CacheHintOptions, sdkServerOptions } from "./sdk-options.ts";
+import { attachSkills, checkSkills, type SkillOptions } from "./skills.ts";
 import {
   type Caller,
   type Clock,
@@ -92,7 +94,7 @@ interface ServeAuthLayer {
   idle(): Promise<void>;
 }
 
-export interface McpServiceOptions extends InstructionOptions {
+export interface McpServiceOptions extends InstructionOptions, SkillOptions, CacheHintOptions {
   profile: ServeProfile;
   serverInfo: { name: string; version: string };
   registerTools(server: McpServer, ctx: RequestContext): void | Promise<void>;
@@ -385,6 +387,7 @@ interface Entry {
 
 export function createMcpService(o: McpServiceOptions): McpService {
   validate(o);
+  checkSkills(o);
   const { clock, timers, toolScopes, hooks } = o;
   // A copy: the profile validate() checked is the one every request sees.
   const profile: ServeProfile = Object.freeze({ ...o.profile });
@@ -396,6 +399,7 @@ export function createMcpService(o: McpServiceOptions): McpService {
     ),
   );
   const instructionsOf = instructionsFor(o, log);
+  const sdkOptions = sdkServerOptions(o, log);
   const limiter = (b: Limits["refusal"]): BucketLimiter | null =>
     b === null ? null : createBucketLimiter({ ...b, clock });
   const refusal = limiter(o.limits.refusal);
@@ -491,7 +495,7 @@ export function createMcpService(o: McpServiceOptions): McpService {
   const orphans = new Set<Promise<unknown>>();
 
   const buildServer = async (x: Exchange): Promise<McpServer> => {
-    const server = new McpServer(o.serverInfo, { instructions: x.instructions });
+    const server = new McpServer(o.serverInfo, { ...sdkOptions, instructions: x.instructions });
     x.server = server;
     installSeamsWith(
       server,
@@ -515,6 +519,7 @@ export function createMcpService(o: McpServiceOptions): McpService {
         },
       },
     );
+    attachSkills(server, o, x.ctx.caller);
     await o.registerTools(server, x.ctx);
     return server;
   };
@@ -1059,7 +1064,10 @@ export function createMcpService(o: McpServiceOptions): McpService {
         });
         return bodies.tooManyRequests();
       }
-      x.instructions = instructionsOf(parsed, r.headers, { caller: caller.name, ...idField });
+      x.instructions = instructionsOf(parsed, r.headers, caller, {
+        caller: caller.name,
+        ...idField,
+      });
       // 5.9–5.10. On expiry the per-request server is closed, but a tool
       // handler cannot be stopped: one that never returns keeps its
       // concurrency slot until it does. raceDeadline keeps the losing

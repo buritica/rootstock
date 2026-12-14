@@ -508,7 +508,8 @@ const W5_RULES: readonly ImportRule[] = [
       "src/internal/",
       "src/retry/token-bucket-math.ts",
     ],
-    packages: ["@modelcontextprotocol/server", "node:async_hooks"],
+    // zod: the feedback tool's input schema (a peer the SDK needs anyway).
+    packages: ["@modelcontextprotocol/server", "node:async_hooks", "zod"],
   },
   {
     prefix: "src/usage/",

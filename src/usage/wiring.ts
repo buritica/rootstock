@@ -42,6 +42,8 @@ export interface UsageWiringOptions {
   prices: RunsSlice | null;
   spend: SpendCharger | null;
   serverSha: string | null;
+  /** See `UsageWiring.keepRequestMeta` (0.33.0). Absent: false. */
+  keepRequestMeta?: boolean;
 }
 
 /** Builds the `UsageWiring` for `createMcpService`/`installSeams`: pricing and classification bound here. */
@@ -50,6 +52,8 @@ export function usageWiring(o: UsageWiringOptions): UsageWiring {
   for (const key of ["keepArgs", "keepOutput"] as const) {
     if (typeof o[key] !== "boolean") throw configError(`usageWiring: ${key} must be a boolean`);
   }
+  if (o.keepRequestMeta !== undefined && typeof o.keepRequestMeta !== "boolean")
+    throw configError("usageWiring: keepRequestMeta must be a boolean");
   return Object.freeze({
     sinks: Object.freeze([...o.sinks]),
     keepArgs: o.keepArgs,
@@ -58,5 +62,6 @@ export function usageWiring(o: UsageWiringOptions): UsageWiring {
     errorClassOf,
     spend: o.spend,
     serverSha: o.serverSha,
+    ...(o.keepRequestMeta === true ? { keepRequestMeta: true } : {}),
   });
 }

@@ -48,3 +48,19 @@ export function safeLog(log: LogEvent): LogEvent {
     }
   };
 }
+
+/** rootstock's own refusals thrown from inside a handler (the spend ceiling) carry this mark. */
+const CLIENT_FACING = Symbol.for("rootstock.clientFacing");
+export const clientFacing = (err: unknown): boolean =>
+  typeof err === "object" &&
+  err !== null &&
+  (err as Record<symbol, unknown>)[CLIENT_FACING] === true;
+
+/** Never throws: an error's message, or null when it cannot be read. */
+export function errorMessage(err: unknown): string | null {
+  try {
+    return err instanceof Error ? err.message : String(err);
+  } catch {
+    return null;
+  }
+}

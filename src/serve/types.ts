@@ -30,6 +30,18 @@ export interface ToolScopes {
   readonly tools: Readonly<Record<string, string>>;
   /** scope → the scopes it grants, itself included. */
   readonly implies: Readonly<Record<string, readonly string[]>>;
+  /**
+   * URI prefix → the scope that reads resources under it (0.33.0). Each
+   * prefix is a parsable URL ending in "/" (or a bare scheme like
+   * "skill://"), compared after URL canonicalisation; the longest matching
+   * prefix wins, and covers its own URL without the "/" too. A URI whose
+   * percent-escapes hide a narrower prefix needs that prefix's scope as well. Absent: no resource is served at all (a registered resource
+   * or template is removed). Skills (`serve`'s `skills` option) are resources
+   * under their base URI, "skill://" by default.
+   */
+  readonly resources?: Readonly<Record<string, string>>;
+  /** Prompt name → the scope that lists and gets it (0.33.0). Absent: no prompt is served. */
+  readonly prompts?: Readonly<Record<string, string>>;
 }
 
 export interface Usage {
@@ -98,6 +110,13 @@ export interface UsageWiring {
   errorClassOf: (err: unknown, classify?: (err: unknown) => string | undefined) => string;
   spend: SpendCharger | null;
   serverSha: string | null;
+  /**
+   * Keep the request's `_meta` audit and trace keys (SEP-2817's draft
+   * `io.modelcontextprotocol/aiInvocation`, `traceparent`, `tracestate`) on
+   * each tool call's record, under `extra.requestMeta`, at most 2048 JSON
+   * bytes. Only together with `keepArgs`. Absent or false: none (0.33.0).
+   */
+  keepRequestMeta?: boolean;
 }
 
 export interface SpendCharger {
@@ -108,6 +127,27 @@ export interface SpendCharger {
    * metered just before SIGTERM still reaches the store.
    */
   idle?(): Promise<void>;
+}
+
+/** One feedback report as a `FeedbackStore` receives it (serve's feedback tool, 0.33.0). */
+export interface FeedbackInput {
+  caller: string;
+  onBehalfOf: string | null;
+  turnId: string | null;
+  clientUa: string | null;
+  /** The user's own words. Never empty; U+0000 removed. */
+  feedback: string;
+  /** The agent's notes on what the feedback is about, or null. */
+  agentContext: string | null;
+}
+
+/**
+ * Where feedback reports go. `record` resolves once the report is stored, with
+ * its id. One that outlives the request deadline may still store it after the
+ * agent heard an error, so a retried report can be there twice.
+ */
+export interface FeedbackStore {
+  record(input: FeedbackInput): Promise<{ id: string }>;
 }
 
 export interface StoppableServer {
@@ -323,11 +363,134 @@ export function defineToolScopes(t: ToolScopes): ToolScopes {
       );
     }
   }
+  const scoped = (field: "resources" | "prompts", check?: (key: string) => void) => {
+    const given = t[field];
+    if (given === undefined) return undefined;
+    if (!isPlainRecord(given)) throw fail(`${field} must be an object`, given);
+    const out: Record<string, string> = {};
+    for (const [key, scope] of Object.entries(given)) {
+      if (!isScope(scope))
+        throw fail(`${field}[${JSON.stringify(key)}] must be a non-empty string`, scope);
+      if (!Object.hasOwn(implies, scope)) {
+        throw fail(
+          `${field}[${JSON.stringify(key)}] needs ${JSON.stringify(scope)}, which implies does not declare`,
+          Object.keys(implies),
+        );
+      }
+      check?.(key);
+      out[check ? canonicalPrefix(key) : key] = scope;
+    }
+    return Object.freeze(out);
+  };
+  const resources = scoped("resources", (prefix) => {
+    if (canonicalPrefixOrNull(prefix) === null) {
+      throw fail(
+        `resources[${JSON.stringify(prefix)}] must be a URL ending in "/" without needless percent-escapes, or a bare scheme like "skill://"`,
+        prefix,
+      );
+    }
+  });
+  const prompts = scoped("prompts");
   return Object.freeze({
     id: t.id,
     tools: Object.freeze(tools),
     implies: Object.freeze(implies),
+    ...(resources === undefined ? {} : { resources }),
+    ...(prompts === undefined ? {} : { prompts }),
   });
+}
+
+const BARE_SCHEME = /^[a-z][a-z0-9+.-]*:\/\/$/;
+
+/** A resource prefix in canonical form, or null when it is not one (no "/" end, unparsable). */
+function canonicalPrefixOrNull(prefix: string): string | null {
+  if (BARE_SCHEME.test(prefix.toLowerCase())) return prefix.toLowerCase();
+  if (!prefix.endsWith("/")) return null;
+  try {
+    const canonical = new URL(prefix).toString();
+    // An escape a handler would undo has one plain spelling: the prefix must use it.
+    return canonical.endsWith("/") && uriForms(canonical)?.length === 1 ? canonical : null;
+  } catch {
+    return null;
+  }
+}
+
+function canonicalPrefix(prefix: string): string {
+  return canonicalPrefixOrNull(prefix) ?? prefix;
+}
+
+/** `uri` as the SDK looks it up (`new URL(uri).toString()`), or null when unparsable. */
+export function canonicalUri(uri: string): string | null {
+  try {
+    return new URL(uri).toString();
+  } catch {
+    return null;
+  }
+}
+
+/** How often one URI may be unescaped before it is refused. A real one needs one round at most. */
+const UNESCAPE_ROUNDS = 4;
+
+/**
+ * `uri` as sent and as a handler that decodes it would see it: percent-escapes
+ * of ASCII characters are undone and the dot segments that appear resolved,
+ * until nothing changes. Escaped "?" and "#" stay, so a decoded path never
+ * turns into a query. Null: unparsable, or escaped over and over.
+ */
+function uriForms(uri: string): readonly string[] | null {
+  const forms: string[] = [];
+  let next = canonicalUri(uri);
+  for (let round = 0; next !== null && round <= UNESCAPE_ROUNDS; round++) {
+    if (forms.includes(next)) return forms;
+    forms.push(next);
+    next = canonicalUri(
+      next.replace(/%(?!23|3f)([0-7][0-9a-f])/gi, (_, hex: string) =>
+        String.fromCharCode(Number.parseInt(hex, 16)),
+      ),
+    );
+  }
+  return null;
+}
+
+/** The scope of the longest declared prefix of `canonical`; a prefix also covers itself without its "/". */
+function scopeOfForm(reg: ToolScopes, canonical: string): string | undefined {
+  let best: string | undefined;
+  for (const prefix of Object.keys(reg.resources ?? {})) {
+    const covers = canonical.startsWith(prefix) || `${canonical}/` === prefix;
+    if (covers && (best === undefined || prefix.length > best.length)) best = prefix;
+  }
+  return best === undefined ? undefined : reg.resources?.[best];
+}
+
+/**
+ * The scope a resource URI needs: the longest declared prefix of its
+ * canonical form. Undefined when the URI is unparsable or no prefix covers it.
+ */
+export function resourceScope(reg: ToolScopes, uri: string): string | undefined {
+  const canonical = canonicalUri(uri);
+  return canonical === null ? undefined : scopeOfForm(reg, canonical);
+}
+
+/**
+ * True when a prefix covers `uri` and the caller holds its scope, for the URI
+ * as sent and as a handler that decodes it would read it: an escaped spelling
+ * of a narrower prefix needs that prefix's scope too.
+ */
+export function canReadResource(reg: ToolScopes, caller: Caller, uri: string): boolean {
+  const forms = uriForms(uri);
+  return (
+    forms?.every((form) => {
+      const scope = scopeOfForm(reg, form);
+      return scope !== undefined && caller.scopes.has(scope);
+    }) ?? false
+  );
+}
+
+/** True when the registry declares the prompt and the caller holds its scope. */
+export function canGetPrompt(reg: ToolScopes, caller: Caller, name: string): boolean {
+  const scope =
+    reg.prompts !== undefined && Object.hasOwn(reg.prompts, name) ? reg.prompts[name] : undefined;
+  return scope !== undefined && caller.scopes.has(scope);
 }
 
 /**

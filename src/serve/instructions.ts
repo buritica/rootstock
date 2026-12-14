@@ -2,18 +2,19 @@
 // any tool call. The SDK returns it from `initialize` (2025-era) and from
 // `server/discover` (2026-07-28), so it is resolved for those two only.
 import { className, configError, isPositiveInteger } from "./errors.ts";
-import type { LogEvent } from "./types.ts";
+import type { Caller, LogEvent } from "./types.ts";
 
 export interface InstructionOptions {
   /**
    * The server's MCP instructions, returned from `initialize` and
    * `server/discover`. Absent: none. A string is checked when the service is
-   * built. A function is called per such request with the caller's headers,
-   * after auth, and may answer undefined for none; a result that is too long
-   * or not a string, or a throw, sends none and logs
-   * `serve.instructions_failed`. The request is served either way.
+   * built. A function is called per such request with the caller's headers
+   * and (0.33.0) the caller, after auth, so text that names scoped tools or
+   * skills can leave them out for a caller who lacks the scope. It may answer
+   * undefined for none; a result that is too long or not a string, or a
+   * throw, sends none and logs `serve.instructions_failed`. The request is served either way.
    */
-  instructions?: string | ((caller: { headers: Headers }) => string | undefined);
+  instructions?: string | ((request: { headers: Headers; caller: Caller }) => string | undefined);
   /**
    * The most UTF-8 bytes `instructions` may hold. Default 3900: clients cut
    * the text they show the model, and one measured client showed the first
@@ -37,7 +38,7 @@ type LogFields = Parameters<LogEvent>[1];
 export function instructionsFor(
   o: InstructionOptions,
   log: LogEvent,
-): (parsed: unknown, headers: Headers, fields: LogFields) => string | undefined {
+): (parsed: unknown, headers: Headers, caller: Caller, fields: LogFields) => string | undefined {
   const { instructions, maxInstructionBytes: maxBytes = DEFAULT_MAX_INSTRUCTION_BYTES } = o;
   if (!isPositiveInteger(maxBytes)) {
     throw configError("createMcpService", "maxInstructionBytes must be an integer > 0", maxBytes);
@@ -60,7 +61,7 @@ export function instructionsFor(
       instructions,
     );
   }
-  return (parsed, headers, fields) => {
+  return (parsed, headers, caller, fields) => {
     const messages = Array.isArray(parsed) ? parsed : [parsed];
     if (!messages.some((m) => CARRIERS.includes(m?.method))) return undefined;
     const failed = (reason: string, detail: LogFields = {}) => {
@@ -69,7 +70,7 @@ export function instructionsFor(
     };
     let text: string | undefined;
     try {
-      text = instructions({ headers });
+      text = instructions({ headers, caller });
     } catch (err) {
       return failed("threw", { errorClass: className(err), error: err });
     }
