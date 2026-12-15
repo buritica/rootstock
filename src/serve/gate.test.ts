@@ -860,5 +860,8 @@ describe("turn budget on a tool with an output schema", () => {
     expect(JSON.parse(second.result?.content[0]?.text ?? "")).toEqual(
       second.result?.structuredContent,
     );
+    // No isError now, so the record's ok=false rests on the refusal's class.
+    const refused = s.records.filter((r) => r.errorClass === "TurnBudgetExhausted");
+    expect(refused.map((r) => [r.tool, r.ok])).toEqual([["enveloped", false]]);
   });
 });
