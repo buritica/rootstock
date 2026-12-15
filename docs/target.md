@@ -535,7 +535,14 @@ key, `pickDocuments` applies the policy and `pageOf` computes a page.
 itself says the record was written or changed, as ISO 8601, or null. The pack
 fills it only when the app passes `sourceDateOf`, a trusted SQL expression
 over the entity's row; otherwise the key is absent. A value that is not a date
-answers null, so ingested text cannot travel in it.
+answers null, so ingested text cannot travel in it. Likewise `sourceAuthor`,
+who wrote or owns the record as the source names them, filled only when the
+app passes `sourceAuthorOf`: one line of at most 200 characters, or null. It
+is the source's own text, so the answer lists `citations[].sourceAuthor` among
+its untrusted fields. Both come from one read per answer. An app whose own
+tool builds citations calls `withSourceFacts` (and adds `sourceFactFields` to
+its untrusted list) to answer the same. Records that disagree are told apart
+by these: which is newer, and whose.
 
 **Answer contract.** One versioned text (`answerContract`) says how to answer
 from the pack's results: answer first, rest every key fact on wording in a

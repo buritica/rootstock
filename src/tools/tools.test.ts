@@ -95,6 +95,11 @@ describe("checkEnvelope", () => {
     expect(checkEnvelope({ ...ok, citations: [{ ...c, sourceDate: 7 }] })).toEqual([
       "citations[0].sourceDate is not a string or null",
     ]);
+    for (const extra of [{ sourceAuthor: null }, { sourceAuthor: "Ana" }])
+      expect(checkEnvelope({ ...ok, citations: [{ ...c, ...extra }] })).toEqual([]);
+    expect(checkEnvelope({ ...ok, citations: [{ ...c, sourceAuthor: 7 }] })).toEqual([
+      "citations[0].sourceAuthor is not a string or null",
+    ]);
     const { url: _url, ...bare } = c;
     expect(checkEnvelope({ ...ok, citations: [bare] })).toEqual([
       "citations[0].url is not a string or null",
@@ -382,10 +387,15 @@ describe("sourceDateOf", () => {
   const cited = { entity_id: "e1", surface: "notes", native_id: "n", url: null };
   const stamps = { snapshot_as_of: null, ingested_at: "2026-01-01T00:00:00Z" };
   const entity = { id: "e1", kind: "p", slug: "s", name: "S", description: null, body: "b" };
-  const run = async (over: Partial<PackDeps>, date: string | null) => {
+  const run = async (
+    over: Partial<PackDeps>,
+    date: string | null,
+    author: string | null = null,
+  ) => {
     const texts: string[] = [];
     const rowsFor = (text: string): object[] => {
-      if (text.includes("source_date")) return [{ id: "e1", source_date: date }];
+      if (text.includes("source_date"))
+        return [{ id: "e1", source_date: date, source_author: author }];
       if (text.includes('"surface_refs"')) return [{ ...cited, ...stamps }];
       return [{ ...entity, attrs: "{}", updated_at: "", body_length: 1 }];
     };
@@ -396,7 +406,7 @@ describe("sourceDateOf", () => {
       },
     });
     const r = await readTool({ ...deps, sql: db, ...over }, { kind: "p", slug: "s" });
-    return { citation: r.citations[0], texts };
+    return { citation: r.citations[0], texts, untrusted: r.untrusted.fields };
   };
 
   test("fills sourceDate from the app's expression; without one there is no key and no read", async () => {
@@ -407,6 +417,21 @@ describe("sourceDateOf", () => {
     const off = await run({}, "2026-03-01");
     expect(off.citation).not.toHaveProperty("sourceDate");
     expect(off.texts).toHaveLength(on.texts.length - 1);
+  });
+
+  test("fills sourceAuthor as one line, in the same read as the date, and marks it untrusted", async () => {
+    const sourceDateOf = trusted("e.attrs->>'updated_at'");
+    const sourceAuthorOf = trusted("e.attrs->>'author'");
+    const both = await run({ sourceDateOf, sourceAuthorOf }, "2026-03-01", " Ana\n\tRuiz\u0000 ");
+    expect(both.citation).toMatchObject({ sourceDate: "2026-03-01", sourceAuthor: "Ana Ruiz" });
+    expect(both.texts.filter((t) => t.includes("source_date"))).toHaveLength(1);
+    expect(both.untrusted).toContain("citations[].sourceAuthor");
+    const alone = await run({ sourceAuthorOf }, "2026-03-01", "   ");
+    expect(alone.citation?.sourceAuthor).toBeNull();
+    expect(alone.citation).not.toHaveProperty("sourceDate");
+    const off = await run({ sourceDateOf }, "2026-03-01", "Ana");
+    expect(off.citation).not.toHaveProperty("sourceAuthor");
+    expect(off.untrusted).not.toContain("citations[].sourceAuthor");
   });
 });
 

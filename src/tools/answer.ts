@@ -2,7 +2,7 @@
 import { type Citation, citationsFor } from "../graph/read.ts";
 import { type Envelope, shapeCitations, UNTRUSTED_NOTICE, untrusted } from "./envelope.ts";
 import type { PackDeps } from "./index.ts";
-import { withSourceDates } from "./source-date.ts";
+import { sourceFactFields, withSourceFacts } from "./source-date.ts";
 
 /** The envelope of a pack answer: citations shaped in `entityOrder`, their cut reported in `truncated.citations`. */
 export const env = (
@@ -18,10 +18,10 @@ export const env = (
     citations: shaped.citations,
     coverage,
     truncated: { ...truncated, citations: shaped.cut },
-    untrusted: untrusted(fields, d.notice ?? UNTRUSTED_NOTICE),
+    untrusted: untrusted([...fields, ...sourceFactFields(d)], d.notice ?? UNTRUSTED_NOTICE),
   };
 };
 
-/** The entities' citations, with their `sourceDate` when the app supplies one. */
+/** The entities' citations, with their `sourceDate` and `sourceAuthor` when the app supplies them. */
 export const citationsOf = async (d: PackDeps, ids: readonly string[]) =>
-  withSourceDates(d, await citationsFor(d.sql, d.spec, ids));
+  withSourceFacts(d, await citationsFor(d.sql, d.spec, ids));

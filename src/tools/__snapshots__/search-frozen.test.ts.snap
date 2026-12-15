@@ -71,6 +71,12 @@ exports[`without paging or filters, search is what it was before them 1`] = `
                 "null",
               ],
             },
+            "sourceAuthor": {
+              "type": [
+                "string",
+                "null",
+              ],
+            },
             "sourceDate": {
               "type": [
                 "string",

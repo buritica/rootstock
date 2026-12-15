@@ -7,6 +7,8 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+- `tools`: a citation may carry `sourceAuthor`, who wrote or owns the record as the source names them, when the app passes `PackDeps.sourceAuthorOf` (a trusted SQL expression over the entity row `e`, like `sourceDateOf`). One line of at most 200 characters (`SOURCE_AUTHOR_MAX_CHARS`; control characters and runs of white space fold to one space), or null; listed as untrusted (`citations[].sourceAuthor`) in every answer while set. Read in the same query as `sourceDate`. New exports `withSourceFacts` (adds both to citations an app's own tool built; replaces the internal `withSourceDates`), `sourceFactFields`, `oneLineAuthor` and `SourceFactsDeps`. Off by default; the pack's output schemas name the new optional field, so a frozen `tools/list` changes. No migration.
+
 ## 0.34.0 (2026-12-15)
 
 The turn budget's spent answer is a normal answer again on a structured tool whose output schema is the bare envelope, so agents stop reading it as a failed call there.

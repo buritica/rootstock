@@ -181,6 +181,7 @@ const CITATION_CORE: Readonly<Record<keyof Citation, "string" | "string?" | "opt
   snapshotAsOf: "string?",
   ingestedAt: "string",
   sourceDate: "optional",
+  sourceAuthor: "optional",
 };
 
 /** Path grammar: `.` separates keys, `[]` is every array element, `*` any object key. */

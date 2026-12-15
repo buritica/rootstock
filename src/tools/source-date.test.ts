@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isoDate } from "./source-date.ts";
+import { isoDate, oneLineAuthor, SOURCE_AUTHOR_MAX_CHARS } from "./source-date.ts";
 
 describe("isoDate", () => {
   test("a day, a zoned time and a local time pass as ISO 8601", () => {
@@ -30,5 +30,19 @@ describe("isoDate", () => {
       "1772323200",
     ])
       expect(isoDate(value), String(value)).toBeNull();
+  });
+});
+
+describe("oneLineAuthor", () => {
+  test("one line, white space and control characters folded, blank is null", () => {
+    expect(oneLineAuthor("  Ana \r\n Ruiz\u2028(eng)\u0007 ")).toBe("Ana Ruiz (eng)");
+    for (const value of [null, "", " \n\t "]) expect(oneLineAuthor(value)).toBeNull();
+  });
+
+  test("cut at the cap by characters, never inside a surrogate pair", () => {
+    const long = "😀".repeat(SOURCE_AUTHOR_MAX_CHARS + 5);
+    const cut = oneLineAuthor(long) ?? "";
+    expect([...cut]).toHaveLength(SOURCE_AUTHOR_MAX_CHARS);
+    expect(cut.isWellFormed()).toBe(true);
   });
 });
