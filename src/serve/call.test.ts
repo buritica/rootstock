@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { McpServer, ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import {
+  budgetAnswer,
   type CallHandle,
   currentCall,
   installSeams,
@@ -1083,5 +1084,35 @@ describe("imagine-gate seam details", () => {
       "usage.sink_failed",
       { tool: "echo", stage: "record", errorClass: "SyntaxError" },
     ]);
+  });
+});
+
+describe("budgetAnswer", () => {
+  const answer = { turnBudget: { remaining: 0, exhausted: true }, message: "spent" };
+  const text = JSON.stringify(answer);
+
+  test("a tool without an output schema gets the plain text", () => {
+    expect(budgetAnswer(answer, undefined)).toEqual({ content: [{ type: "text", text }] });
+  });
+
+  test("a schema that rejects the budget answer gets an error", () => {
+    expect(budgetAnswer(answer, z.object({ hits: z.array(z.string()) }))).toEqual({
+      content: [{ type: "text", text }],
+      isError: true,
+    });
+  });
+
+  test("a schema it cannot read, or one whose parse throws, gets an error", () => {
+    const throwing = {
+      safeParse: () => {
+        throw new Error("boom");
+      },
+    };
+    for (const schema of [{ type: "object" }, throwing, "not a schema"]) {
+      expect(budgetAnswer(answer, schema)).toEqual({
+        content: [{ type: "text", text }],
+        isError: true,
+      });
+    }
   });
 });
