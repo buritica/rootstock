@@ -536,6 +536,9 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
 
   // P6: ids already processed this run (a repeat of one is a duplicate).
   const processed = new Set<string>();
+  // Ids quarantined by an earlier batch of this run: a later unchanged
+  // sighting (a stale listing hash, say) must not resolve that fresh failure.
+  const quarantinedThisRun = new Set<string>();
 
   // P7
   let batchNo = 0;
@@ -574,15 +577,17 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
     // P7.5
     const b = zero();
     const batchProcessed = new Set<string>();
+    const quarantinedHere = new Set<string>();
     /** The batch position of the ref that tripped the breaker (F6), else -1. */
     let trippedAt = -1;
     try {
       await tx.begin(async (t: TxSql<N>) => {
-        // Ids whose stored copy matches the source after this batch: written
-        // here, or found unchanged (skipped, repointed, or equal after the
-        // fetch). Their pending quarantine rows are resolved in step 3.
-        const current: string[] = [];
-        const quarantinedHere = new Set<string>();
+        // Ids whose pending quarantine rows step 3 may resolve: written here,
+        // or found unchanged (stored hash equal to the listing's or the
+        // fetched doc's, or claimed by tryRepoint).
+        const written: string[] = [];
+        const unchanged: string[] = [];
+        quarantinedHere.clear();
         const put = async (externalId: string, payload: unknown, reason: string): Promise<void> => {
           await quarantineSafe(
             t,
@@ -606,7 +611,7 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
           if (klass[i] === "skip") {
             b.unchanged += 1;
             batchProcessed.add(id);
-            current.push(id);
+            unchanged.push(id);
             return "none";
           }
           const got = fetched.get(i) as Fetched<D>;
@@ -656,7 +661,7 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
               b.repointed += 1;
               b.unchanged += 1;
               batchProcessed.add(id);
-              current.push(id);
+              unchanged.push(id);
               return hitOr("none");
             }
           }
@@ -664,7 +669,7 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
           if (unchangedAfterFetch(ref, doc, known)) {
             b.unchanged += 1;
             batchProcessed.add(id);
-            current.push(id);
+            unchanged.push(id);
             return hitOr("none");
           }
           // h
@@ -676,7 +681,7 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
           }
           b.written += 1;
           batchProcessed.add(id);
-          current.push(id);
+          written.push(id);
           return hitOr("clear");
         };
 
@@ -694,11 +699,15 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
           }
         }
 
-        // 3: resolve the pending rows of ids now current and not quarantined
-        // here. Unchanged ids count: their stored copy matches the source, so
-        // a row left by an earlier failure is moot (another writer, such as a
-        // push, stored it since).
-        const candidates = current.filter((id) => !quarantinedHere.has(id));
+        // 3: resolve the pending rows of ids written here, or found unchanged
+        // (the stored hash matches, so a row left by an earlier run's failure
+        // is moot: another writer, such as a push, stored it since). Never an
+        // id quarantined in this batch, nor an unchanged id quarantined
+        // earlier in this run.
+        const candidates = [
+          ...written.filter((id) => !quarantinedHere.has(id)),
+          ...unchanged.filter((id) => !quarantinedHere.has(id) && !quarantinedThisRun.has(id)),
+        ];
         if (candidates.length > 0) {
           try {
             await t.savepoint(async (sp) => {
@@ -750,6 +759,7 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
       return settle({ kind, error: cause });
     }
     for (const id of batchProcessed) processed.add(id);
+    for (const id of quarantinedHere) quarantinedThisRun.add(id);
     counts.fetched += b.fetched;
     counts.written += b.written;
     counts.unchanged += b.unchanged;
