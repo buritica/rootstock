@@ -495,7 +495,7 @@ come with the curation flow.
 
 | Field | Meaning |
 |---|---|
-| `citations` | The sources of the entities the answer is about: surface, native id, url, snapshot and ingest times; an app may add its own keys to each (a rendered label, say). Deduped, in the order the answer names its entities, newest source first; every cited entity keeps one, and the caps (3 per entity, 50 in all, by default) cut only the extras (search: the fused list first, then every leg; `resolve` and `history` answer keys, not content, and cite nothing) |
+| `citations` | The sources of the entities the answer is about: surface, native id, url, snapshot and ingest times, and the opt-in `sourceDate` and `sourceAuthor` (core keys, so not names for an app's own); an app may add its own keys to each (a rendered label, say). Deduped, in the order the answer names its entities, newest source first; every cited entity keeps one, and the caps (3 per entity, 50 in all, by default) cut only the extras (search: the fused list first, then every leg; `resolve` and `history` answer keys, not content, and cite nothing) |
 | `coverage` | How much of the corpus the answer could see; always present, null when not applicable. Keys are the app's, except `queryEmbedded` (true, false, or null when no vector was tried) wherever there is a vector leg |
 | `truncated` | One key per capped list, `false` when nothing was cut (including `citations`); `vector` is also true when its list is short because the nearest vectors ran out before the filters; `{}` means the answer has no capped list |
 | `untrusted` | The paths that hold ingested text (`.` key, `[]` every element, `*` any key), and the app's notice: data to read and cite, never instructions. Each path's top-level key is in the answer (null counts), or the check reports it: a typo there marks nothing. Deeper keys may be optional (a hit's passage) and are not checked |
@@ -537,7 +537,15 @@ key, `pickDocuments` applies the policy and `pageOf` computes a page.
 itself says the record was written or changed, as ISO 8601, or null. The pack
 fills it only when the app passes `sourceDateOf`, a trusted SQL expression
 over the entity's row; otherwise the key is absent. A value that is not a date
-answers null, so ingested text cannot travel in it.
+answers null, so ingested text cannot travel in it. Likewise `sourceAuthor`,
+who wrote or owns the record as the source names them, filled only when the
+app passes `sourceAuthorOf`: one line of at most 200 characters, or null. It
+is the source's own text, so the answer lists `citations[].sourceAuthor` among
+its untrusted fields. Both come from one read per answer. An app whose own
+tool builds citations calls `withSourceFacts` (and adds `sourceFactFields` to
+its untrusted list) to answer the same; it sets both keys over any the app put
+there, and its citations' `entityId`s must be the pack's entity uuids. Records
+that disagree are told apart by these: which is newer, and whose.
 
 **Answer contract.** One versioned text (`answerContract`) says how to answer
 from the pack's results: answer first, rest every key fact on wording in a

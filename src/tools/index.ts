@@ -54,7 +54,7 @@ import {
   SearchRefusedError,
 } from "./paging.ts";
 import { searchTool } from "./search.ts";
-import { withSourceDates } from "./source-date.ts";
+import { withSourceFacts } from "./source-date.ts";
 
 export {
   type AnchorLink,
@@ -110,6 +110,13 @@ export {
 } from "./paging.ts";
 export { poolExtraLeg, type SearchInput, searchTool } from "./search.ts";
 export { type PackSkillOptions, packSkillFiles } from "./skill.ts";
+export {
+  oneLineAuthor,
+  SOURCE_AUTHOR_MAX_CHARS,
+  type SourceFactsDeps,
+  sourceFactFields,
+  withSourceFacts,
+} from "./source-date.ts";
 
 export const TOOL_NAMES = [
   "search",
@@ -168,6 +175,17 @@ export interface PackDeps {
    * date answers null. Costs one read per answer that cites. Absent: no key.
    */
   readonly sourceDateOf?: Fragment | Trusted;
+  /**
+   * Each citation's `sourceAuthor`: a trusted SQL expression over its
+   * entity's row (alias `e`), such as `` sql`e.attrs->>'author'` ``, giving
+   * who wrote or owns the record as the source names them. Answered as one
+   * line of at most 200 characters, or null; it is the source's own text, so
+   * every answer lists `citations[].sourceAuthor` as untrusted. A value that
+   * is not a string comes back as its text (write `->>` for text). Read with
+   * `sourceDateOf` in one statement, so an expression that errors fails every
+   * citing answer. Absent: no key.
+   */
+  readonly sourceAuthorOf?: Fragment | Trusted;
   /**
    * Whole documents in search answers (off by default): a fused hit whose
    * body is at most `wholeBelowChars` comes back whole in `documents`, the
@@ -323,7 +341,7 @@ export async function contextPackTool(d: PackDeps, input: { kind: string; slug: 
     pack,
     ...env(
       d,
-      await withSourceDates(d, citations),
+      await withSourceFacts(d, citations),
       [p.entity.id],
       { body: p.bodyTruncated, nodes: p.neighborhood.truncated },
       [
@@ -382,6 +400,7 @@ export const ENVELOPE_SCHEMA = {
       snapshotAsOf: z.string().nullable(),
       ingestedAt: z.string(),
       sourceDate: z.string().nullable().optional(),
+      sourceAuthor: z.string().nullable().optional(),
     }),
   ),
   coverage: z.record(z.string(), z.union([z.number(), z.boolean(), z.null()])).nullable(),

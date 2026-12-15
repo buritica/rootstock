@@ -53,6 +53,8 @@ export interface Citation {
   readonly ingestedAt: string;
   /** When the source itself says it was written or changed (ISO 8601); only where the app supplies it. */
   readonly sourceDate?: string | null;
+  /** Who wrote or owns the record, as the source names them (the source's own text); only where the app supplies it. */
+  readonly sourceAuthor?: string | null;
 }
 
 export interface SearchOptions {

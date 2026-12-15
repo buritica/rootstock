@@ -31,7 +31,11 @@ export const GUIDANCE_MAX_BYTES = 300;
 
 export type EnvelopeTier = "untrusted" | "full";
 
-/** A citation: the core keys are fixed; an app may add its own keys (e.g. a rendered label). */
+/**
+ * A citation: the core keys are fixed; an app may add its own keys (e.g. a
+ * rendered label). `sourceDate` and `sourceAuthor` are core keys (a string or
+ * null), so an app's own key takes another name.
+ */
 export type ToolCitation = Citation & { readonly [appKey: string]: Json };
 
 export interface Untrusted {
@@ -181,6 +185,7 @@ const CITATION_CORE: Readonly<Record<keyof Citation, "string" | "string?" | "opt
   snapshotAsOf: "string?",
   ingestedAt: "string",
   sourceDate: "optional",
+  sourceAuthor: "optional",
 };
 
 /** Path grammar: `.` separates keys, `[]` is every array element, `*` any object key. */

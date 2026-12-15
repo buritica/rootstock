@@ -7,6 +7,8 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+- `tools`: a citation may carry `sourceAuthor`, who wrote or owns the record as the source names them, when the app passes `PackDeps.sourceAuthorOf` (a trusted SQL expression over the entity row `e`, like `sourceDateOf`). One line of at most 200 characters (`SOURCE_AUTHOR_MAX_CHARS`; runs of control characters, format characters (bidi, zero-width, tag) and white space become one space), or null. Listed as untrusted (`citations[].sourceAuthor`) in every answer while set. Read in one statement with `sourceDate`, so a broken `sourceAuthorOf` fails every citing answer, the date too. New exports `withSourceFacts` (adds both to citations an app's own tool built: it keeps the app's own citation keys except `sourceDate` and `sourceAuthor`, which it sets, null when the entity has no row; it reads only citations whose `entityId` is an entity of the pack, as the id is cast to uuid; replaces the internal `withSourceDates`), `sourceFactFields`, `oneLineAuthor` and `SourceFactsDeps`. Off by default; the pack's output schemas name the new optional field, so a frozen `tools/list` changes. `sourceAuthor` is now a core citation key (a string or null): an app type extending `Citation` with its own `sourceAuthor` of another type, or one putting a non-string `sourceAuthor` on citations at runtime, must rename it. No database migration.
+
 ## 0.36.0 (2026-12-15)
 
 The pull runner clears a quarantined record when a later run lists it again and finds it stored and current, not only when that run writes it.
