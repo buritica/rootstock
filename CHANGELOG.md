@@ -9,15 +9,15 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## 0.34.0 (2026-12-15)
 
-The turn budget's spent answer is a normal answer again on structured tools, so agents stop reading it as a failed call.
+The turn budget's spent answer is a normal answer again on a structured tool whose output schema is the bare envelope, so agents stop reading it as a failed call there.
 
-**Who should upgrade:** apps that run a turn budget on tools declaring an output schema. Others gain nothing.
+**Who should upgrade:** apps that run a turn budget on their own tools with `envelopeOutputSchema()` and no required fields of their own. The tool pack's tools (search, read and the rest) have required fields, so they still answer `isError`; others gain nothing.
 
-**Breaking:** one answer changes shape. A tool whose output schema passes the budget fields plus an empty envelope unchanged now gets `isError` unset instead of `true`, with `structuredContent`; a client or test that keyed on `isError` for the spent budget must read `turnBudget.exhausted` instead. Other schema tools answer as in 0.33.0. No API changes.
+**Breaking:** one answer changes shape. A tool whose output schema passes the budget fields plus an empty envelope unchanged now gets `isError` unset instead of `true`, with `structuredContent`; a client or test that keyed on `isError` for the spent budget must read `turnBudget.exhausted` instead, and a dashboard that counts `isError` should count `TurnBudgetExhausted` in the call log. Other schema tools answer as in 0.33.0. No API changes.
 
 **Migrations:** none.
 
-- `serve`: the turn budget's spent answer for a tool with an output schema is again a normal (non-error) answer when the budget fields plus an empty envelope (`citations: []`, `coverage: null`, `truncated: {}`, `untrusted` with no fields) pass that tool's schema unchanged (its Standard Schema check, as the MCP SDK runs it, with no key stripped and no default filled), as they do for every `envelopeOutputSchema` tool; the same object is the text and `structuredContent`. Any other schema (one that rejects it, a strict `z.object` that would strip the budget fields, a raw shape, an async validator) still gets `isError: true` (0.33.0's behaviour). Agents no longer read the spent budget as a failed call. Apps that reworded their spent-budget message around the error can drop that.
+- `serve`: the turn budget's spent answer for a tool with an output schema is again a normal (non-error) answer when the budget fields plus an empty envelope (`citations: []`, `coverage: null`, `truncated: {}`, `untrusted` with no fields) pass that tool's schema unchanged (its Standard Schema check, as the MCP SDK runs it, with no key stripped and no default filled), as they do for `envelopeOutputSchema()` with no required fields of its own; the same object is the text and `structuredContent`. Any other schema (one with a required field of its own, as every tool-pack tool has, a strict `z.object` that would strip the budget fields, a raw shape, an async validator) still gets `isError: true` (0.33.0's behaviour). Agents no longer read the spent budget as a failed call. Apps that reworded their spent-budget message around the error can drop that.
 
 ## 0.33.0 (2026-12-14)
 

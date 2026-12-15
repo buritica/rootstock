@@ -1139,8 +1139,18 @@ describe("budgetAnswer", () => {
       },
     };
     const asyncOne = { "~standard": { validate: async (v: unknown) => ({ value: v }) } };
+    const rejecting = {
+      "~standard": { validate: () => Promise.reject(new Error("async boom")) },
+    };
     const rawShape = { citations: z.array(z.unknown()) };
-    for (const schema of [{ type: "object" }, throwing, asyncOne, rawShape, "not a schema"]) {
+    for (const schema of [
+      { type: "object" },
+      throwing,
+      asyncOne,
+      rejecting,
+      rawShape,
+      "not a schema",
+    ]) {
       expect(budgetAnswer(answer, schema)).toEqual({
         content: [{ type: "text", text }],
         isError: true,

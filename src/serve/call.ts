@@ -742,9 +742,10 @@ export function installSeamsWith(
  * when the budget answer plus an empty envelope passes the schema's Standard
  * Schema check (`~standard.validate`, as the MCP SDK validates) unchanged:
  * no key stripped, no default filled, so what is sent is what the client's
- * own check of the advertised schema sees. That holds for every
- * `envelopeOutputSchema` tool. Anything else (a strict object, a raw shape,
- * an async validator) answers `isError`, since a validating client refuses
+ * own check of the advertised schema sees. That holds for
+ * `envelopeOutputSchema()` with no required fields of its own. Anything else
+ * (a required field the answer lacks, as the tool pack's tools have, a strict
+ * object, a raw shape, an async validator) answers `isError`, since a validating client refuses
  * a schema tool's answer without matching structured content.
  */
 export function budgetAnswer(
@@ -774,7 +775,13 @@ function passesUnchanged(schema: unknown, value: Record<string, unknown>): boole
   if (!isRecord(std) || typeof std.validate !== "function") return false;
   try {
     const r = (std.validate as (v: unknown) => unknown)(value);
-    if (!isRecord(r) || typeof r.then === "function") return false;
+    if (!isRecord(r)) return false;
+    if (typeof r.then === "function") {
+      // An async validator is a miss; swallow its outcome so a rejection
+      // can't surface as an unhandled one and take the process down.
+      (r as unknown as Promise<unknown>).then(undefined, () => {});
+      return false;
+    }
     if (Array.isArray(r.issues) && r.issues.length > 0) return false;
     return canonicalJson(r.value) === canonicalJson(value);
   } catch {
