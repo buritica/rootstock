@@ -341,7 +341,8 @@ forward on 0.8.x only: an older line can never ship a migration there.
 - **`runPull` fetches outside any transaction.** Per batch it reads what is
   stored (`existing`), fetches what changed at most `fetchConcurrency` at a
   time, then opens one transaction for the batch's loads, quarantine rows,
-  resolves and cursor. A fetch can take minutes without holding a backend
+  resolves and cursor. A pending quarantine row is resolved when its id is
+  written, or found unchanged, by a later batch. A fetch can take minutes without holding a backend
   idle in a transaction.
 - **A killed run converges.** The cursor moves with the batch that covers
   it, so a run killed mid-batch leaves that batch uncommitted and the next

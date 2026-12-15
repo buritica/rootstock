@@ -420,6 +420,37 @@ describe("RD3 resolve", () => {
     await pull(env, memSource(env, main.transactor, [{ id: "a", hash: "1" }]));
     expect((await quarantineRows(sql, env))[0]?.status).toBe("resolved");
   });
+
+  // Another writer (a push door) stores the doc between runs: the next run
+  // finds it unchanged and must still clear the earlier failure.
+  test.each([
+    ["skipped before the fetch", {}],
+    ["unchanged after the fetch", { hashAfterFetch: true }],
+  ])(
+    "a doc stored since, then found unchanged (%s), resolves the pending row",
+    async (_label, rec) => {
+      const env = await fresh();
+      await pull(env, memSource(env, main.transactor, [{ id: "a", hash: "1", failLoad: true }]));
+      expect((await quarantineRows(sql, env))[0]?.status).toBe("pending");
+      await sql.unsafe(`INSERT INTO ${env.D} (external_id, content_hash) VALUES ('a', '1')`);
+      const report = await pull(
+        env,
+        memSource(env, main.transactor, [{ id: "a", hash: "1", ...rec }]),
+      );
+      expect(report).toMatchObject({ written: 0, unchanged: 1 });
+      expect((await quarantineRows(sql, env))[0]?.status).toBe("resolved");
+    },
+  );
+
+  test("a repointed doc resolves the pending row", async () => {
+    const env = await fresh();
+    await pull(env, memSource(env, main.transactor, [{ id: "a", hash: "1", failLoad: true }]));
+    await pull(
+      env,
+      memSource(env, main.transactor, [{ id: "a", hash: "1" }], { repoint: () => true }),
+    );
+    expect((await quarantineRows(sql, env))[0]?.status).toBe("resolved");
+  });
 });
 
 describe("RD4 no transaction is open during a fetch", () => {

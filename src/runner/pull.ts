@@ -578,7 +578,10 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
     let trippedAt = -1;
     try {
       await tx.begin(async (t: TxSql<N>) => {
-        const written: string[] = [];
+        // Ids whose stored copy matches the source after this batch: written
+        // here, or found unchanged (skipped, repointed, or equal after the
+        // fetch). Their pending quarantine rows are resolved in step 3.
+        const current: string[] = [];
         const quarantinedHere = new Set<string>();
         const put = async (externalId: string, payload: unknown, reason: string): Promise<void> => {
           await quarantineSafe(
@@ -603,6 +606,7 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
           if (klass[i] === "skip") {
             b.unchanged += 1;
             batchProcessed.add(id);
+            current.push(id);
             return "none";
           }
           const got = fetched.get(i) as Fetched<D>;
@@ -652,6 +656,7 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
               b.repointed += 1;
               b.unchanged += 1;
               batchProcessed.add(id);
+              current.push(id);
               return hitOr("none");
             }
           }
@@ -659,6 +664,7 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
           if (unchangedAfterFetch(ref, doc, known)) {
             b.unchanged += 1;
             batchProcessed.add(id);
+            current.push(id);
             return hitOr("none");
           }
           // h
@@ -670,7 +676,7 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
           }
           b.written += 1;
           batchProcessed.add(id);
-          written.push(id);
+          current.push(id);
           return hitOr("clear");
         };
 
@@ -688,8 +694,11 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
           }
         }
 
-        // 3: resolve the pending rows of ids written here and not quarantined here.
-        const candidates = written.filter((id) => !quarantinedHere.has(id));
+        // 3: resolve the pending rows of ids now current and not quarantined
+        // here. Unchanged ids count: their stored copy matches the source, so
+        // a row left by an earlier failure is moot (another writer, such as a
+        // push, stored it since).
+        const candidates = current.filter((id) => !quarantinedHere.has(id));
         if (candidates.length > 0) {
           try {
             await t.savepoint(async (sp) => {

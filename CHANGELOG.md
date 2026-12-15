@@ -7,6 +7,8 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+- `runner`: `runPull` now resolves a pending quarantine row when the run finds that id **unchanged** (skipped before the fetch, repointed, or equal after the fetch), not only when it writes it. The stored copy matches the source, so the earlier failure is moot. This is what clears a row when another writer, such as a push door, stored the doc after a pull run quarantined it. Before this change such a row stayed pending forever, because every later run skipped the doc. **Behaviour change:** apps that count pending quarantine rows will see fewer of them. A test that expects a row to stay pending across an unchanged run must now expect `resolved`. No API or migration change.
+
 ## 0.35.0 (2026-12-15)
 
 Vector search over an app's own tables, with the pgvector settings named per statement, and Slack refusals that say which error Slack sent, with opt-in retries for transient ones.
