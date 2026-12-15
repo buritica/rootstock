@@ -296,6 +296,83 @@ describe("createSlackClient", () => {
     );
   });
 
+  test("an ok:false refusal carries Slack's error word and the scope it needs", async () => {
+    const { client } = harness(() =>
+      json({ ok: false, error: "missing_scope", needed: "groups:history" }),
+    );
+    const refused = client.call("conversations.history", {});
+    await expect(refused).rejects.toBeInstanceOf(SlackApiError);
+    await expect(refused).rejects.toMatchObject({
+      code: "missing_scope",
+      needed: "groups:history",
+      name: "Error",
+    });
+    const http = harness(() => new Response("nope", { status: 403 }));
+    const httpRefused = http.client.call("files.info", {});
+    const httpErr = await httpRefused.then(
+      () => null,
+      (e: SlackApiError) => e,
+    );
+    expect(httpErr).toBeInstanceOf(SlackApiError);
+    expect(httpErr && "code" in httpErr).toBe(false);
+    expect(httpErr && "needed" in httpErr).toBe(false);
+    const noScope = harness(() => json({ ok: false, error: "not_in_channel" }));
+    const noScopeErr = await noScope.client.call("conversations.history", {}).then(
+      () => null,
+      (e: SlackApiError) => e,
+    );
+    expect(noScopeErr).toMatchObject({ code: "not_in_channel" });
+    expect(noScopeErr && "needed" in noScopeErr).toBe(false);
+    expect(Object.keys(new SlackApiError("m"))).toEqual([]);
+  });
+
+  test("transientErrors retries the listed ok:false words like a 5xx, and only those", async () => {
+    let n = 0;
+    const { client, sleeps, logs, calls } = harness(
+      () => {
+        n++;
+        if (n === 1) return json({ ok: false, error: "internal_error" });
+        if (n === 2) return json({ ok: false, error: "service_unavailable" });
+        return json({ ok: true, n });
+      },
+      { transientErrors: new Set(["internal_error", "service_unavailable"]) },
+    );
+    expect((await client.call("users.list", {})).body.n).toBe(3);
+    expect(calls).toHaveLength(3);
+    expect(sleeps).toEqual([2_000, 4_000]);
+    expect(logs.map(([e, f]) => [e, f.code])).toEqual([
+      ["slack.upstream_error", "internal_error"],
+      ["slack.upstream_error", "service_unavailable"],
+    ]);
+    const other = harness(() => json({ ok: false, error: "not_in_channel" }), {
+      transientErrors: new Set(["internal_error"]),
+    });
+    await expect(other.client.call("conversations.history", {})).rejects.toThrow(
+      "slack: conversations.history failed: not_in_channel",
+    );
+    expect(other.calls).toHaveLength(1);
+  });
+
+  test("a transient ok:false word that never clears ends with its own refusal", async () => {
+    const { client, calls } = harness(() => json({ ok: false, error: "fatal_error" }), {
+      transientErrors: new Set(["fatal_error"]),
+    });
+    const refused = client.call("users.list", {});
+    await expect(refused).rejects.toBeInstanceOf(SlackApiError);
+    await expect(refused).rejects.toMatchObject({ code: "fatal_error" });
+    expect(calls).toHaveLength(5);
+  });
+
+  test("transientErrors is copied at construction; mutating the passed Set changes nothing", async () => {
+    const words = new Set(["internal_error"]);
+    const { client, calls } = harness(() => json({ ok: false, error: "not_in_channel" }), {
+      transientErrors: words,
+    });
+    words.add("not_in_channel");
+    await expect(client.call("conversations.history", {})).rejects.toBeInstanceOf(SlackApiError);
+    expect(calls).toHaveLength(1);
+  });
+
   test("beforeAttempt may abandon a request before it is sent", async () => {
     const { client, calls } = harness(() => json({ ok: true }), {
       beforeAttempt: (r) => {
