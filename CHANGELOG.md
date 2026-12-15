@@ -7,7 +7,7 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
-- `source/slack`: `createSlackClient` takes `transientErrors`, a set of `ok:false` error words retried like a 5xx (logged as `slack.upstream_error`; default none, so nothing changes for a caller that leaves it out), and `SlackApiError` carries Slack's error word as `code` and, on `missing_scope`, the scope as `needed`. Additive; its `name` and messages are unchanged.
+- `source/slack`: `createSlackClient` takes `transientErrors`, a set of `ok:false` error words retried like a 5xx with the transient backoff and budget (default none, so retries are unchanged for a caller that leaves it out). List words only for reads: a write retried on `fatal_error` may land twice. Each retry logs `slack.upstream_error` `{method, code, attempt, backoffMs}`, a separate event from `slack.upstream_5xx`, so alerts keyed on `upstream_5xx` do not see it; once the budget is spent the last `SlackApiError` is thrown unchanged, with no log line for the final attempt. Every `ok:false` `SlackApiError` now carries Slack's error word as an own enumerable `code`, and `needed` when Slack names one (it sends one on `missing_scope`), whether or not the caller sets `transientErrors`: `JSON.stringify`, pino's `err` serializer and spreads of such an error gain those keys. Apps whose goldens or snapshots serialize a thrown `ok:false` refusal should expect them. Its `name` and messages are unchanged; other refusals (4xx, 5xx, `paginate`) keep the same keys.
 
 ## 0.34.0 (2026-12-15)
 

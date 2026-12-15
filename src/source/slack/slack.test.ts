@@ -363,6 +363,16 @@ describe("createSlackClient", () => {
     expect(calls).toHaveLength(5);
   });
 
+  test("transientErrors is copied at construction; mutating the passed Set changes nothing", async () => {
+    const words = new Set(["internal_error"]);
+    const { client, calls } = harness(() => json({ ok: false, error: "not_in_channel" }), {
+      transientErrors: words,
+    });
+    words.add("not_in_channel");
+    await expect(client.call("conversations.history", {})).rejects.toBeInstanceOf(SlackApiError);
+    expect(calls).toHaveLength(1);
+  });
+
   test("beforeAttempt may abandon a request before it is sent", async () => {
     const { client, calls } = harness(() => json({ ok: true }), {
       beforeAttempt: (r) => {

@@ -62,14 +62,15 @@ export type LogEvent = (event: string, fields: Readonly<Record<string, unknown>>
 const DOWNLOAD_FAILED = " fetch failed with HTTP ";
 
 /**
- * This client's own refusal: never retried. Its `name` stays `"Error"`, the
+ * This client's own refusal: never retried, unless its `code` is on the
+ * caller's `transientErrors`. Its `name` stays `"Error"`, the
  * name these refusals carried before the class existed, so an app's goldens
  * of a thrown refusal do not move; tell it apart with `instanceof`.
  *
  * An `ok:false` answer carries Slack's own error word as `code`
  * (`not_in_channel`, `thread_not_found`), so a caller branches on it rather
- * than on the message's wording, and on `missing_scope` the scope Slack names
- * as `needed`. Both are absent on every other refusal.
+ * than on the message's wording, and the scope Slack names as `needed` (it
+ * sends one on `missing_scope`). Both are absent on every other refusal.
  */
 export class SlackApiError extends Error {
   declare readonly code?: string;
@@ -131,6 +132,11 @@ export interface SlackClientOptions {
    * `internal_error`, `fatal_error`, `service_unavailable`,
    * `request_timeout`. Default none, so every `ok:false` is final.
    * `ratelimited` is inert here: it is always a rate limit, on that budget.
+   * List words only for reads: Slack says `fatal_error` may have partly
+   * succeeded, so a write (`chat.postMessage`) retried on such a word may land twice.
+   * Each retry logs `slack.upstream_error` `{method, code, attempt, backoffMs}`,
+   * not `slack.upstream_5xx`; once the budget is spent the last `SlackApiError`
+   * is thrown unchanged, with no log line for that final attempt.
    */
   readonly transientErrors?: ReadonlySet<string>;
   /**
@@ -237,7 +243,7 @@ export function createSlackClient(o: SlackClientOptions): SlackWebClient {
   const timeoutMs = o.timeoutMs ?? 30_000;
   const backoffMs = o.backoffMs ?? ((attempt: number) => 2 ** attempt * 1000);
   const maxPages = o.maxPages ?? SLACK_MAX_PAGES;
-  const transientErrors: ReadonlySet<string> = o.transientErrors ?? new Set();
+  const transientErrors: ReadonlySet<string> = new Set(o.transientErrors ?? []);
   const downloadLabel = o.download?.label ?? "download";
   const downloadEvent = o.download?.event ?? "slack.download";
   const log: LogEvent = o.log ?? (() => {});
