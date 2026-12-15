@@ -15,14 +15,13 @@
  * order them again.
  */
 
+import type { Sql } from "../db/transactor.ts";
 import { saysIncomplete } from "./by-document.ts";
 import { type Fragment, sql } from "./fragment.ts";
 import type { LegStrategy } from "./run-legs.ts";
 
 /** Runs a statement: the subset of rootstock's `Sql` (postgres.js, Bun.SQL, drizzle transactors) the leg needs. */
-export interface StatementRunner {
-  unsafe<T = Record<string, unknown>>(query: string, params?: readonly unknown[]): Promise<T[]>;
-}
+export type StatementRunner = Pick<Sql, "unsafe">;
 
 /** pgvector settings for one statement. Nothing is set unless named. */
 export interface VectorSettings {
@@ -189,13 +188,11 @@ export function withFallback<Ctx, Row, S, F>(
     async run(ctx, take, signal) {
       const first = await leg.run(ctx, take, signal);
       if (first === null) return null;
-      if (!(await when(ctx, first, take))) {
-        return { rows: first.rows, side: { inner: first.side, fellBack: false } };
-      }
+      const kept = { rows: first.rows, side: { inner: first.side, fellBack: false as const } };
+      if (!(await when(ctx, first, take))) return kept;
       signal?.throwIfAborted();
       const second = await o.fallback.run(ctx, take, signal);
-      if (second === null)
-        return { rows: first.rows, side: { inner: first.side, fellBack: false } };
+      if (second === null) return kept;
       return {
         rows: second.rows,
         side: { inner: first.side, fellBack: true, fallback: second.side },

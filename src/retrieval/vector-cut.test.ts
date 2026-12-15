@@ -1,28 +1,33 @@
 import { describe, expect, test } from "bun:test";
+import type { Row } from "../db/transactor.ts";
 import { sql, vectorCutLeg, vectorRanked, withFallback } from "./index.ts";
 import type { LegStrategy } from "./run-legs.ts";
 import type { StatementRunner } from "./vector-cut.ts";
 
+type Params = NonNullable<Parameters<StatementRunner["unsafe"]>[1]>;
+
 type Ctx = {
   vec: readonly number[] | null;
-  sent: { text: string; params: readonly unknown[]; tx: boolean }[];
+  sent: { text: string; params: Params; tx: boolean }[];
 };
 
-function runner(ctx: Ctx, tx: boolean, rows: unknown[]): StatementRunner {
+function runner(ctx: Ctx, tx: boolean, rows: Row[]): StatementRunner {
   return {
-    unsafe: async <T>(text: string, params: readonly unknown[] = []) => {
+    unsafe: async <T>(text: string, params: Params = []) => {
       ctx.sent.push({ text, params, tx });
       return (text.startsWith("SELECT set_config") ? [] : rows) as T[];
     },
   };
 }
 
+type IdRow = { id: number };
+
 const leg = (
-  rows: unknown[],
-  settings?: Parameters<typeof vectorCutLeg<Ctx, unknown>>[0]["settings"],
+  rows: IdRow[],
+  settings?: Parameters<typeof vectorCutLeg<Ctx, IdRow>>[0]["settings"],
   withTx = true,
 ) =>
-  vectorCutLeg<Ctx, unknown>({
+  vectorCutLeg<Ctx, IdRow>({
     vector: (ctx) => ctx.vec,
     statement: (_ctx, take, vector) =>
       vectorRanked({
@@ -94,10 +99,8 @@ describe("vectorCutLeg", () => {
     await expect(leg([], () => ({ maxScanTuples: 0 })).run(ctx, 3)).rejects.toThrow(
       "maxScanTuples",
     );
-    // biome-ignore lint/suspicious/noExplicitAny: a bad value from untyped config
-    await expect(leg([], () => ({ iterative: "on" as any })).run(ctx, 3)).rejects.toThrow(
-      "iterative",
-    );
+    // @ts-expect-error a bad value from untyped config: the type rejects it, the check must too
+    await expect(leg([], () => ({ iterative: "on" })).run(ctx, 3)).rejects.toThrow("iterative");
     expect(ctx.sent).toEqual([]);
   });
 
@@ -116,12 +119,14 @@ describe("vectorCutLeg", () => {
 });
 
 describe("withFallback", () => {
+  /** The stub legs ignore their ctx. */
+  type NoCtx = Record<string, never>;
   const fixed = <S>(
     rows: string[],
     side: S,
     calls: string[],
     name: string,
-  ): LegStrategy<unknown, string, S> => ({
+  ): LegStrategy<NoCtx, string, S> => ({
     run: async (_ctx, take) => {
       calls.push(`${name}:${take}`);
       return { rows, side };
@@ -158,7 +163,7 @@ describe("withFallback", () => {
   });
 
   test("an absent first leg stays absent; an absent fallback keeps the first answer", async () => {
-    const none: LegStrategy<unknown, string, null> = { run: async () => null };
+    const none: LegStrategy<NoCtx, string, null> = { run: async () => null };
     const calls: string[] = [];
     expect(
       await withFallback(none, { fallback: fixed(["x"], null, calls, "exact") }).run({}, 2),

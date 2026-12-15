@@ -37,9 +37,10 @@ afterAll(async () => {
 type Ctx = { settings?: VectorSettings; tag?: string };
 type Row = { id: number; distance: number };
 
-const leg = vectorCutLeg<Ctx, Row>({
+/** The statement and settings both legs below share; only where they run differs. */
+const shared = {
   vector: () => [1, 0, 0],
-  statement: (ctx, take, vector) =>
+  statement: (ctx: Ctx, take: number, vector: readonly number[] | string) =>
     vectorRanked({
       select: sql`d.id`,
       from: sql`${docs} d`,
@@ -50,7 +51,11 @@ const leg = vectorCutLeg<Ctx, Row>({
       score: "distance",
       limit: take,
     }),
-  settings: (ctx) => ctx.settings,
+  settings: (ctx: Ctx) => ctx.settings,
+};
+
+const leg = vectorCutLeg<Ctx, Row>({
+  ...shared,
   db: () => db.transactor.sql,
   transaction: () => (fn) => db.transactor.begin((tx) => fn(tx)),
 });
@@ -61,19 +66,7 @@ const run = (ctx: Ctx, take: number) =>
   db.transactor.begin(async (tx) => {
     await tx.unsafe(`SET LOCAL enable_seqscan = off`);
     return vectorCutLeg<Ctx, Row>({
-      vector: () => [1, 0, 0],
-      statement: (c, t, v) =>
-        vectorRanked({
-          select: sql`d.id`,
-          from: sql`${docs} d`,
-          column: sql`d.emb`,
-          vector: v,
-          cast: "halfvec",
-          ...(c.tag ? { where: sql`d.tag = ${c.tag}` } : {}),
-          score: "distance",
-          limit: t,
-        }),
-      settings: (c) => c.settings,
+      ...shared,
       db: () => tx,
       transaction: () => (fn) => tx.savepoint((sp) => fn(sp)),
     }).run(ctx, take);
