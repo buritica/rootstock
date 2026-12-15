@@ -7,6 +7,8 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+- New subpath `expand` (experimental, opt-in): `expandQuery` asks an injected `Expander` for rewordings of a search query under a deadline and fails open to the query alone; `chatExpander` builds one over any chat client (`openAiChat` to a local model, for instance) with a generic default prompt (`EXPAND_DEFAULT_PROMPT`). For documents that name a thing differently from the searcher. Nothing calls it yet.
+
 ## 0.33.0 (2026-12-14)
 
 The MCP features release: the rest of the 2026-07-28 surface as a library apps extend. A default-deny gate scopes resources, prompts and skills; skills come over MCP (SEP-2640); cache hints; a feedback tool with a store the app picks; structured output for apps' own tools; opt-in request metadata (including draft SEP-2817's `userIntent`) in the call log.

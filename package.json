@@ -57,6 +57,7 @@
     "./embed": "./src/embed/index.ts",
     "./embed/conformance": "./src/embed/conformance.ts",
     "./llm": "./src/llm/index.ts",
+    "./expand": "./src/expand/index.ts",
     "./rerank": "./src/rerank/index.ts",
     "./rerank/scorers": "./src/rerank/scorers/index.ts",
     "./eval": "./src/eval/index.ts",

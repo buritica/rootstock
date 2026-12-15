@@ -445,6 +445,21 @@ scorer hangs, every search waits out `timeoutMs`. The pack's own
 `SearchStrategies.rerank` step (§7) can call this, but it gets a list already
 cut to the search `limit`, so a larger `depth` reaches nothing more there.
 
+**Query expansion** (`@buritica/rootstock/expand`, opt-in, not wired into
+the pack). `expandQuery(query, { expander, max, maxChars, timeoutMs, timers })`
+asks one injected `Expander` for rewordings of the query (a region code for a
+city, an acronym for its words) and returns `queries`: the query first, then at
+most `max` (default 3) cleaned rewordings. It fails open: a failed, late,
+aborted or malformed expander returns the query alone, with the reason in
+`outcome`, so log it as you log a rerank. `chatExpander({ chat, prompt })` asks
+a chat model once for `{"queries": [...]}`; the default prompt names kinds of
+rewording, never a domain's terms, and an app with its own vocabulary passes
+its own. The app runs its legs once per query and fuses the lists with
+`reciprocalRankFusion` (the original query's lists can weigh more), then
+reranks against the original query. The pack's `rewrite` step takes one query
+to one, so it cannot carry this yet; whether it becomes a default is decided by
+measurement (rootstock-bench).
+
 **Builders for an app's own tables** (`@buritica/rootstock/retrieval`). An
 app that has not moved onto the target schema still builds its legs from
 the same pieces, so the forms above mean one thing everywhere. Each builder
