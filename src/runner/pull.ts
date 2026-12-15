@@ -334,6 +334,9 @@ const PLAN_CTX: LoadContext = Object.freeze({
  * read the cursor, list, then per batch fetch outside any transaction and
  * load inside one, the cursor moving with the batch that covers it. Settles
  * the row on every path. The lock is the caller's: gated, never released.
+ * Each batch resolves the pending quarantine rows of ids it wrote or found
+ * unchanged (skipped, repointed, equal after the fetch), except ids it
+ * quarantined, and unchanged ids an earlier batch of this run quarantined.
  */
 export async function runPull<R extends PullRef, D extends PullDoc, N>(
   args: PullArgs<R, D, N>,
@@ -587,7 +590,6 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
         // fetched doc's, or claimed by tryRepoint).
         const written: string[] = [];
         const unchanged: string[] = [];
-        quarantinedHere.clear();
         const put = async (externalId: string, payload: unknown, reason: string): Promise<void> => {
           await quarantineSafe(
             t,

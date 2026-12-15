@@ -342,10 +342,11 @@ forward on 0.8.x only: an older line can never ship a migration there.
   stored (`existing`), fetches what changed at most `fetchConcurrency` at a
   time, then opens one transaction for the batch's loads, quarantine rows,
   resolves and cursor. A fetch can take minutes without holding a backend
-  idle in a transaction. A pending quarantine row is resolved when a later
-  batch writes its id or finds it unchanged: `existing` returns the hash the
-  listing or the fetched doc carries, or `tryRepoint` claims it. An id this
-  run quarantined is resolved only by a write, never by an unchanged sighting.
+  idle in a transaction. A pending quarantine row is resolved when a batch
+  writes its id or finds it unchanged: `existing` returns the ref's hash (or,
+  for a ref without one, the fetched doc's), or `tryRepoint` claims it. An id
+  quarantined earlier in the same run is resolved only by a write in a later
+  batch; one quarantined in the batch is not resolved by that batch.
 - **A killed run converges.** The cursor moves with the batch that covers
   it, so a run killed mid-batch leaves that batch uncommitted and the next
   run lists it again. That needs `list(cursorOf(r))` to return every ref

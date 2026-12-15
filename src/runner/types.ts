@@ -19,7 +19,11 @@ import type {
 /** What the runner reads from a ref. A source's own ref type extends it. */
 export interface PullRef {
   externalId: string;
-  /** When the source knows the hash before fetching: enables the skip before fetch. */
+  /**
+   * When the source knows the hash before fetching: enables the skip before fetch.
+   * Must be the current hash: a stale one equal to the stored hash skips the doc and
+   * resolves its pending quarantine row.
+   */
   contentHash?: string;
 }
 
