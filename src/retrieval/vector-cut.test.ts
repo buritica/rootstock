@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Row } from "../db/transactor.ts";
+import { saysIncomplete } from "./by-document.ts";
 import { sql, vectorCutLeg, vectorRanked, withFallback } from "./index.ts";
 import type { LegStrategy } from "./run-legs.ts";
 import type { StatementRunner } from "./vector-cut.ts";
@@ -98,6 +99,15 @@ describe("vectorCutLeg", () => {
     expect(ctx.sent.every((s) => !s.text.startsWith("SELECT set_config"))).toBe(true);
   });
 
+  test("side.settings is a copy of the defined known keys only", async () => {
+    const ctx: Ctx = { vec: [1, 0], sent: [] };
+    const given = { efSearch: 50, iterative: undefined, extra: "x" };
+    const side = (await leg([], () => given).run(ctx, 3))?.side;
+    expect(side?.settings).toEqual({ efSearch: 50 });
+    expect(Object.keys(side?.settings ?? {})).toEqual(["efSearch"]);
+    expect(side?.settings).not.toBe(given);
+  });
+
   test("an already aborted signal sends nothing", async () => {
     const ctx: Ctx = { vec: [1, 0], sent: [] };
     const signal = AbortSignal.abort(new Error("gone"));
@@ -174,14 +184,20 @@ describe("withFallback", () => {
     });
     expect(await quiet.run({}, 3)).toEqual({
       rows: ["a"],
-      side: { inner: { incomplete: false }, fellBack: false },
+      side: { inner: { incomplete: false }, fellBack: false, doubted: false, incomplete: false },
     });
     const short = withFallback(fixed(["a"], { incomplete: true }, calls, "fast"), {
       fallback: fixed(["x", "y"], 1, calls, "exact"),
     });
     expect(await short.run({}, 3)).toEqual({
       rows: ["x", "y"],
-      side: { inner: { incomplete: true }, fellBack: true, fallback: 1 },
+      side: {
+        inner: { incomplete: true },
+        fellBack: true,
+        doubted: true,
+        incomplete: false,
+        fallback: 1,
+      },
     });
     expect(calls).toEqual(["fast:3", "fast:3", "exact:3"]);
   });
@@ -223,7 +239,63 @@ describe("withFallback", () => {
     const l = withFallback(fixed(["a"], { incomplete: true }, calls, "fast"), { fallback: none });
     expect(await l.run({}, 2)).toEqual({
       rows: ["a"],
-      side: { inner: { incomplete: true }, fellBack: false },
+      side: { inner: { incomplete: true }, fellBack: false, doubted: true, incomplete: true },
     });
+  });
+
+  test("a doubted first answer with no fallback says so, and saysIncomplete reads it", async () => {
+    const none: LegStrategy<NoCtx, string, null> = { run: async () => null };
+    const l = withFallback(fixed(["a"], null, [], "fast"), { fallback: none, when: () => true });
+    const answer = await l.run({}, 2);
+    expect(answer?.side).toEqual({ inner: null, fellBack: false, doubted: true, incomplete: true });
+    expect(saysIncomplete(answer?.side)).toBe(true);
+  });
+
+  test("`when` saying no: not doubted; incomplete only when the inner side says so", async () => {
+    const calls: string[] = [];
+    const plain = withFallback(fixed(["a"], null, calls, "fast"), {
+      fallback: fixed(["x"], null, calls, "exact"),
+      when: () => false,
+    });
+    expect((await plain.run({}, 2))?.side).toEqual({
+      inner: null,
+      fellBack: false,
+      doubted: false,
+      incomplete: false,
+    });
+    const inner = withFallback(fixed(["a"], { incomplete: true }, calls, "fast"), {
+      fallback: fixed(["x"], null, calls, "exact"),
+      when: () => false,
+    });
+    const side = (await inner.run({}, 2))?.side;
+    expect(side?.doubted).toBe(false);
+    expect(side?.incomplete).toBe(true);
+    expect(calls).toEqual(["fast:2", "fast:2"]);
+  });
+
+  test("after falling back, incomplete is the fallback side's own say", async () => {
+    const calls: string[] = [];
+    const l = withFallback(fixed(["a"], null, calls, "fast"), {
+      fallback: fixed(["x"], { incomplete: true }, calls, "exact"),
+      when: () => true,
+    });
+    expect((await l.run({}, 2))?.side).toEqual({
+      inner: null,
+      fellBack: true,
+      doubted: true,
+      incomplete: true,
+      fallback: { incomplete: true },
+    });
+  });
+
+  test("a withFallback around a withFallback gets the default `when`", async () => {
+    const calls: string[] = [];
+    const none: LegStrategy<NoCtx, string, null> = { run: async () => null };
+    const innerFb = withFallback(fixed(["a"], null, calls, "fast"), {
+      fallback: none,
+      when: () => true,
+    });
+    const outer = withFallback(innerFb, { fallback: fixed(["x"], null, calls, "exact") });
+    expect((await outer.run({}, 2))?.side.fellBack).toBe(true);
   });
 });
