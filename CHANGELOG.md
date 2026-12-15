@@ -11,7 +11,7 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 The turn budget's spent answer is a normal answer again on structured tools, so agents stop reading it as a failed call.
 
-**Who should upgrade:** apps with tools that declare an output schema and a turn budget (sendas-graph's structured compass tools; mycel's when it turns a budget on). Others gain nothing.
+**Who should upgrade:** apps that run a turn budget on tools declaring an output schema. Others gain nothing.
 
 **Breaking:** none. A tool whose output schema accepts the budget fields plus an empty envelope now gets `isError` unset instead of `true`, with `structuredContent`; a client or test that keyed on `isError` for the spent budget must read `turnBudget.exhausted` instead. Other schema tools answer as in 0.33.0.
 
