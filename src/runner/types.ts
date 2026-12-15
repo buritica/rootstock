@@ -19,7 +19,11 @@ import type {
 /** What the runner reads from a ref. A source's own ref type extends it. */
 export interface PullRef {
   externalId: string;
-  /** When the source knows the hash before fetching: enables the skip before fetch. */
+  /**
+   * When the source knows the hash before fetching: enables the skip before fetch.
+   * Must be the current hash: a stale one equal to the stored hash skips the doc and
+   * resolves its pending quarantine row.
+   */
   contentHash?: string;
 }
 
@@ -75,11 +79,14 @@ export interface PullSource<R extends PullRef, D extends PullDoc, N> {
   /**
    * The stored hash per external id among `ids`, read outside any
    * transaction. A known id whose hash is null must be loaded again (it never
-   * matches); an id absent from the map has no row.
+   * matches); an id absent from the map has no row. Return a hash only for
+   * a doc fully loaded: a hash equal to the source's marks the id unchanged,
+   * which resolves its pending quarantine row (see `runPull`).
    */
   existing(ids: readonly string[]): Promise<ReadonlyMap<string, string | null>>;
   /**
-   * Optional rename hook, inside the batch transaction in its own savepoint. True = treat as unchanged.
+   * Optional rename hook, inside the batch transaction in its own savepoint. True = treat as
+   * unchanged: `load` is not run and the id's pending quarantine row is resolved.
    * `sql` is that savepoint's handle, for code written against rootstock's `Sql` rather than the driver.
    */
   tryRepoint?(native: N, doc: D, ctx: LoadContext, sql: TxSql<N>): Promise<boolean>;
