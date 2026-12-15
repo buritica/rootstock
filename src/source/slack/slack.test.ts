@@ -300,14 +300,17 @@ describe("createSlackClient", () => {
     const { client } = harness(() =>
       json({ ok: false, error: "missing_scope", needed: "groups:history" }),
     );
-    const err = await client.call("conversations.history", {}).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(SlackApiError);
-    expect((err as SlackApiError).code).toBe("missing_scope");
-    expect((err as SlackApiError).needed).toBe("groups:history");
-    expect((err as SlackApiError).name).toBe("Error");
+    const refused = client.call("conversations.history", {});
+    await expect(refused).rejects.toBeInstanceOf(SlackApiError);
+    await expect(refused).rejects.toMatchObject({
+      code: "missing_scope",
+      needed: "groups:history",
+      name: "Error",
+    });
     const http = harness(() => new Response("nope", { status: 403 }));
-    const httpErr = await http.client.call("files.info", {}).catch((e: unknown) => e);
-    expect((httpErr as SlackApiError).code).toBeUndefined();
+    const httpRefused = http.client.call("files.info", {});
+    await expect(httpRefused).rejects.toBeInstanceOf(SlackApiError);
+    await expect(httpRefused).rejects.toMatchObject({ code: undefined });
   });
 
   test("transientErrors retries the listed ok:false words like a 5xx, and only those", async () => {
@@ -341,9 +344,9 @@ describe("createSlackClient", () => {
     const { client, calls } = harness(() => json({ ok: false, error: "fatal_error" }), {
       transientErrors: new Set(["fatal_error"]),
     });
-    const err = await client.call("users.list", {}).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(SlackApiError);
-    expect((err as SlackApiError).code).toBe("fatal_error");
+    const refused = client.call("users.list", {});
+    await expect(refused).rejects.toBeInstanceOf(SlackApiError);
+    await expect(refused).rejects.toMatchObject({ code: "fatal_error" });
     expect(calls).toHaveLength(5);
   });
 
