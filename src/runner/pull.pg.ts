@@ -420,6 +420,60 @@ describe("RD3 resolve", () => {
     await pull(env, memSource(env, main.transactor, [{ id: "a", hash: "1" }]));
     expect((await quarantineRows(sql, env))[0]?.status).toBe("resolved");
   });
+
+  // Another writer (a push door) stores the doc between runs: the next run
+  // finds it unchanged and must still clear the earlier failure.
+  test.each([
+    ["skipped before the fetch", {}],
+    ["unchanged after the fetch", { hashAfterFetch: true }],
+  ])(
+    "a doc stored since, then found unchanged (%s), resolves the pending row",
+    async (_label, rec) => {
+      const env = await fresh();
+      await pull(env, memSource(env, main.transactor, [{ id: "a", hash: "1", failLoad: true }]));
+      expect((await quarantineRows(sql, env))[0]?.status).toBe("pending");
+      await sql.unsafe(`INSERT INTO ${env.D} (external_id, content_hash) VALUES ('a', '1')`);
+      const report = await pull(
+        env,
+        memSource(env, main.transactor, [{ id: "a", hash: "1", ...rec }]),
+      );
+      expect(report).toMatchObject({ written: 0, unchanged: 1 });
+      expect((await quarantineRows(sql, env))[0]?.status).toBe("resolved");
+    },
+  );
+
+  test("a repointed doc resolves the pending row without a load", async () => {
+    const env = await fresh();
+    await pull(env, memSource(env, main.transactor, [{ id: "a", hash: "1", failLoad: true }]));
+    // load would still fail: only the claim can resolve the row.
+    const report = await pull(
+      env,
+      memSource(env, main.transactor, [{ id: "a", hash: "1", failLoad: true }], {
+        repoint: () => true,
+      }),
+    );
+    expect(report).toMatchObject({ repointed: 1, written: 0, quarantined: 0 });
+    expect((await quarantineRows(sql, env))[0]?.status).toBe("resolved");
+  });
+
+  // A stale listing hash in a later batch of the same run is skipped as
+  // unchanged; it must not clear the failure this run just recorded.
+  test("an id quarantined earlier in the run, then skipped as unchanged, stays pending", async () => {
+    const env = await fresh();
+    await sql.unsafe(`INSERT INTO ${env.D} (external_id, content_hash) VALUES ('a', '1')`);
+    const report = await pull(
+      env,
+      memSource(env, main.transactor, [
+        { id: "a", hash: "2" },
+        { id: "a", hash: "1", failFetchOnce: true },
+      ]),
+      { batchSize: 1 },
+    );
+    expect(report).toMatchObject({ written: 0, unchanged: 1, quarantined: 1 });
+    expect(await quarantineRows(sql, env)).toEqual([
+      { external_id: "a", status: "pending", reason: "fetch failed once for a" },
+    ]);
+  });
 });
 
 describe("RD4 no transaction is open during a fetch", () => {
