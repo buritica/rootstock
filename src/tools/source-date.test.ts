@@ -45,4 +45,19 @@ describe("oneLineAuthor", () => {
     expect([...cut]).toHaveLength(SOURCE_AUTHOR_MAX_CHARS);
     expect(cut.isWellFormed()).toBe(true);
   });
+
+  test("format characters (bidi, zero-width, BOM, tag) do not survive", () => {
+    const sneaky = "Ana\u202E\u200B Ruiz\uFEFF\u{E0041}\u2066x\u2069\u200D";
+    expect(oneLineAuthor(sneaky)).toBe("Ana Ruiz x");
+    expect(oneLineAuthor("\u200B\uFEFF\u{E0041}")).toBeNull();
+  });
+
+  test("a very long value is bounded and stays well formed", () => {
+    const cut =
+      oneLineAuthor(`${"a".repeat(SOURCE_AUTHOR_MAX_CHARS * 4 - 1)}😀${"b".repeat(1e6)}`) ?? "";
+    expect(cut).toBe("a".repeat(SOURCE_AUTHOR_MAX_CHARS));
+    const odd = oneLineAuthor(`${" ".repeat(SOURCE_AUTHOR_MAX_CHARS * 4 - 2)}x😀tail`) ?? "";
+    expect(odd).toBe("x");
+    expect(odd.isWellFormed()).toBe(true);
+  });
 });

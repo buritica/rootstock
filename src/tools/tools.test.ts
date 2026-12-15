@@ -95,8 +95,17 @@ describe("checkEnvelope", () => {
     expect(checkEnvelope({ ...ok, citations: [{ ...c, sourceDate: 7 }] })).toEqual([
       "citations[0].sourceDate is not a string or null",
     ]);
-    for (const extra of [{ sourceAuthor: null }, { sourceAuthor: "Ana" }])
-      expect(checkEnvelope({ ...ok, citations: [{ ...c, ...extra }] })).toEqual([]);
+    expect(checkEnvelope({ ...ok, citations: [{ ...c, sourceAuthor: null }] })).toEqual([]);
+    expect(checkEnvelope({ ...ok, citations: [{ ...c, sourceAuthor: "Ana" }] })).toEqual([
+      'citations carry sourceAuthor but untrusted.fields lacks "citations[].sourceAuthor"',
+    ]);
+    const marked = {
+      ...ok.untrusted,
+      fields: [...ok.untrusted.fields, "citations[].sourceAuthor"],
+    };
+    expect(
+      checkEnvelope({ ...ok, citations: [{ ...c, sourceAuthor: "Ana" }], untrusted: marked }),
+    ).toEqual([]);
     expect(checkEnvelope({ ...ok, citations: [{ ...c, sourceAuthor: 7 }] })).toEqual([
       "citations[0].sourceAuthor is not a string or null",
     ]);
@@ -424,7 +433,11 @@ describe("sourceDateOf", () => {
     const sourceAuthorOf = trusted("e.attrs->>'author'");
     const both = await run({ sourceDateOf, sourceAuthorOf }, "2026-03-01", " Ana\n\tRuiz\u0000 ");
     expect(both.citation).toMatchObject({ sourceDate: "2026-03-01", sourceAuthor: "Ana Ruiz" });
-    expect(both.texts.filter((t) => t.includes("source_date"))).toHaveLength(1);
+    const facts = both.texts.filter((t) => t.includes("source_date"));
+    expect(facts).toHaveLength(1);
+    expect(facts[0]).toContain("jsonb_typeof(j) = 'string'");
+    const dateOnly = await run({ sourceDateOf }, "2026-03-01");
+    expect(both.texts).toHaveLength(dateOnly.texts.length);
     expect(both.untrusted).toContain("citations[].sourceAuthor");
     const alone = await run({ sourceAuthorOf }, "2026-03-01", "   ");
     expect(alone.citation?.sourceAuthor).toBeNull();

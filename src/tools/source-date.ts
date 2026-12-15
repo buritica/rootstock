@@ -45,13 +45,17 @@ export const SOURCE_AUTHOR_MAX_CHARS = 200;
 
 /**
  * `value` as one line of at most {@link SOURCE_AUTHOR_MAX_CHARS} characters,
- * or null when nothing is left: control characters become spaces, runs of
- * white space one space. It is still the source's own text: an answer lists
- * `citations[].sourceAuthor` among its untrusted fields.
+ * or null when nothing is left: runs of control characters, format characters
+ * (bidi, zero-width, tag) and white space become one space. Only the first
+ * few times the cap in code units is read. It is still the source's own text:
+ * an answer lists `citations[].sourceAuthor` among its untrusted fields.
  */
 export function oneLineAuthor(value: string | null): string | null {
-  const line = (value ?? "").replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
+  // Bounded before the spread; a cut that leaves half a surrogate pair drops it.
+  const head = (value ?? "").slice(0, SOURCE_AUTHOR_MAX_CHARS * 4).replace(/[\uD800-\uDBFF]$/u, "");
+  const line = head.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
   if (line === "") return null;
+  // ponytail: cut by code point, so a ZWJ emoji or a letter's combining marks can split at the cap; cut by grapheme (Intl.Segmenter) when an app reports a broken author
   return [...line].slice(0, SOURCE_AUTHOR_MAX_CHARS).join("").trim();
 }
 
@@ -66,16 +70,23 @@ export type SourceFactsDeps = Pick<PackDeps, "sql" | "spec" | "sourceDateOf" | "
  * pack's tools answer, and lists `citations[].sourceAuthor` as untrusted
  * ({@link sourceFactFields}).
  */
-export async function withSourceFacts(
+export async function withSourceFacts<C extends Citation>(
   d: SourceFactsDeps,
-  citations: readonly Citation[],
-): Promise<readonly Citation[]> {
+  citations: readonly C[],
+): Promise<readonly C[]> {
   const { sourceDateOf: dateOf, sourceAuthorOf: authorOf } = d;
   if ((dateOf === undefined && authorOf === undefined) || citations.length === 0) return citations;
   const ids = JSON.stringify([...new Set(citations.map((c) => c.entityId))]);
-  // Through jsonb, a timestamptz or date comes back ISO whatever the session's DateStyle.
+  // Both go through jsonb: a timestamptz or date comes back ISO whatever the
+  // session's DateStyle, and an author that is not a JSON string (an object,
+  // an array, a number) is null rather than its JSON text.
   const date = dateOf === undefined ? sql`NULL` : sql`to_jsonb(${dateOf}) #>> '{}'`;
-  const author = authorOf === undefined ? sql`NULL` : sql`to_jsonb(${authorOf}) #>> '{}'`;
+  const author =
+    authorOf === undefined
+      ? sql`NULL`
+      : sql`(SELECT CASE WHEN jsonb_typeof(j) = 'string' THEN j #>> '{}' END
+          FROM (SELECT to_jsonb(${authorOf}) AS j) source_author)`;
+  // ponytail: one statement for both, so an app's broken expression fails every citing answer; read them apart when an app reports one expression taking the other down
   const q = sql`SELECT e.id::text AS id, ${date} AS source_date, ${author} AS source_author
     FROM ${trusted(table(d.spec, "entities"))} e
    WHERE e.id IN (SELECT (jsonb_array_elements_text(${ids}::text::jsonb))::uuid)`;

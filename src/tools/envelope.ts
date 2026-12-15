@@ -245,6 +245,15 @@ function checkUntrusted(answer: Answer): string[] {
     if (!Object.hasOwn(answer, top))
       problems.push(`untrusted path "${f}" names "${top}", which the answer does not have`);
   }
+  // A citation's `sourceAuthor` is the source's own text: an answer that carries one says so.
+  const cited = Array.isArray(answer.citations) ? answer.citations : [];
+  if (
+    cited.some((c) => isObject(c) && typeof c.sourceAuthor === "string") &&
+    !fields.includes("citations[].sourceAuthor")
+  )
+    problems.push(
+      'citations carry sourceAuthor but untrusted.fields lacks "citations[].sourceAuthor"',
+    );
   return problems;
 }
 
