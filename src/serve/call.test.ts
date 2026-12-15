@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { McpServer, ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
+import { emptyEnvelope } from "../tools/envelope.ts";
+import { envelopeOutputSchema } from "../tools/index.ts";
 import {
+  budgetAnswer,
   type CallHandle,
   currentCall,
   installSeams,
@@ -1083,5 +1086,75 @@ describe("imagine-gate seam details", () => {
       "usage.sink_failed",
       { tool: "echo", stage: "record", errorClass: "SyntaxError" },
     ]);
+  });
+});
+
+describe("budgetAnswer", () => {
+  const answer = { turnBudget: { remaining: 0, exhausted: true }, message: "spent" };
+  const text = JSON.stringify(answer);
+
+  test("a tool without an output schema gets the plain text", () => {
+    expect(budgetAnswer(answer, undefined)).toEqual({ content: [{ type: "text", text }] });
+  });
+
+  test("a schema that rejects the budget answer gets an error", () => {
+    expect(budgetAnswer(answer, z.object({ hits: z.array(z.string()) }))).toEqual({
+      content: [{ type: "text", text }],
+      isError: true,
+    });
+  });
+
+  test("an envelope schema that keeps every key gets a normal answer", () => {
+    const shaped = { ...emptyEnvelope(), ...answer };
+    expect(budgetAnswer(answer, envelopeOutputSchema())).toEqual({
+      content: [{ type: "text", text: JSON.stringify(shaped) }],
+      structuredContent: shaped,
+    });
+  });
+
+  test("a schema that passes only by stripping keys or filling defaults gets an error", () => {
+    const envelope = {
+      citations: z.array(z.unknown()),
+      coverage: z.unknown(),
+      truncated: z.record(z.string(), z.unknown()),
+      untrusted: z.unknown(),
+    };
+    const stripping = z.object(envelope);
+    const defaulting = z.looseObject({ ...envelope, hits: z.array(z.string()).default([]) });
+    expect(stripping.safeParse({ ...emptyEnvelope(), ...answer }).success).toBe(true);
+    for (const schema of [stripping, defaulting]) {
+      expect(budgetAnswer(answer, schema)).toEqual({
+        content: [{ type: "text", text }],
+        isError: true,
+      });
+    }
+  });
+
+  test("a schema it cannot read, a throwing or async validator, gets an error", () => {
+    const throwing = {
+      "~standard": {
+        validate: () => {
+          throw new Error("boom");
+        },
+      },
+    };
+    const asyncOne = { "~standard": { validate: async (v: unknown) => ({ value: v }) } };
+    const rejecting = {
+      "~standard": { validate: () => Promise.reject(new Error("async boom")) },
+    };
+    const rawShape = { citations: z.array(z.unknown()) };
+    for (const schema of [
+      { type: "object" },
+      throwing,
+      asyncOne,
+      rejecting,
+      rawShape,
+      "not a schema",
+    ]) {
+      expect(budgetAnswer(answer, schema)).toEqual({
+        content: [{ type: "text", text }],
+        isError: true,
+      });
+    }
   });
 });

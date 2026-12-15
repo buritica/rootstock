@@ -45,6 +45,11 @@
       "metric": "any_unknown",
       "path": "src/tools/index.ts",
       "reason": "structuredContent is Record<string, unknown> in the MCP SDK's own CallToolResult type."
+    },
+    {
+      "metric": "loc_per_file",
+      "path": "CHANGELOG.md",
+      "reason": "The release log grows by one section per version by design (AGENTS.md, Docs discipline: every bump carries a section, which becomes the tag message and release text); splitting it by year would break the links and the release tooling that read one file."
     }
   ]
 }

@@ -6,6 +6,8 @@
 import { describe, expect, test } from "bun:test";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
+import { emptyEnvelope } from "../tools/envelope.ts";
+import { envelopeOutputSchema, envelopeResult } from "../tools/index.ts";
 import { registerFeedbackTool } from "./feedback.ts";
 import { installGate, PASS_THROUGH, requestMetaOf, withSeamExtra } from "./gate.ts";
 import { sdkLogger } from "./sdk-options.ts";
@@ -810,5 +812,56 @@ describe("turn budget on a tool with an output schema", () => {
     await call();
     const second = (await rpcOf((await call()) as Response)) as { result?: { isError?: boolean } };
     expect(second.result?.isError).toBe(true);
+  });
+
+  test("an envelope schema gets a normal answer: the budget answer plus an empty envelope", async () => {
+    const s = build(["mcp:tools"], TRANSPORT_EMPTY, {
+      limits: {
+        ...noLimits(),
+        turnBudget: { cap: 1, warnAt: 0, maxTurns: 10, exhausted: () => "budget spent" },
+      },
+      credentials: () => undefined,
+      auth: fakeAuth(),
+      registerTools: (server) => {
+        server.registerTool(
+          "enveloped",
+          { inputSchema: z.object({}), outputSchema: envelopeOutputSchema() },
+          async () => envelopeResult(emptyEnvelope()),
+        );
+      },
+    });
+    const call = () =>
+      s.service.handle(
+        mcpRequest(
+          {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "enveloped", arguments: {} },
+          },
+          { token: "good:agent", headers: { host: "app.example.test", "x-turn-id": "t1" } },
+        ),
+        {},
+      );
+    await call();
+    const second = (await rpcOf((await call()) as Response)) as {
+      result?: {
+        isError?: boolean;
+        content: { text: string }[];
+        structuredContent?: Record<string, unknown>;
+      };
+    };
+    expect(second.result?.isError).toBeUndefined();
+    expect(second.result?.structuredContent).toEqual({
+      ...emptyEnvelope(),
+      turnBudget: { remaining: 0, exhausted: true },
+      message: "budget spent",
+    });
+    expect(JSON.parse(second.result?.content[0]?.text ?? "")).toEqual(
+      second.result?.structuredContent,
+    );
+    // No isError now, so the record's ok=false rests on the refusal's class.
+    const refused = s.records.filter((r) => r.errorClass === "TurnBudgetExhausted");
+    expect(refused.map((r) => [r.tool, r.ok])).toEqual([["enveloped", false]]);
   });
 });

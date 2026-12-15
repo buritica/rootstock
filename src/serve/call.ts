@@ -14,6 +14,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { type McpServer, ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
 import { isRecord, safeHook } from "../internal/slice.ts";
+import { emptyEnvelope } from "../tools/envelope.ts";
 import { className, clientFacing, configError, errorMessage, safeLog } from "./errors.ts";
 import { installGate, requestMetaOf, seamFault, withSeamExtra } from "./gate.ts";
 import {
@@ -407,14 +408,14 @@ export function installSeamsWith(
   };
 
   // ---- registration seam
-  /** Tools that declare an output schema: a refusal without structuredContent must be isError for them. */
-  const schemaTools = new Set<string>();
+  /** Tools that declare an output schema, by name: a budget refusal must satisfy it or be isError. */
+  const schemaTools = new Map<string, unknown>();
   const register = server.registerTool.bind(server) as (...a: unknown[]) => { remove(): void };
   server.registerTool = ((name: string, ...rest: unknown[]) => {
     hooks.onRegister?.(name, rest);
     const config = rest[0] as { outputSchema?: unknown } | undefined;
     if (typeof config === "object" && config !== null && config.outputSchema !== undefined)
-      schemaTools.add(name);
+      schemaTools.set(name, config.outputSchema);
     const handler = rest.at(-1);
     if (typeof handler === "function") {
       rest[rest.length - 1] = wrapTool(name, handler as (...a: unknown[]) => unknown);
@@ -614,12 +615,10 @@ export function installSeamsWith(
               turnId,
             });
           }
-          const text = JSON.stringify(exhaustedResult(charge, rt.turn.limits.exhausted));
-          // A tool with an output schema must answer structured content or an
-          // error; the budget's answer carries none, so it is an error there.
-          const result = schemaTools.has(tool)
-            ? { content: [{ type: "text", text }], isError: true }
-            : { content: [{ type: "text", text }] };
+          const result = budgetAnswer(
+            exhaustedResult(charge, rt.turn.limits.exhausted),
+            schemaTools.get(tool),
+          );
           record("refused", result, "TurnBudgetExhausted");
           return result;
         }
@@ -735,4 +734,70 @@ export function installSeamsWith(
       };
     }
   }
+}
+
+/**
+ * The turn budget's answer for one tool. Without an output schema it is the
+ * plain JSON text, as always. With one, it is a normal (non-error) answer
+ * when the budget answer plus an empty envelope passes the schema's Standard
+ * Schema check (`~standard.validate`, as the MCP SDK validates) unchanged:
+ * no key stripped, no default filled, so what is sent is what the client's
+ * own check of the advertised schema sees. That holds for
+ * `envelopeOutputSchema()` with no required fields of its own. Anything else
+ * (a required field the answer lacks, as the tool pack's tools have, a strict
+ * object, a raw shape, an async validator) answers `isError`, since a validating client refuses
+ * a schema tool's answer without matching structured content.
+ */
+export function budgetAnswer(
+  answer: object,
+  schema: unknown,
+): {
+  content: { type: "text"; text: string }[];
+  structuredContent?: Record<string, unknown>;
+  isError?: true;
+} {
+  if (schema === undefined) return { content: [{ type: "text", text: JSON.stringify(answer) }] };
+  const shaped: Record<string, unknown> = { ...emptyEnvelope(), ...answer };
+  if (passesUnchanged(schema, shaped)) {
+    return { content: [{ type: "text", text: JSON.stringify(shaped) }], structuredContent: shaped };
+  }
+  return { content: [{ type: "text", text: JSON.stringify(answer) }], isError: true };
+}
+
+/**
+ * A Standard Schema's synchronous verdict, and only if it hands the value back
+ * unchanged. A missing validator, a throw, a promise, issues, or an output
+ * that differs from the input (a key stripped, a default filled) is a miss.
+ */
+function passesUnchanged(schema: unknown, value: Record<string, unknown>): boolean {
+  if ((typeof schema !== "object" && typeof schema !== "function") || schema === null) return false;
+  const std = (schema as { "~standard"?: unknown })["~standard"];
+  if (!isRecord(std) || typeof std.validate !== "function") return false;
+  try {
+    const r = (std.validate as (v: unknown) => unknown)(value);
+    if (!isRecord(r)) return false;
+    if (typeof r.then === "function") {
+      // An async validator is a miss; swallow its outcome so a rejection
+      // can't surface as an unhandled one and take the process down.
+      (r as unknown as Promise<unknown>).then(undefined, () => {});
+      return false;
+    }
+    if (Array.isArray(r.issues) && r.issues.length > 0) return false;
+    return canonicalJson(r.value) === canonicalJson(value);
+  } catch {
+    return false;
+  }
+}
+
+/** JSON with object keys sorted, so two equal plain values compare equal whatever their key order. */
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) =>
+    isRecord(v) && !Array.isArray(v)
+      ? Object.fromEntries(
+          Object.keys(v)
+            .sort()
+            .map((k) => [k, v[k]]),
+        )
+      : v,
+  );
 }
