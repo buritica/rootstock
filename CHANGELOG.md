@@ -7,6 +7,8 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+- `source/slack`: `createSlackClient` takes `transientErrors`, a set of `ok:false` error words retried like a 5xx (logged as `slack.upstream_error`; default none, so nothing changes for a caller that leaves it out), and `SlackApiError` carries Slack's error word as `code` and, on `missing_scope`, the scope as `needed`. Additive; its `name` and messages are unchanged.
+
 ## 0.34.0 (2026-12-15)
 
 The turn budget's spent answer is a normal answer again on a structured tool whose output schema is the bare envelope, so agents stop reading it as a failed call there.

@@ -296,6 +296,57 @@ describe("createSlackClient", () => {
     );
   });
 
+  test("an ok:false refusal carries Slack's error word and the scope it needs", async () => {
+    const { client } = harness(() =>
+      json({ ok: false, error: "missing_scope", needed: "groups:history" }),
+    );
+    const err = await client.call("conversations.history", {}).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SlackApiError);
+    expect((err as SlackApiError).code).toBe("missing_scope");
+    expect((err as SlackApiError).needed).toBe("groups:history");
+    expect((err as SlackApiError).name).toBe("Error");
+    const http = harness(() => new Response("nope", { status: 403 }));
+    const httpErr = await http.client.call("files.info", {}).catch((e: unknown) => e);
+    expect((httpErr as SlackApiError).code).toBeUndefined();
+  });
+
+  test("transientErrors retries the listed ok:false words like a 5xx, and only those", async () => {
+    let n = 0;
+    const { client, sleeps, logs, calls } = harness(
+      () => {
+        n++;
+        if (n === 1) return json({ ok: false, error: "internal_error" });
+        if (n === 2) return json({ ok: false, error: "service_unavailable" });
+        return json({ ok: true, n });
+      },
+      { transientErrors: new Set(["internal_error", "service_unavailable"]) },
+    );
+    expect((await client.call("users.list", {})).body.n).toBe(3);
+    expect(calls).toHaveLength(3);
+    expect(sleeps).toEqual([2_000, 4_000]);
+    expect(logs.map(([e, f]) => [e, f.code])).toEqual([
+      ["slack.upstream_error", "internal_error"],
+      ["slack.upstream_error", "service_unavailable"],
+    ]);
+    const other = harness(() => json({ ok: false, error: "not_in_channel" }), {
+      transientErrors: new Set(["internal_error"]),
+    });
+    await expect(other.client.call("conversations.history", {})).rejects.toThrow(
+      "slack: conversations.history failed: not_in_channel",
+    );
+    expect(other.calls).toHaveLength(1);
+  });
+
+  test("a transient ok:false word that never clears ends with its own refusal", async () => {
+    const { client, calls } = harness(() => json({ ok: false, error: "fatal_error" }), {
+      transientErrors: new Set(["fatal_error"]),
+    });
+    const err = await client.call("users.list", {}).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SlackApiError);
+    expect((err as SlackApiError).code).toBe("fatal_error");
+    expect(calls).toHaveLength(5);
+  });
+
   test("beforeAttempt may abandon a request before it is sent", async () => {
     const { client, calls } = harness(() => json({ ok: true }), {
       beforeAttempt: (r) => {

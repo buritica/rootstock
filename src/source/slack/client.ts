@@ -8,8 +8,10 @@
  * as Slack asks, from its own budget, and Slack routinely asks for 60s and
  * more on Tier-3 methods, hence the 120s cap); a 5xx serves HTML and is
  * transient; a dropped connection or a body that times out mid-stream is
- * transient; every other refusal (`ok:false` with any other error word, a
- * 4xx) is this client's own `SlackApiError` and fails on the first try. A
+ * transient; so is an `ok:false` whose error word the caller lists in
+ * `transientErrors` (none by default); every other refusal (`ok:false` with
+ * any other error word, a 4xx) is this client's own `SlackApiError` and
+ * fails on the first try. A
  * client that gives up early reports a SHORT listing, which a caller can
  * read as "these no longer exist", so both budgets end loudly.
  *
@@ -63,8 +65,21 @@ const DOWNLOAD_FAILED = " fetch failed with HTTP ";
  * This client's own refusal: never retried. Its `name` stays `"Error"`, the
  * name these refusals carried before the class existed, so an app's goldens
  * of a thrown refusal do not move; tell it apart with `instanceof`.
+ *
+ * An `ok:false` answer carries Slack's own error word as `code`
+ * (`not_in_channel`, `thread_not_found`), so a caller branches on it rather
+ * than on the message's wording, and on `missing_scope` the scope Slack names
+ * as `needed`. Both are absent on every other refusal.
  */
-export class SlackApiError extends Error {}
+export class SlackApiError extends Error {
+  readonly code?: string;
+  readonly needed?: string;
+  constructor(message: string, detail?: { readonly code?: string; readonly needed?: string }) {
+    super(message);
+    if (detail?.code !== undefined) this.code = detail.code;
+    if (detail?.needed !== undefined) this.needed = detail.needed;
+  }
+}
 
 /** Milliseconds to wait from Slack's `Retry-After`, with Slack's own default and cap. */
 export function slackRetryAfterMs(header: string | null): number {
@@ -110,6 +125,13 @@ export interface SlackClientOptions {
   readonly beforeAttempt?: (request: SlackRequest) => void;
   /** Default `SLACK_MAX_PAGES`. */
   readonly maxPages?: number;
+  /**
+   * `ok:false` error words retried like a 5xx (with the transient backoff and
+   * budget) instead of refused at once: Slack's own server trouble, such as
+   * `internal_error`, `fatal_error`, `service_unavailable`,
+   * `request_timeout`. Default none, so every `ok:false` is final.
+   */
+  readonly transientErrors?: ReadonlySet<string>;
   /**
    * How a `url_private` download names itself: `label` in errors and halting
    * messages (default `"download"`), `event` as the prefix of its log lines
@@ -214,6 +236,7 @@ export function createSlackClient(o: SlackClientOptions): SlackWebClient {
   const timeoutMs = o.timeoutMs ?? 30_000;
   const backoffMs = o.backoffMs ?? ((attempt: number) => 2 ** attempt * 1000);
   const maxPages = o.maxPages ?? SLACK_MAX_PAGES;
+  const transientErrors: ReadonlySet<string> = o.transientErrors ?? new Set();
   const downloadLabel = o.download?.label ?? "download";
   const downloadEvent = o.download?.event ?? "slack.download";
   const log: LogEvent = o.log ?? (() => {});
@@ -254,7 +277,13 @@ export function createSlackClient(o: SlackClientOptions): SlackWebClient {
         // Parsing stays inside `perform`: the timeout can fire while the body streams.
         const body = (await res.json()) as Record<string, unknown>;
         if (body.ok !== true) {
-          throw new SlackApiError(`${name}: ${method} failed: ${String(body.error ?? res.status)}`);
+          const word = String(body.error ?? res.status);
+          const error = new SlackApiError(`${name}: ${method} failed: ${word}`, {
+            code: typeof body.error === "string" ? body.error : undefined,
+            needed: typeof body.needed === "string" ? body.needed : undefined,
+          });
+          if (transientErrors.has(word)) return { kind: "transient", status: res.status, error };
+          throw error;
         }
         return { kind: "ok", value: { body, headers: res.headers } };
       },
@@ -262,6 +291,10 @@ export function createSlackClient(o: SlackClientOptions): SlackWebClient {
       onRateLimit: ({ waitMs, waits }) =>
         log("slack.rate_limited", { method, waitMs, rateLimitWaits: waits }),
       onTransient: ({ status, attempt, backoffMs, error }) => {
+        if (error instanceof SlackApiError && error.code !== undefined) {
+          log("slack.upstream_error", { method, code: error.code, attempt, backoffMs });
+          return;
+        }
         if (status !== null) {
           log("slack.upstream_5xx", { method, status, attempt, backoffMs });
           return;
