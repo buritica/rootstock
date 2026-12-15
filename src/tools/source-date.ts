@@ -43,6 +43,9 @@ export function sourceInstant(expr: Fragment | Trusted): Fragment {
 /** The longest `sourceAuthor` an answer carries; a longer one is cut. */
 export const SOURCE_AUTHOR_MAX_CHARS = 200;
 
+/** How much of an author is read, in SQL and in code: a few times the cap. */
+const AUTHOR_READ_CHARS = SOURCE_AUTHOR_MAX_CHARS * 4;
+
 /**
  * `value` as one line of at most {@link SOURCE_AUTHOR_MAX_CHARS} characters,
  * or null when nothing is left: runs of control characters, format characters
@@ -52,7 +55,7 @@ export const SOURCE_AUTHOR_MAX_CHARS = 200;
  */
 export function oneLineAuthor(value: string | null): string | null {
   // Bounded before the spread; a cut that leaves half a surrogate pair drops it.
-  const head = (value ?? "").slice(0, SOURCE_AUTHOR_MAX_CHARS * 4).replace(/[\uD800-\uDBFF]$/u, "");
+  const head = (value ?? "").slice(0, AUTHOR_READ_CHARS).replace(/[\uD800-\uDBFF]$/u, "");
   const line = head.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
   if (line === "") return null;
   // ponytail: cut by code point, so a ZWJ emoji or a letter's combining marks can split at the cap; cut by grapheme (Intl.Segmenter) when an app reports a broken author
@@ -79,13 +82,13 @@ export async function withSourceFacts<C extends Citation>(
   const ids = JSON.stringify([...new Set(citations.map((c) => c.entityId))]);
   // Both go through jsonb: a timestamptz or date comes back ISO whatever the
   // session's DateStyle, and an author that is not a JSON string (an object,
-  // an array, a number) is null rather than its JSON text.
+  // an array, a number) comes back as its JSON text, so a misconfigured
+  // expression shows in answers. The author is cut in SQL to the JS pre-slice.
   const date = dateOf === undefined ? sql`NULL` : sql`to_jsonb(${dateOf}) #>> '{}'`;
   const author =
     authorOf === undefined
       ? sql`NULL`
-      : sql`(SELECT CASE WHEN jsonb_typeof(j) = 'string' THEN j #>> '{}' END
-          FROM (SELECT to_jsonb(${authorOf}) AS j) source_author)`;
+      : sql`left(to_jsonb(${authorOf}) #>> '{}', ${trusted(String(AUTHOR_READ_CHARS))})`;
   // ponytail: one statement for both, so an app's broken expression fails every citing answer; read them apart when an app reports one expression taking the other down
   const q = sql`SELECT e.id::text AS id, ${date} AS source_date, ${author} AS source_author
     FROM ${trusted(table(d.spec, "entities"))} e

@@ -31,7 +31,11 @@ export const GUIDANCE_MAX_BYTES = 300;
 
 export type EnvelopeTier = "untrusted" | "full";
 
-/** A citation: the core keys are fixed; an app may add its own keys (e.g. a rendered label). */
+/**
+ * A citation: the core keys are fixed; an app may add its own keys (e.g. a
+ * rendered label). `sourceDate` and `sourceAuthor` are core keys (a string or
+ * null), so an app's own key takes another name.
+ */
 export type ToolCitation = Citation & { readonly [appKey: string]: Json };
 
 export interface Untrusted {
@@ -245,15 +249,6 @@ function checkUntrusted(answer: Answer): string[] {
     if (!Object.hasOwn(answer, top))
       problems.push(`untrusted path "${f}" names "${top}", which the answer does not have`);
   }
-  // A citation's `sourceAuthor` is the source's own text: an answer that carries one says so.
-  const cited = Array.isArray(answer.citations) ? answer.citations : [];
-  if (
-    cited.some((c) => isObject(c) && typeof c.sourceAuthor === "string") &&
-    !fields.includes("citations[].sourceAuthor")
-  )
-    problems.push(
-      'citations carry sourceAuthor but untrusted.fields lacks "citations[].sourceAuthor"',
-    );
   return problems;
 }
 

@@ -180,8 +180,10 @@ export interface PackDeps {
    * entity's row (alias `e`), such as `` sql`e.attrs->>'author'` ``, giving
    * who wrote or owns the record as the source names them. Answered as one
    * line of at most 200 characters, or null; it is the source's own text, so
-   * every answer lists `citations[].sourceAuthor` as untrusted. Read with
-   * `sourceDateOf` in the same query. Absent: no key.
+   * every answer lists `citations[].sourceAuthor` as untrusted. A value that
+   * is not a string comes back as its text (write `->>` for text). Read with
+   * `sourceDateOf` in one statement, so an expression that errors fails every
+   * citing answer. Absent: no key.
    */
   readonly sourceAuthorOf?: Fragment | Trusted;
   /**
