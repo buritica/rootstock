@@ -11,9 +11,9 @@
  * transient; so is an `ok:false` whose error word the caller lists in
  * `transientErrors` (none by default); every other refusal (`ok:false` with
  * any other error word, a 4xx) is this client's own `SlackApiError` and
- * fails on the first try. A
- * client that gives up early reports a SHORT listing, which a caller can
- * read as "these no longer exist", so both budgets end loudly.
+ * fails on the first try. A client that gives up early reports a SHORT
+ * listing, which a caller can read as "these no longer exist", so both
+ * budgets end loudly.
  *
  * Every call carries a timeout, and cursor pagination has a page cap and
  * repeated-cursor detection (`paginateSlackCursor`), so a misbehaving
@@ -72,8 +72,8 @@ const DOWNLOAD_FAILED = " fetch failed with HTTP ";
  * as `needed`. Both are absent on every other refusal.
  */
 export class SlackApiError extends Error {
-  readonly code?: string;
-  readonly needed?: string;
+  declare readonly code?: string;
+  declare readonly needed?: string;
   constructor(message: string, detail?: { readonly code?: string; readonly needed?: string }) {
     super(message);
     if (detail?.code !== undefined) this.code = detail.code;
@@ -130,6 +130,7 @@ export interface SlackClientOptions {
    * budget) instead of refused at once: Slack's own server trouble, such as
    * `internal_error`, `fatal_error`, `service_unavailable`,
    * `request_timeout`. Default none, so every `ok:false` is final.
+   * `ratelimited` is inert here: it is always a rate limit, on that budget.
    */
   readonly transientErrors?: ReadonlySet<string>;
   /**
@@ -282,7 +283,8 @@ export function createSlackClient(o: SlackClientOptions): SlackWebClient {
             code: typeof body.error === "string" ? body.error : undefined,
             needed: typeof body.needed === "string" ? body.needed : undefined,
           });
-          if (transientErrors.has(word)) return { kind: "transient", status: res.status, error };
+          if (error.code !== undefined && transientErrors.has(error.code))
+            return { kind: "transient", status: res.status, error };
           throw error;
         }
         return { kind: "ok", value: { body, headers: res.headers } };

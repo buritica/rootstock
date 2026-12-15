@@ -309,8 +309,21 @@ describe("createSlackClient", () => {
     });
     const http = harness(() => new Response("nope", { status: 403 }));
     const httpRefused = http.client.call("files.info", {});
-    await expect(httpRefused).rejects.toBeInstanceOf(SlackApiError);
-    await expect(httpRefused).rejects.toMatchObject({ code: undefined });
+    const httpErr = await httpRefused.then(
+      () => null,
+      (e: SlackApiError) => e,
+    );
+    expect(httpErr).toBeInstanceOf(SlackApiError);
+    expect(httpErr && "code" in httpErr).toBe(false);
+    expect(httpErr && "needed" in httpErr).toBe(false);
+    const noScope = harness(() => json({ ok: false, error: "not_in_channel" }));
+    const noScopeErr = await noScope.client.call("conversations.history", {}).then(
+      () => null,
+      (e: SlackApiError) => e,
+    );
+    expect(noScopeErr).toMatchObject({ code: "not_in_channel" });
+    expect(noScopeErr && "needed" in noScopeErr).toBe(false);
+    expect(Object.keys(new SlackApiError("m"))).toEqual([]);
   });
 
   test("transientErrors retries the listed ok:false words like a 5xx, and only those", async () => {
