@@ -97,3 +97,13 @@ export {
   vectorLiteral,
   vectorRanked,
 } from "./vector.ts";
+export {
+  type FallbackSide,
+  type StatementRunner,
+  type VectorCutLegOptions,
+  type VectorCutSide,
+  type VectorSettings,
+  vectorCutLeg,
+  type WithFallbackOptions,
+  withFallback,
+} from "./vector-cut.ts";

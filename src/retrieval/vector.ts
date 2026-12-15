@@ -47,7 +47,10 @@ export interface VectorRankedInput {
   readonly score: "distance" | "similarity";
   /** The score column's name. Default `distance` or `similarity`. */
   readonly scoreAs?: string;
-  /** Tiebreak after the distance, such as `e.id`. */
+  /**
+   * Tiebreak after the distance, such as `e.id`. An index orders by the
+   * distance alone, so a tiebreak can make the planner skip it and sort (measured on PG16).
+   */
   readonly tiebreak?: Fragment;
   readonly limit: number;
 }

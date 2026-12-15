@@ -7,6 +7,8 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+- `retrieval`: `vectorCutLeg` and `withFallback`, a vector leg over an app's own tables. The app writes the statement (a `vectorRanked` cut inside its own outer statement); the leg runs it under the pgvector settings the app names (`efSearch`, `iterative`, `maxScanTuples`, set with `set_config(..., true)` in a transaction the app supplies from its ctx, none by default) and answers `asked`, `returned` and the settings as its side. `withFallback` runs a second leg (an exact query) with the same take when the app's `when` says the first answer may be short. Additive; nothing existing changes.
+
 ## 0.34.0 (2026-12-15)
 
 The turn budget's spent answer is a normal answer again on a structured tool whose output schema is the bare envelope, so agents stop reading it as a failed call there.
