@@ -99,6 +99,7 @@ export {
 } from "./vector.ts";
 export {
   type FallbackSide,
+  type FallbackWhen,
   type StatementRunner,
   type VectorCutLegOptions,
   type VectorCutSide,

@@ -78,14 +78,33 @@ describe("vectorCutLeg on HNSW", () => {
     expect(answer?.side).toEqual({ asked: 80, returned: 40, settings: null });
   });
 
-  test("efSearch lifts it for this statement only", async () => {
-    const answer = await run({ settings: { efSearch: 100 } }, 80);
+  // Every test client is max: 1, so each read below is on the connection the leg used.
+  const efSearchNow = () =>
+    db.transactor.begin(async (tx) => {
+      const r = await tx.unsafe<{ v: string }>(`SELECT current_setting('hnsw.ef_search') AS v`);
+      return r[0]?.v;
+    });
+
+  test("efSearch on a leg with its own transaction ends with that transaction", async () => {
+    const answer = await leg.run({ settings: { efSearch: 100 } }, 80);
     expect(answer?.rows).toHaveLength(80);
     expect(answer?.side.settings).toEqual({ efSearch: 100 });
-    const after = await db.transactor.sql.unsafe<{ v: string }>(
-      `SELECT current_setting('hnsw.ef_search') AS v`,
-    );
-    expect(after[0]?.v).toBe("40");
+    expect(await efSearchNow()).toBe("40");
+  });
+
+  test("efSearch in a savepoint lifts the scan and lasts until the outer transaction ends", async () => {
+    const inside = await db.transactor.begin(async (tx) => {
+      await tx.unsafe(`SET LOCAL enable_seqscan = off`);
+      const answer = await vectorCutLeg<Ctx, Row>({
+        ...shared,
+        db: () => tx,
+        transaction: () => (fn) => tx.savepoint((sp) => fn(sp)),
+      }).run({ settings: { efSearch: 100 } }, 80);
+      const r = await tx.unsafe<{ v: string }>(`SELECT current_setting('hnsw.ef_search') AS v`);
+      return { returned: answer?.side.returned, after: r[0]?.v };
+    });
+    expect(inside).toEqual({ returned: 80, after: "100" });
+    expect(await efSearchNow()).toBe("40");
   });
 
   test("a filter on the scan's rows comes back short; strict iterative scan fills it, nearest first", async () => {
@@ -98,26 +117,40 @@ describe("vectorCutLeg on HNSW", () => {
   });
 
   test("withFallback: an exact leg answers when the fast one comes back short", async () => {
-    const exact = vectorCutLeg<Ctx, Row>({
-      vector: () => [1, 0, 0],
-      statement: (_c, take, v) =>
-        sql`SELECT * FROM (${vectorRanked({
-          select: sql`d.id`,
-          from: sql`${docs} d`,
-          column: sql`d.emb`,
-          vector: v,
-          cast: "halfvec",
-          where: sql`d.tag = 'rare'`,
-          score: "distance",
-          tiebreak: sql`d.id`,
-          limit: N,
-        })}) x ORDER BY distance, id LIMIT ${take}`,
-      db: () => db.transactor.sql,
+    // The fast leg takes the index (seqscan off), so ef_search cuts the filtered list short.
+    const answer = await db.transactor.begin(async (tx) => {
+      await tx.unsafe(`SET LOCAL enable_seqscan = off`);
+      const exact = vectorCutLeg<Ctx, Row>({
+        vector: () => [1, 0, 0],
+        statement: (_c, take, v) =>
+          sql`SELECT * FROM (${vectorRanked({
+            select: sql`d.id`,
+            from: sql`${docs} d`,
+            column: sql`d.emb`,
+            vector: v,
+            cast: "halfvec",
+            where: sql`d.tag = 'rare'`,
+            score: "distance",
+            tiebreak: sql`d.id`,
+            limit: N,
+          })}) x ORDER BY distance, id LIMIT ${take}`,
+        // No index for the exact leg: seqscan back on, index scans off, for the rest of the outer transaction.
+        db: () => ({
+          async unsafe<T>(query: string, params?: readonly unknown[]) {
+            await tx.unsafe(`SET LOCAL enable_seqscan = on`);
+            await tx.unsafe(`SET LOCAL enable_indexscan = off`);
+            return tx.unsafe<T>(query, params);
+          },
+        }),
+      });
+      const fast = vectorCutLeg<Ctx, Row>({ ...shared, db: () => tx });
+      return withFallback(fast, {
+        fallback: exact,
+        when: (_c, a, take) => a.side.returned < take,
+      }).run({ tag: "rare" }, 20);
     });
-    const answer = await withFallback(leg, {
-      fallback: exact,
-      when: (_ctx, a, take) => a.rows.length < take,
-    }).run({ tag: "rare" }, 20);
+    expect(answer?.side.fellBack).toBe(true);
+    expect(answer?.side.inner.returned).toBeLessThan(20);
     expect(answer?.rows).toHaveLength(20);
   });
 });

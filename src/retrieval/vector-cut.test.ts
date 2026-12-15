@@ -90,6 +90,33 @@ describe("vectorCutLeg", () => {
     expect(ctx.sent).toHaveLength(1);
   });
 
+  test("settings naming nothing (empty, or all undefined) report null", async () => {
+    const ctx: Ctx = { vec: [1, 0], sent: [] };
+    expect((await leg([], () => ({}), false).run(ctx, 3))?.side.settings).toBeNull();
+    const undef = leg([], () => ({ efSearch: undefined }), false);
+    expect((await undef.run(ctx, 3))?.side.settings).toBeNull();
+    expect(ctx.sent.every((s) => !s.text.startsWith("SELECT set_config"))).toBe(true);
+  });
+
+  test("an already aborted signal sends nothing", async () => {
+    const ctx: Ctx = { vec: [1, 0], sent: [] };
+    const signal = AbortSignal.abort(new Error("gone"));
+    await expect(leg([{ id: 1 }], () => ({ efSearch: 40 })).run(ctx, 3, signal)).rejects.toThrow(
+      "gone",
+    );
+    await expect(leg([{ id: 1 }]).run(ctx, 3, signal)).rejects.toThrow("gone");
+    expect(ctx.sent).toEqual([]);
+  });
+
+  test("a mapper-less leg must keep the default side type", () => {
+    // @ts-expect-error a Side other than VectorCutSide needs a side mapper
+    vectorCutLeg<Ctx, IdRow, { count: number }>({
+      vector: (ctx) => ctx.vec,
+      statement: () => sql`SELECT 1`,
+      db: (ctx) => runner(ctx, false, []),
+    });
+  });
+
   test("settings without a transaction, or out of range, are refused before anything is sent", async () => {
     const ctx: Ctx = { vec: [1, 0], sent: [] };
     await expect(leg([], () => ({ efSearch: 40 }), false).run(ctx, 3)).rejects.toThrow(
@@ -99,6 +126,13 @@ describe("vectorCutLeg", () => {
     await expect(leg([], () => ({ maxScanTuples: 0 })).run(ctx, 3)).rejects.toThrow(
       "maxScanTuples",
     );
+    await expect(leg([], () => ({ maxScanTuples: 3e9 })).run(ctx, 3)).rejects.toThrow(
+      "maxScanTuples",
+    );
+    await expect(leg([], () => ({ maxScanTuples: 1.5 })).run(ctx, 3)).rejects.toThrow(
+      "maxScanTuples",
+    );
+    await expect(leg([], () => ({ efSearch: 40.5 })).run(ctx, 3)).rejects.toThrow("efSearch");
     // @ts-expect-error a bad value from untyped config: the type rejects it, the check must too
     await expect(leg([], () => ({ iterative: "on" })).run(ctx, 3)).rejects.toThrow("iterative");
     expect(ctx.sent).toEqual([]);
@@ -162,11 +196,29 @@ describe("withFallback", () => {
     expect((await l.run({}, 2))?.side.fellBack).toBe(true);
   });
 
+  test("with vectorCutLeg the app names `when`: a short HNSW answer falls back", async () => {
+    const ctx: Ctx = { vec: [1, 0], sent: [] };
+    const exact = leg([{ id: 1 }, { id: 2 }, { id: 3 }]);
+    const l = withFallback(leg([{ id: 1 }]), {
+      fallback: exact,
+      when: (_c, a, take) => a.side.returned < take,
+    });
+    const answer = await l.run(ctx, 3);
+    expect(answer?.rows).toHaveLength(3);
+    expect(answer?.side.fellBack).toBe(true);
+    expect(answer?.side.inner).toEqual({ asked: 3, returned: 1, settings: null });
+    // @ts-expect-error VectorCutSide never says incomplete: the default `when` would never fall back
+    withFallback(leg([{ id: 1 }]), { fallback: exact });
+  });
+
   test("an absent first leg stays absent; an absent fallback keeps the first answer", async () => {
     const none: LegStrategy<NoCtx, string, null> = { run: async () => null };
     const calls: string[] = [];
     expect(
-      await withFallback(none, { fallback: fixed(["x"], null, calls, "exact") }).run({}, 2),
+      await withFallback(none, {
+        fallback: fixed(["x"], null, calls, "exact"),
+        when: () => true,
+      }).run({}, 2),
     ).toBeNull();
     const l = withFallback(fixed(["a"], { incomplete: true }, calls, "fast"), { fallback: none });
     expect(await l.run({}, 2)).toEqual({

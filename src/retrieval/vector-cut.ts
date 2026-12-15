@@ -2,8 +2,9 @@
  * A vector leg over an app's own tables (target §6, R1): the app writes the
  * statement (a ranked cut, usually {@link vectorRanked}, inside whatever outer
  * statement it needs), and the leg runs it with the pgvector settings the
- * app names, in a transaction so the settings never outlive it, and reports
- * what came back as facts. Whether a short list is complete is the app's
+ * app names, as SET LOCAL in a transaction the app supplies (they last until
+ * that transaction ends: the leg's own, or the rest of a caller's), and
+ * reports what came back as facts. Whether a short list is complete is the app's
  * call ({@link withFallback}): no setting tells what an index scan skipped.
  *
  * The HNSW traps this exists for: an index scan returns at most
@@ -23,13 +24,19 @@ import type { LegStrategy } from "./run-legs.ts";
 /** Runs a statement: the subset of rootstock's `Sql` (postgres.js, Bun.SQL, drizzle transactors) the leg needs. */
 export type StatementRunner = Pick<Sql, "unsafe">;
 
-/** pgvector settings for one statement. Nothing is set unless named. */
+/**
+ * pgvector settings for one statement. Nothing is set unless named. Sent, not
+ * verified: `iterative` and `maxScanTuples` need pgvector 0.8 or later (and
+ * the hnsw library loaded on the connection); before that, `set_config`
+ * makes a placeholder setting that changes nothing, and no error says so. An
+ * app that must know checks its pgvector version.
+ */
 export interface VectorSettings {
   /** `hnsw.ef_search`: rows an HNSW scan returns at most, 1 to 1,000. */
   readonly efSearch?: number;
   /** `hnsw.iterative_scan` (pgvector 0.8 and later): keep scanning past ef_search while a filter drops rows. */
   readonly iterative?: "off" | "relaxed_order" | "strict_order";
-  /** `hnsw.max_scan_tuples` (pgvector 0.8 and later): the iterative scan's budget. */
+  /** `hnsw.max_scan_tuples` (pgvector 0.8 and later): the iterative scan's budget, 1 to 2,147,483,647. */
   readonly maxScanTuples?: number;
 }
 
@@ -39,7 +46,10 @@ export interface VectorCutSide {
   readonly asked: number;
   /** Rows the statement returned. */
   readonly returned: number;
-  /** The settings it ran under, or null when none were named. */
+  /**
+   * The settings the leg sent (requested, not verified: see
+   * {@link VectorSettings}), or null when none were named.
+   */
   readonly settings: VectorSettings | null;
 }
 
@@ -63,7 +73,10 @@ export interface VectorCutLegOptions<Ctx, Row, Side = VectorCutSide> {
    * SET LOCAL). From the ctx so it can be the caller's own transaction, or a
    * savepoint in it: a SET LOCAL made inside a savepoint lasts until the
    * enclosing transaction ends, not the savepoint, so later statements in a
-   * caller's transaction run under it too.
+   * caller's transaction run under it too. A handle holds one savepoint at
+   * a time (`TxSql.savepoint`), so two legs that each open a savepoint on the
+   * same handle fail under `runLegs` `order: "concurrent"`: run them
+   * serially, or give each its own transaction.
    */
   readonly transaction?: (ctx: Ctx) => <T>(fn: (tx: StatementRunner) => Promise<T>) => Promise<T>;
   /** The side from the rows and the run's facts. Default: the facts. */
@@ -93,15 +106,16 @@ function checkSettings(s: VectorSettings): void {
   }
   if (
     s.maxScanTuples !== undefined &&
-    !(Number.isInteger(s.maxScanTuples) && s.maxScanTuples >= 1)
+    !(Number.isInteger(s.maxScanTuples) && s.maxScanTuples >= 1 && s.maxScanTuples <= 2147483647)
   ) {
     throw new RangeError(
-      `rootstock vectorCutLeg: maxScanTuples must be a positive integer, got ${s.maxScanTuples}`,
+      `rootstock vectorCutLeg: maxScanTuples must be an integer from 1 to 2147483647, got ${s.maxScanTuples}`,
     );
   }
 }
 
 /** One `set_config(..., true)` per named setting, bound as text (scalars only). */
+// ponytail: one round trip per named setting (at most 3) before the statement; batch them into one SELECT of set_config calls if a leg's settings latency shows up in its p50, or a fourth setting is added
 function settingStatements(s: VectorSettings): Fragment[] {
   const out: Fragment[] = [];
   for (const key of ["efSearch", "iterative", "maxScanTuples"] as const) {
@@ -115,20 +129,31 @@ function settingStatements(s: VectorSettings): Fragment[] {
 /**
  * A vector leg over the caller's statement: see the module comment. The
  * statement is asked for `take` rows; with settings, it runs after them in
- * one transaction from `transaction(ctx)`. Settings are checked before any
- * statement is sent.
+ * one transaction from `transaction(ctx)`. Settings are checked, and an
+ * aborted `signal` refused, before any statement is sent. A `Side` other than
+ * {@link VectorCutSide} needs a `side` mapper.
  */
-export function vectorCutLeg<Ctx, Row, Side = VectorCutSide>(
+export function vectorCutLeg<Ctx, Row>(
+  o: VectorCutLegOptions<Ctx, Row> & { readonly side?: undefined },
+): LegStrategy<Ctx, Row, VectorCutSide>;
+export function vectorCutLeg<Ctx, Row, Side>(
+  o: VectorCutLegOptions<Ctx, Row, Side> & {
+    readonly side: NonNullable<VectorCutLegOptions<Ctx, Row, Side>["side"]>;
+  },
+): LegStrategy<Ctx, Row, Side>;
+export function vectorCutLeg<Ctx, Row, Side>(
   o: VectorCutLegOptions<Ctx, Row, Side>,
 ): LegStrategy<Ctx, Row, Side> {
   return {
-    async run(ctx, take) {
+    async run(ctx, take, signal) {
       const vector = o.vector(ctx);
       if (vector === null) return null;
-      const settings = o.settings?.(ctx, take) ?? null;
+      const asked = o.settings?.(ctx, take);
+      const settings = asked && Object.values(asked).some((v) => v !== undefined) ? asked : null;
       if (settings) checkSettings(settings);
       const named = settings ? settingStatements(settings) : [];
       const f = o.statement(ctx, take, vector);
+      signal?.throwIfAborted();
       let rows: Row[];
       if (named.length === 0) {
         rows = await o.db(ctx).unsafe<Row>(f.text, f.params);
@@ -138,6 +163,7 @@ export function vectorCutLeg<Ctx, Row, Side = VectorCutSide>(
         }
         rows = await o.transaction(ctx)(async (tx) => {
           for (const s of named) await tx.unsafe(s.text, s.params);
+          signal?.throwIfAborted();
           return tx.unsafe<Row>(f.text, f.params);
         });
       }
@@ -158,20 +184,28 @@ export interface FallbackSide<S, F> {
   readonly fallback?: F;
 }
 
-export interface WithFallbackOptions<Ctx, Row, S, F> {
+/**
+ * Whether the first answer may be missing rows, so the fallback should run.
+ * Called only when the first leg ran (an absent leg stays absent).
+ */
+export type FallbackWhen<Ctx, Row, S> = (
+  ctx: Ctx,
+  answer: { readonly rows: readonly Row[]; readonly side: S },
+  take: number,
+) => boolean | Promise<boolean>;
+
+/**
+ * `when` defaults to "the side says `incomplete: true`" only for a side type
+ * with an `incomplete` key (`perDocument`'s, say). Any other side
+ * ({@link VectorCutSide}, null) never says so, so `when` is required: with
+ * `vectorCutLeg`, the app's rule, e.g. `(_c, a, take) => a.side.returned < take`.
+ */
+export type WithFallbackOptions<Ctx, Row, S, F> = {
   /** The leg whose rows answer when `when` says so (an exact scan, say). */
   readonly fallback: LegStrategy<Ctx, Row, F>;
-  /**
-   * Whether the first answer may be missing rows, so the fallback should run.
-   * Default: its side says `incomplete: true`. Called only when the first leg
-   * ran (an absent leg stays absent).
-   */
-  readonly when?: (
-    ctx: Ctx,
-    answer: { readonly rows: readonly Row[]; readonly side: S },
-    take: number,
-  ) => boolean | Promise<boolean>;
-}
+} & ("incomplete" extends keyof S
+  ? { readonly when?: FallbackWhen<Ctx, Row, S> }
+  : { readonly when: FallbackWhen<Ctx, Row, S> });
 
 /**
  * Runs `leg`, and `fallback` with the same take when `when` says the first
@@ -183,7 +217,8 @@ export function withFallback<Ctx, Row, S, F>(
   leg: LegStrategy<Ctx, Row, S>,
   o: WithFallbackOptions<Ctx, Row, S, F>,
 ): LegStrategy<Ctx, Row, FallbackSide<S, F>> {
-  const when = o.when ?? ((_ctx, answer) => saysIncomplete(answer.side));
+  const own = (o as { readonly when?: FallbackWhen<Ctx, Row, S> }).when;
+  const when: FallbackWhen<Ctx, Row, S> = own ?? ((_ctx, answer) => saysIncomplete(answer.side));
   return {
     async run(ctx, take, signal) {
       const first = await leg.run(ctx, take, signal);
