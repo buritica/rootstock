@@ -13,11 +13,11 @@ The turn budget's spent answer is a normal answer again on structured tools, so 
 
 **Who should upgrade:** apps that run a turn budget on tools declaring an output schema. Others gain nothing.
 
-**Breaking:** none. A tool whose output schema accepts the budget fields plus an empty envelope now gets `isError` unset instead of `true`, with `structuredContent`; a client or test that keyed on `isError` for the spent budget must read `turnBudget.exhausted` instead. Other schema tools answer as in 0.33.0.
+**Breaking:** one answer changes shape. A tool whose output schema passes the budget fields plus an empty envelope unchanged now gets `isError` unset instead of `true`, with `structuredContent`; a client or test that keyed on `isError` for the spent budget must read `turnBudget.exhausted` instead. Other schema tools answer as in 0.33.0. No API changes.
 
 **Migrations:** none.
 
-- `serve`: the turn budget's spent answer for a tool with an output schema is again a normal (non-error) answer when the budget fields plus an empty envelope (`citations: []`, `coverage: null`, `truncated: {}`, `untrusted` with no fields) satisfy that tool's schema, as they do for every `envelopeOutputSchema` tool; the same object is the text and `structuredContent`. A schema that rejects it still gets `isError: true` (0.33.0's behaviour). Agents no longer read the spent budget as a failed call. Apps that reworded their spent-budget message around the error can drop that.
+- `serve`: the turn budget's spent answer for a tool with an output schema is again a normal (non-error) answer when the budget fields plus an empty envelope (`citations: []`, `coverage: null`, `truncated: {}`, `untrusted` with no fields) pass that tool's schema unchanged (its Standard Schema check, as the MCP SDK runs it, with no key stripped and no default filled), as they do for every `envelopeOutputSchema` tool; the same object is the text and `structuredContent`. Any other schema (one that rejects it, a strict `z.object` that would strip the budget fields, a raw shape, an async validator) still gets `isError: true` (0.33.0's behaviour). Agents no longer read the spent budget as a failed call. Apps that reworded their spent-budget message around the error can drop that.
 
 ## 0.33.0 (2026-12-14)
 

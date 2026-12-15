@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { McpServer, ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
+import { emptyEnvelope } from "../tools/envelope.ts";
+import { envelopeOutputSchema } from "../tools/index.ts";
 import {
   budgetAnswer,
   type CallHandle,
@@ -1102,13 +1104,43 @@ describe("budgetAnswer", () => {
     });
   });
 
-  test("a schema it cannot read, or one whose parse throws, gets an error", () => {
+  test("an envelope schema that keeps every key gets a normal answer", () => {
+    const shaped = { ...emptyEnvelope(), ...answer };
+    expect(budgetAnswer(answer, envelopeOutputSchema())).toEqual({
+      content: [{ type: "text", text: JSON.stringify(shaped) }],
+      structuredContent: shaped,
+    });
+  });
+
+  test("a schema that passes only by stripping keys or filling defaults gets an error", () => {
+    const envelope = {
+      citations: z.array(z.unknown()),
+      coverage: z.unknown(),
+      truncated: z.record(z.string(), z.unknown()),
+      untrusted: z.unknown(),
+    };
+    const stripping = z.object(envelope);
+    const defaulting = z.looseObject({ ...envelope, hits: z.array(z.string()).default([]) });
+    expect(stripping.safeParse({ ...emptyEnvelope(), ...answer }).success).toBe(true);
+    for (const schema of [stripping, defaulting]) {
+      expect(budgetAnswer(answer, schema)).toEqual({
+        content: [{ type: "text", text }],
+        isError: true,
+      });
+    }
+  });
+
+  test("a schema it cannot read, a throwing or async validator, gets an error", () => {
     const throwing = {
-      safeParse: () => {
-        throw new Error("boom");
+      "~standard": {
+        validate: () => {
+          throw new Error("boom");
+        },
       },
     };
-    for (const schema of [{ type: "object" }, throwing, "not a schema"]) {
+    const asyncOne = { "~standard": { validate: async (v: unknown) => ({ value: v }) } };
+    const rawShape = { citations: z.array(z.unknown()) };
+    for (const schema of [{ type: "object" }, throwing, asyncOne, rawShape, "not a schema"]) {
       expect(budgetAnswer(answer, schema)).toEqual({
         content: [{ type: "text", text }],
         isError: true,

@@ -739,10 +739,13 @@ export function installSeamsWith(
 /**
  * The turn budget's answer for one tool. Without an output schema it is the
  * plain JSON text, as always. With one, it is a normal (non-error) answer
- * when the budget answer plus an empty envelope satisfies the schema (an
- * `envelopeOutputSchema` tool, say), with that object as both text and
- * `structuredContent`; otherwise an error, since a validating client refuses
- * a schema tool's answer without structured content.
+ * when the budget answer plus an empty envelope passes the schema's Standard
+ * Schema check (`~standard.validate`, as the MCP SDK validates) unchanged:
+ * no key stripped, no default filled, so what is sent is what the client's
+ * own check of the advertised schema sees. That holds for every
+ * `envelopeOutputSchema` tool. Anything else (a strict object, a raw shape,
+ * an async validator) answers `isError`, since a validating client refuses
+ * a schema tool's answer without matching structured content.
  */
 export function budgetAnswer(
   answer: object,
@@ -754,19 +757,40 @@ export function budgetAnswer(
 } {
   if (schema === undefined) return { content: [{ type: "text", text: JSON.stringify(answer) }] };
   const shaped: Record<string, unknown> = { ...emptyEnvelope(), ...answer };
-  if (fitsSchema(schema, shaped)) {
+  if (passesUnchanged(schema, shaped)) {
     return { content: [{ type: "text", text: JSON.stringify(shaped) }], structuredContent: shaped };
   }
   return { content: [{ type: "text", text: JSON.stringify(answer) }], isError: true };
 }
 
-/** A zod-like schema's verdict; an unreadable schema or a throwing parse is a miss. */
-function fitsSchema(schema: unknown, value: unknown): boolean {
-  if (!isRecord(schema) || typeof schema.safeParse !== "function") return false;
+/**
+ * A Standard Schema's synchronous verdict, and only if it hands the value back
+ * unchanged. A missing validator, a throw, a promise, issues, or an output
+ * that differs from the input (a key stripped, a default filled) is a miss.
+ */
+function passesUnchanged(schema: unknown, value: Record<string, unknown>): boolean {
+  if ((typeof schema !== "object" && typeof schema !== "function") || schema === null) return false;
+  const std = (schema as { "~standard"?: unknown })["~standard"];
+  if (!isRecord(std) || typeof std.validate !== "function") return false;
   try {
-    const r = (schema.safeParse as (v: unknown) => unknown)(value);
-    return isRecord(r) && r.success === true;
+    const r = (std.validate as (v: unknown) => unknown)(value);
+    if (!isRecord(r) || typeof r.then === "function") return false;
+    if (Array.isArray(r.issues) && r.issues.length > 0) return false;
+    return canonicalJson(r.value) === canonicalJson(value);
   } catch {
     return false;
   }
+}
+
+/** JSON with object keys sorted, so two equal plain values compare equal whatever their key order. */
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) =>
+    isRecord(v) && !Array.isArray(v)
+      ? Object.fromEntries(
+          Object.keys(v)
+            .sort()
+            .map((k) => [k, v[k]]),
+        )
+      : v,
+  );
 }
