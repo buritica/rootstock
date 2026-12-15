@@ -596,7 +596,7 @@ any answer holding ingested text carries `untrusted`; retrieval answers
 (search, read, neighborhood, context pack) carry all of it. A not-found is
 an `isError` answer, `{"error": "<kind>/<slug> not found"}` (serve's labeled
 error shape), with no envelope, and the call log records it as not ok.
-`serve`'s spent-budget answer for a tool with an output schema is a normal answer, the budget fields plus an empty envelope, when that satisfies the schema (any `envelopeOutputSchema` tool), and `isError: true` only when it does not (next; 0.33.0 always made it an error). `content[0]` is
+`serve`'s spent-budget answer for a tool with an output schema is a normal answer, the budget fields plus an empty envelope, when that satisfies the schema (any `envelopeOutputSchema` tool), and `isError: true` only when it does not (0.34.0; 0.33.0 always made it an error). `content[0]` is
 always the whole answer as JSON text, and `structuredContent` the same
 object. Text values are never rewritten.
 
