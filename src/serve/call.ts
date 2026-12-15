@@ -14,6 +14,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { type McpServer, ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
 import { isRecord, safeHook } from "../internal/slice.ts";
+import { emptyEnvelope } from "../tools/envelope.ts";
 import { className, clientFacing, configError, errorMessage, safeLog } from "./errors.ts";
 import { installGate, requestMetaOf, seamFault, withSeamExtra } from "./gate.ts";
 import {
@@ -407,14 +408,14 @@ export function installSeamsWith(
   };
 
   // ---- registration seam
-  /** Tools that declare an output schema: a refusal without structuredContent must be isError for them. */
-  const schemaTools = new Set<string>();
+  /** Tools that declare an output schema, by name: a budget refusal must satisfy it or be isError. */
+  const schemaTools = new Map<string, unknown>();
   const register = server.registerTool.bind(server) as (...a: unknown[]) => { remove(): void };
   server.registerTool = ((name: string, ...rest: unknown[]) => {
     hooks.onRegister?.(name, rest);
     const config = rest[0] as { outputSchema?: unknown } | undefined;
     if (typeof config === "object" && config !== null && config.outputSchema !== undefined)
-      schemaTools.add(name);
+      schemaTools.set(name, config.outputSchema);
     const handler = rest.at(-1);
     if (typeof handler === "function") {
       rest[rest.length - 1] = wrapTool(name, handler as (...a: unknown[]) => unknown);
@@ -614,12 +615,10 @@ export function installSeamsWith(
               turnId,
             });
           }
-          const text = JSON.stringify(exhaustedResult(charge, rt.turn.limits.exhausted));
-          // A tool with an output schema must answer structured content or an
-          // error; the budget's answer carries none, so it is an error there.
-          const result = schemaTools.has(tool)
-            ? { content: [{ type: "text", text }], isError: true }
-            : { content: [{ type: "text", text }] };
+          const result = budgetAnswer(
+            exhaustedResult(charge, rt.turn.limits.exhausted),
+            schemaTools.get(tool),
+          );
           record("refused", result, "TurnBudgetExhausted");
           return result;
         }
@@ -734,5 +733,40 @@ export function installSeamsWith(
         mcpProtocol: ctx.client.mcpProtocol,
       };
     }
+  }
+}
+
+/**
+ * The turn budget's answer for one tool. Without an output schema it is the
+ * plain JSON text, as always. With one, it is a normal (non-error) answer
+ * when the budget answer plus an empty envelope satisfies the schema (an
+ * `envelopeOutputSchema` tool, say), with that object as both text and
+ * `structuredContent`; otherwise an error, since a validating client refuses
+ * a schema tool's answer without structured content.
+ */
+export function budgetAnswer(
+  answer: object,
+  schema: unknown,
+): {
+  content: { type: "text"; text: string }[];
+  structuredContent?: Record<string, unknown>;
+  isError?: true;
+} {
+  if (schema === undefined) return { content: [{ type: "text", text: JSON.stringify(answer) }] };
+  const shaped: Record<string, unknown> = { ...emptyEnvelope(), ...answer };
+  if (fitsSchema(schema, shaped)) {
+    return { content: [{ type: "text", text: JSON.stringify(shaped) }], structuredContent: shaped };
+  }
+  return { content: [{ type: "text", text: JSON.stringify(answer) }], isError: true };
+}
+
+/** A zod-like schema's verdict; an unreadable schema or a throwing parse is a miss. */
+function fitsSchema(schema: unknown, value: unknown): boolean {
+  if (!isRecord(schema) || typeof schema.safeParse !== "function") return false;
+  try {
+    const r = (schema.safeParse as (v: unknown) => unknown)(value);
+    return isRecord(r) && r.success === true;
+  } catch {
+    return false;
   }
 }

@@ -507,6 +507,8 @@ const W5_RULES: readonly ImportRule[] = [
       "src/migrate/index.ts",
       "src/internal/",
       "src/retry/token-bucket-math.ts",
+      // The turn budget's empty envelope: a leaf that loads nothing (one type import).
+      "src/tools/envelope.ts",
     ],
     // zod: the feedback tool's input schema (a peer the SDK needs anyway).
     packages: ["@modelcontextprotocol/server", "node:async_hooks", "zod"],
@@ -598,6 +600,7 @@ describe("serve, serve/auth and usage", () => {
       ["src/serve/index.ts", "@modelcontextprotocol/server"],
       ["src/serve/index.ts", "node:async_hooks"],
       ["src/serve/index.ts", "../db/index.ts"],
+      ["src/serve/call.ts", "../tools/envelope.ts"],
       ["src/serve/index.ts", "../migrate/index.ts"],
       ["src/serve/index.ts", "../internal/slice.ts"],
       ["src/serve/index.ts", "../retry/token-bucket-math.ts"],

@@ -7,6 +7,18 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+## 0.34.0 (2026-12-15)
+
+The turn budget's spent answer is a normal answer again on structured tools, so agents stop reading it as a failed call.
+
+**Who should upgrade:** apps with tools that declare an output schema and a turn budget (sendas-graph's structured compass tools; mycel's when it turns a budget on). Others gain nothing.
+
+**Breaking:** none. A tool whose output schema accepts the budget fields plus an empty envelope now gets `isError` unset instead of `true`, with `structuredContent`; a client or test that keyed on `isError` for the spent budget must read `turnBudget.exhausted` instead. Other schema tools answer as in 0.33.0.
+
+**Migrations:** none.
+
+- `serve`: the turn budget's spent answer for a tool with an output schema is again a normal (non-error) answer when the budget fields plus an empty envelope (`citations: []`, `coverage: null`, `truncated: {}`, `untrusted` with no fields) satisfy that tool's schema, as they do for every `envelopeOutputSchema` tool; the same object is the text and `structuredContent`. A schema that rejects it still gets `isError: true` (0.33.0's behaviour). Agents no longer read the spent budget as a failed call. Apps that reworded their spent-budget message around the error can drop that.
+
 ## 0.33.0 (2026-12-14)
 
 The MCP features release: the rest of the 2026-07-28 surface as a library apps extend. A default-deny gate scopes resources, prompts and skills; skills come over MCP (SEP-2640); cache hints; a feedback tool with a store the app picks; structured output for apps' own tools; opt-in request metadata (including draft SEP-2817's `userIntent`) in the call log.
