@@ -512,8 +512,19 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
               string,
               unknown
             >;
-            if (!block.id || !block.type) continue;
-            const payload = block[block.type] as BlockPayload | undefined;
+            if (
+              typeof block.id !== "string" ||
+              typeof block.type !== "string" ||
+              !block.id ||
+              !block.type
+            ) {
+              continue;
+            }
+            // Own property only: a type named like a prototype key (`toString`)
+            // must not read the inherited function as its payload.
+            const payload = (Object.hasOwn(block, block.type) ? block[block.type] : undefined) as
+              | BlockPayload
+              | undefined;
             if (block.type === "transcription") {
               const ids = (
                 block.transcription as

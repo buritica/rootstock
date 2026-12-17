@@ -7,7 +7,7 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
-- `source/notion`: `fetchBlocks` skips a null or non-object entry in a block listing (like one with no id) instead of throwing a `TypeError` that failed the whole page's read.
+- `source/notion`: malformed Notion JSON no longer fails a page's read. `fetchBlocks` skips a null or non-object entry in a block listing (like one with no id), and rich text reads a non-array as no runs, drops null or non-object runs and reads a non-string `plain_text` as "" (each used to throw a `TypeError`, or render a number). An entry whose `id` or `type` is not a string is skipped, and a block reads its payload only from its own property, so a type named like a prototype key (`toString`) leaves an unsupported marker instead of rendering a function's source.
 - `source/notion`: `blocks.transcripts: "skip"` leaves a Notion AI meeting's raw transcript container unread (no request, no `Transcript` heading) and keeps its notes, when the `transcription` block names that container (otherwise it is read, unlabelled, as before); a visible-omissions body gets one `TRANSCRIPT_OMITTED_MARKER` line (`_[meeting transcript not read]_`, new export) with the new `NotionOmission` reason `"transcript"`. Turning it on changes only pages fetched afterwards: a watermark listing re-fetches edited rows only, so existing meetings keep their transcripts until a sweep (a listing from no cursor), which re-hashes, and so re-embeds, every meeting page. Default `"read"`, so nothing changes for a caller that leaves it out. **Breaking (types only):** an exhaustive `switch` over `NotionOmission` needs a `"transcript"` case.
 
 ## 0.37.0 (2026-12-17)

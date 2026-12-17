@@ -14,8 +14,27 @@ export interface RichTextItem {
   mention?: { type?: string; user?: { id?: string } };
 }
 
+/**
+ * The runs as this module reads them: a value that is not an array is no
+ * runs, an entry that is not an object is dropped, and a `plain_text` that
+ * is not a string reads as "". Notion's JSON is untrusted input; one
+ * malformed run must not fail a page's read.
+ */
+function runs(rich: unknown): RichTextItem[] {
+  if (!Array.isArray(rich)) return [];
+  const out: RichTextItem[] = [];
+  for (const item of rich) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+    const run = item as RichTextItem;
+    out.push(typeof run.plain_text === "string" ? run : { ...run, plain_text: "" });
+  }
+  return out;
+}
+
 export function plainText(rich: readonly RichTextItem[] | undefined): string {
-  return (rich ?? []).map((item) => item.plain_text ?? "").join("");
+  return runs(rich)
+    .map((item) => item.plain_text ?? "")
+    .join("");
 }
 
 /**
@@ -27,7 +46,7 @@ export function plainText(rich: readonly RichTextItem[] | undefined): string {
  */
 export function linkedText(rich: readonly RichTextItem[] | undefined): string {
   const out: string[] = [];
-  const items = rich ?? [];
+  const items = runs(rich);
   for (let i = 0; i < items.length; i++) {
     const href = items[i]?.href;
     if (!href) {
@@ -47,7 +66,7 @@ export function linkedText(rich: readonly RichTextItem[] | undefined): string {
 
 export function mentionsIn(rich: readonly RichTextItem[] | undefined): NotionMention[] {
   const out: NotionMention[] = [];
-  for (const item of rich ?? []) {
+  for (const item of runs(rich)) {
     const userId = item.mention?.user?.id;
     if (item.type === "mention" && item.mention?.type === "user" && userId) {
       out.push({ type: "user", userId });
@@ -74,8 +93,8 @@ export interface BlockPayload {
 /** Every rich-text run in a block, for mentions: a table row keeps its runs in cells. */
 export function blockRichText(type: string, payload: BlockPayload | undefined): RichTextItem[] {
   if (!payload) return [];
-  if (type === "table_row") return (payload.cells ?? []).flat();
-  return payload.rich_text ?? [];
+  if (type === "table_row") return Array.isArray(payload.cells) ? payload.cells.flat() : [];
+  return runs(payload.rich_text);
 }
 
 /**
@@ -87,7 +106,9 @@ export function blockRichText(type: string, payload: BlockPayload | undefined): 
 export function blockText(type: string, payload: BlockPayload | undefined): string {
   if (!payload) return "";
   if (type === "table_row") {
-    return (payload.cells ?? []).map((cell) => linkedText(cell)).join(" | ");
+    return (Array.isArray(payload.cells) ? payload.cells : [])
+      .map((cell) => linkedText(cell))
+      .join(" | ");
   }
   if (type === "child_page" || type === "child_database") {
     return typeof payload.title === "string" ? payload.title : "";

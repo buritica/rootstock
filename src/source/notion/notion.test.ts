@@ -216,6 +216,28 @@ describe("fetchBlocks", () => {
     expect(blocks.map((b) => b.id)).toEqual(["ok"]);
   });
 
+  test("malformed rich text never throws: non-array runs, null runs, non-string plain_text", async () => {
+    const h = harness(
+      blocksRoute({
+        page: [
+          [
+            block("a", "paragraph", { rich_text: "nope" }),
+            block("b", "paragraph", { rich_text: [null, { plain_text: 5 }, rt("ok")] }),
+            block("c", "paragraph", "nope" as unknown as object),
+            block("d", "table_row", { cells: "nope" }),
+            { id: "e", type: 5 },
+            { id: "f", type: "toString" },
+          ],
+        ],
+      } as unknown as Parameters<typeof blocksRoute>[0]),
+    );
+    const blocks = await h.client.fetchBlocks("page");
+    expect(blocks.find((x) => x.id === "b")?.plainText).toBe("ok");
+    expect(blocks.some((x) => x.id === "e")).toBe(false);
+    expect(blocks.find((x) => x.id === "f")?.plainText).toBe("_[unsupported block: toString]_");
+    expect(bodyOf(blocks)).toContain("ok");
+  });
+
   test("a 404 on the page itself still throws", async () => {
     const h = harness(() => json({ code: "object_not_found" }, 404));
     await expect(h.client.fetchBlocks("gone")).rejects.toBeInstanceOf(NotionNotFoundError);
