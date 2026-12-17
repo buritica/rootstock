@@ -227,6 +227,7 @@ describe("fetchBlocks", () => {
             block("d", "table_row", { cells: "nope" }),
             { id: "e", type: 5 },
             { id: "f", type: "toString" },
+            { id: "g", type: "constructor", constructor: { rich_text: [rt("ctor")] } },
           ],
         ],
       } as unknown as Parameters<typeof blocksRoute>[0]),
@@ -235,6 +236,7 @@ describe("fetchBlocks", () => {
     expect(blocks.find((x) => x.id === "b")?.plainText).toBe("ok");
     expect(blocks.some((x) => x.id === "e")).toBe(false);
     expect(blocks.find((x) => x.id === "f")?.plainText).toBe("_[unsupported block: toString]_");
+    expect(bodyOf(blocks)).not.toContain("function");
     expect(bodyOf(blocks)).toContain("ok");
   });
 

@@ -128,7 +128,11 @@ export function bodyWithAnchors(
     const divider = markdown && block.type === "divider";
     if (text.length === 0 && !divider) continue;
     if (parts.length > 0) offset += 2;
-    const prefix = HEADING_PREFIX[block.type];
+    // Own keys only: a block type named like a prototype key (`toString`)
+    // must not read an inherited function as a heading prefix.
+    const prefix = Object.hasOwn(HEADING_PREFIX, block.type)
+      ? HEADING_PREFIX[block.type]
+      : undefined;
     if (prefix !== undefined)
       anchors.push([offset, block.id.replace(/:heading$/, "").replaceAll("-", "")]);
     const line =
