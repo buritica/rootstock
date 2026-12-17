@@ -1,5 +1,5 @@
 /**
- * The connector host's contract (design rev 1, `docs/connectors.md`): a
+ * The connector host's contract (`docs/connectors.md`): a
  * connector says what the source holds and fetches one record; a loader
  * writes it into the app's tables; the host (`runConnector`) runs the two
  * under the pull runner with listing safety, outage stops and re-drives.
@@ -34,23 +34,17 @@ export interface ConnectorRef extends PullRef {
  */
 export type SourceDoc = SourceRecord & { readonly externalId: string };
 
-/** What a fetch failure means for the run (`Connector.classify`). */
-export type FailureKind =
-  | "transient"
-  | "throttled"
-  | "exhausted"
-  | "gone"
-  | "denied"
-  | "bad-record";
-
-export const FAILURE_KINDS: readonly FailureKind[] = Object.freeze([
+export const FAILURE_KINDS = Object.freeze([
   "transient",
   "throttled",
   "exhausted",
   "gone",
   "denied",
   "bad-record",
-]);
+] as const);
+
+/** What a fetch failure means for the run (`Connector.classify`). */
+export type FailureKind = (typeof FAILURE_KINDS)[number];
 
 /**
  * What one listing says about the source. Completeness, presence and
@@ -58,8 +52,9 @@ export const FAILURE_KINDS: readonly FailureKind[] = Object.freeze([
  */
 export interface ConnectorListing<Ref extends PullRef = ConnectorRef> extends PullListing<Ref> {
   /**
-   * Every id the source showed this run, loaded or not (excluded,
-   * unplaceable, behind the resume cursor). Absent: the refs' ids.
+   * Ids the source showed this run but the refs do not carry (excluded,
+   * unplaceable, behind the resume cursor): added to the refs' ids, which
+   * are always present.
    */
   readonly present?: ReadonlySet<string>;
   /** Ids the source itself says are gone (trashed, a delete event): evidence, not absence. */
@@ -79,8 +74,9 @@ export type ListMode = "incremental" | "sweep";
 
 /**
  * How a connector's `contentHash` is made. The runner only compares hashes
- * for equality, so in-process any rule works; `verify` lets a door check a
- * record it did not fetch.
+ * for equality, so in-process any rule works. `verify` checks a record
+ * against its hash: the pull loader checks every fetched doc with it, and a
+ * door checks a record it did not fetch.
  */
 export interface HashRule {
   readonly name: string;
@@ -175,9 +171,13 @@ export interface LoaderSession<Doc, N = unknown> {
   load(doc: Doc, ctx: LoadContext, h: BatchHandle<N>): Promise<void>;
   /**
    * After each batch commits or rolls back, with the ids this session
-   * loaded or claimed in it: release claims, flush counters.
+   * loaded or claimed in it: release claims, flush counters. May be async;
+   * the host awaits it and catches a throw or rejection.
    */
-  settled?(s: { readonly committed: boolean; readonly ids: readonly string[] }): void;
+  settled?(s: {
+    readonly committed: boolean;
+    readonly ids: readonly string[];
+  }): void | Promise<void>;
 }
 
 /** A held record, counted in the brake's unit (`weight`, default 1: parts for a split file). */
@@ -197,6 +197,11 @@ export interface Loader<Doc, N = unknown> {
   readonly surface: string;
   /** Largest batch this loader takes; the host refuses a larger `batchSize`. */
   readonly maxBatch?: number;
+  /**
+   * The rule the loader checks each doc by. When given, the host refuses a
+   * connector whose `hashRule` names a different rule.
+   */
+  readonly hashRule?: HashRule;
   /** `"batch"`: every load in the runner's batch transaction. (`"own"` is not built yet.) */
   readonly commit: "batch";
   open(run: LoaderRun): LoaderSession<Doc, N>;
@@ -236,7 +241,12 @@ export type RefusalReason = "empty" | "brake" | "all-vanished";
 /** The pipeline's answer: what to write, and what it refused or skipped. */
 export interface ListingDecision {
   readonly apply: ApplyDecision;
-  /** Set when the absence half was refused whole (evidence still applies, unless the brake counted it). */
+  /**
+   * Set when the pass was refused. `empty` and `brake` drop the absence half
+   * whole (archive, park, unpark); evidence `gone` still applies unless the
+   * brake counted it. `all-vanished` drops the archive but keeps park and
+   * unpark; evidence `gone` still applies unless it alone covers every held id.
+   */
   readonly refused?: {
     readonly reason: RefusalReason;
     readonly planned: number;
@@ -246,12 +256,20 @@ export interface ListingDecision {
   readonly incomplete?: string;
   /** The brake refused, and the override let it through. */
   readonly overridden?: true;
-  /** Weighted: what would be archived (absence past grace, plus brake-counted evidence), and what is held. */
+  /**
+   * Weighted: what would be archived (absence past grace, plus brake-counted
+   * evidence; on an `empty` refusal, every absent held id, grace not applied),
+   * and what is held.
+   */
   readonly planned: number;
   readonly held: number;
-  /** Ids absence would archive, past grace and before confirm (empty when the listing was not complete). */
+  /**
+   * Ids absence would archive, past grace and before confirm (empty when the
+   * listing was not complete; on an `empty` refusal, every absent held id,
+   * grace not applied).
+   */
   readonly candidates: readonly string[];
-  /** Candidates `confirm` answered present or unknown for (kept). */
+  /** Candidates `confirm` answered present or unknown for, or threw on (kept). */
   readonly kept: readonly string[];
 }
 
@@ -300,7 +318,8 @@ export async function decideListing(a: {
   const weight = weigh(held);
   const heldIds = new Set(held.map((h) => h.nativeId));
   const heldW = weight(heldIds);
-  const present = listing.present ?? new Set(listing.refs.map((r) => r.externalId));
+  const present = new Set(listing.refs.map((r) => r.externalId));
+  for (const id of listing.present ?? []) present.add(id);
   const result = (
     apply: ApplyDecision,
     planned: number,
@@ -312,10 +331,39 @@ export async function decideListing(a: {
   // 1. Evidence: held ids the source says are gone (and did not list).
   const gone = [...new Set(listing.gone ?? [])].filter((id) => heldIds.has(id) && !present.has(id));
   const braked = policy.evidence === "brake" ? gone : [];
-  /** The brake over `planned`: undefined passes, "override" passes marked, "refused" stops. */
+  /** The brake over `planned`: "pass" passes, "override" passes marked, "refused" stops. */
   const brake = (planned: number): "pass" | "override" | "refused" => {
     if (planned === 0 || !policy.archival.wouldRefuse({ planned, held: heldW })) return "pass";
     return policy.override?.given === true ? "override" : "refused";
+  };
+  /**
+   * All vanished: what the pass would archive (absence plus evidence) covers
+   * every held id, and neither the policy nor the connector allows it. A
+   * refusal drops the archive, keeps park and unpark, and keeps evidence
+   * unless it alone covers every held id.
+   */
+  const covers = (ids: Iterable<string>): boolean => {
+    const s = new Set(ids);
+    for (const id of heldIds) if (!s.has(id)) return false;
+    return true;
+  };
+  const allVanished = (
+    apply: ApplyDecision,
+    planned: number,
+    extra: Partial<ListingDecision>,
+  ): ListingDecision | null => {
+    if (
+      heldIds.size === 0 ||
+      policy.allowAllVanished === true ||
+      listing.empty === "declared" ||
+      !covers([...apply.archive, ...apply.gone])
+    ) {
+      return null;
+    }
+    return result({ ...apply, archive: [], gone: covers(apply.gone) ? [] : apply.gone }, planned, {
+      ...extra,
+      refused: { reason: "all-vanished", planned, held: heldW },
+    });
   };
 
   // 2. Completeness: nothing is archived by absence.
@@ -324,20 +372,24 @@ export async function decideListing(a: {
     const planned = weight(braked);
     const b = brake(planned);
     if (b === "refused") return refused("brake", planned, { incomplete });
-    return result({ ...EMPTY_APPLY, gone }, planned, {
-      incomplete,
-      ...(b === "override" ? { overridden: true as const } : {}),
-    });
+    const apply = { ...EMPTY_APPLY, gone };
+    return (
+      allVanished(apply, planned, { incomplete }) ??
+      result(apply, planned, {
+        incomplete,
+        ...(b === "override" ? { overridden: true as const } : {}),
+      })
+    );
   }
 
   // 3. Decide: grace over what is held and not gone; the brake counts weight.
   const goneSet = new Set(gone);
   const rest = held.filter((h) => !goneSet.has(h.nativeId));
-  const willConfirm = policy.confirm === true && a.confirm !== undefined;
   const decision = decideArchival(rest, present, {
     complete: true,
-    // The empty check waits for confirm when confirm runs (all vanished catches it).
-    declaredEmpty: listing.empty === "declared" || willConfirm,
+    // Only the connector lifts the empty refusal: a revoked share lists empty too,
+    // and confirm cannot tell, so it runs only past this check.
+    declaredEmpty: listing.empty === "declared",
     nowMs: a.nowMs,
     policy: { graceMs: policy.archival.graceMs, wouldRefuse: () => false },
   });
@@ -359,33 +411,33 @@ export async function decideListing(a: {
     });
   }
 
-  // 4. Confirm, after the brake, so a refused pass pays no requests.
+  // 4. Confirm, after the brake, so a refused pass pays no requests. A throw is "unknown".
   let archive = decision.archive;
   const kept: string[] = [];
-  if (willConfirm && archive.length > 0) {
-    const ask = a.confirm as NonNullable<typeof a.confirm>;
+  if (policy.confirm === true && a.confirm !== undefined && archive.length > 0) {
+    const ask = a.confirm;
     const confirmed: string[] = [];
     for (const id of archive) {
-      if ((await ask(id)) === "gone") confirmed.push(id);
+      let answer: "present" | "gone" | "unknown";
+      try {
+        answer = await ask(id);
+      } catch {
+        answer = "unknown";
+      }
+      if (answer === "gone") confirmed.push(id);
       else kept.push(id);
     }
     archive = confirmed;
   }
 
   // 5. All vanished: a pass that leaves nothing held is refused unless allowed or declared.
-  if (
-    held.length > 0 &&
-    archive.length + gone.length === held.length &&
-    policy.allowAllVanished !== true &&
-    listing.empty !== "declared"
-  ) {
-    return refused("all-vanished", planned, { candidates: decision.archive, kept });
-  }
-  return result({ park: decision.park, unpark: decision.unpark, archive, gone }, planned, {
+  const apply = { park: decision.park, unpark: decision.unpark, archive, gone };
+  const extra = {
     candidates: decision.archive,
     kept,
     ...(b === "override" ? { overridden: true as const } : {}),
-  });
+  };
+  return allVanished(apply, planned, extra) ?? result(apply, planned, extra);
 }
 
 // ---------------------------------------------------------------------------
@@ -406,12 +458,15 @@ export interface OutageState {
 export interface OutageBreakerOptions {
   /** Counted failures in a row that stop fetching (1–1 000 000). */
   readonly limit: number;
-  /** An error's text for `lastError`; default its message. */
+  /** An error's text for `lastError`; default its message (also used when this throws). */
   readonly describe?: (err: unknown) => string;
   /** The error a skipped ref is quarantined with; default rootstock's text. */
   readonly skipError?: (s: OutageState) => Error;
-  /** Once, when it trips: the ref whose failure tripped it. */
-  readonly onTrip?: (s: OutageState & { readonly externalId: string }) => void;
+  /**
+   * Once, when it trips (after the trip is recorded): the ref whose failure
+   * tripped it. May be async; a throw or rejection is caught and ignored.
+   */
+  readonly onTrip?: (s: OutageState & { readonly externalId: string }) => void | Promise<void>;
 }
 
 /**
@@ -436,13 +491,31 @@ export function outageBreaker(o: OutageBreakerOptions): OutageBreaker {
     );
   }
   const s = { streak: 0, skipped: 0, lastError: "", stopped: false, trippedBy: "" };
-  const describe =
-    o.describe ?? ((err: unknown) => (err instanceof Error ? err.message : String(err)));
+  const describeDefault = (err: unknown): string => {
+    try {
+      return err instanceof Error ? err.message : String(err);
+    } catch {
+      return "unprintable error";
+    }
+  };
+  const describe = (err: unknown): string => {
+    if (o.describe === undefined) return describeDefault(err);
+    try {
+      return o.describe(err);
+    } catch {
+      return describeDefault(err);
+    }
+  };
   const snapshot = (): OutageState => Object.freeze({ ...s });
   const trip = (job: string, externalId: string): void => {
     s.stopped = true;
     s.trippedBy = job;
-    o.onTrip?.({ ...snapshot(), externalId });
+    try {
+      const r = o.onTrip?.({ ...snapshot(), externalId });
+      Promise.resolve(r).catch(() => {});
+    } catch {
+      // The trip is recorded; the app's hook failing must not replace the fetch error.
+    }
   };
   return {
     get state() {

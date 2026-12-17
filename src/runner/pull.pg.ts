@@ -320,6 +320,36 @@ describe("RP11 empty listing", () => {
   });
 });
 
+describe("cursorOf answering undefined leaves the stored cursor", () => {
+  test("undefined for every ref: the run loads and the stored cursor never moves", async () => {
+    const env = await fresh();
+    await sql.unsafe(`INSERT INTO ${env.C} (name, value) VALUES ('alpha-sync', '7'::jsonb)`);
+    const src = memSource(env, main.transactor, recs(3));
+    src.cursorOf = () => undefined;
+    const report = await pull(env, src);
+    expect(report).toMatchObject({ status: "ok", written: 3 });
+    expect(await docs(sql, env)).toEqual(["r1", "r2", "r3"]);
+    expect(env.events.filter((e) => e.type === "runner.batch_committed")).toHaveLength(2);
+    expect(await cursorOf(sql, env)).toBe(7);
+  });
+
+  test("undefined only for a batch's last ref: that batch keeps the cursor an earlier batch moved", async () => {
+    const env = await fresh();
+    await sql.unsafe(`INSERT INTO ${env.C} (name, value) VALUES ('alpha-sync', '7'::jsonb)`);
+    const src = memSource(env, main.transactor, recs(4));
+    const asked: string[] = [];
+    src.cursorOf = (ref) => {
+      asked.push(ref.externalId);
+      return ref.externalId === "r4" ? undefined : ref.cursor;
+    };
+    const report = await pull(env, src);
+    expect(report).toMatchObject({ status: "ok", written: 4 });
+    // batch 1 (r1, r2) moved 7 → 2; batch 2 (r3, r4) asked for r4 and left it at 2.
+    expect(asked).toEqual(["r2", "r4"]);
+    expect(await cursorOf(sql, env)).toBe(2);
+  });
+});
+
 describe("RP6/RD6 quota breaker", () => {
   test("F6: a trip commits through the tripping ref and stops the run", async () => {
     const env = await fresh();

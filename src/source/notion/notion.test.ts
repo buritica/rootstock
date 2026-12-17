@@ -9,6 +9,7 @@ import {
   type NotionHttpClient,
   NotionNotFoundError,
   type NotionPage,
+  NotionTrashedError,
   normalizeProperty,
   notionConnector,
   propertiesBody,
@@ -571,9 +572,50 @@ describe("notionConnector", () => {
       client: { ...client, fetchPage: async (id) => page(id, "t", { archived: true }) },
       dataSourceId: "ds",
     });
-    await expect(c.fetch({ externalId: "gone", cursor: null })).rejects.toThrow(
-      "in Notion's trash",
-    );
+    const err = await c.fetch({ externalId: "gone", cursor: null }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NotionTrashedError);
+    expect((err as Error).message).toContain("in Notion's trash");
+    expect(c.classify?.(err)).toBe("gone");
+  });
+
+  test("classify: trashed and not-found are gone, anything else transient", () => {
+    const c = notionConnector({ client: fakeClient(PAGES).client, dataSourceId: "ds" });
+    expect(c.classify?.(new NotionTrashedError("ds", "p"))).toBe("gone");
+    expect(c.classify?.(new NotionNotFoundError("page p"))).toBe("gone");
+    expect(c.classify?.(new Error("502 bad gateway"))).toBe("transient");
+    expect(c.classify?.("not an error")).toBe("transient");
+  });
+
+  /** A connector whose page read answers live, archived, not found, or a transient error by id. */
+  function readerConnector() {
+    const { client } = fakeClient(PAGES);
+    return notionConnector({
+      client: {
+        ...client,
+        fetchPage: async (id) => {
+          if (id === "missing") throw new NotionNotFoundError(`page ${id}`);
+          if (id === "flaky") throw new Error("502 bad gateway");
+          return page(id, "2026-01-01T00:00:00.000Z", { archived: id === "trashed" });
+        },
+      },
+      dataSourceId: "ds",
+    });
+  }
+
+  test("confirm: live is present; archived and not-found are gone; another error is unknown", async () => {
+    const c = readerConnector();
+    expect(await c.confirm?.("live")).toBe("present");
+    expect(await c.confirm?.("trashed")).toBe("gone");
+    expect(await c.confirm?.("missing")).toBe("gone");
+    expect(await c.confirm?.("flaky")).toBe("unknown");
+  });
+
+  test("refOf: live is a ref; archived and not-found are null; another error rethrows", async () => {
+    const c = readerConnector();
+    expect(await c.refOf?.("live")).toEqual({ externalId: "live", cursor: null });
+    expect(await c.refOf?.("trashed")).toBeNull();
+    expect(await c.refOf?.("missing")).toBeNull();
+    await expect(c.refOf?.("flaky")).rejects.toThrow("502 bad gateway");
   });
 
   test("fetch: an unlisted id reads its page; a bodyless row's body is its properties", async () => {

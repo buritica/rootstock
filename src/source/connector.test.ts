@@ -54,6 +54,16 @@ describe("decideListing: the ordered pipeline", () => {
     expect(d.apply.archive).toEqual([]);
   });
 
+  test("present adds to the refs' ids, never replaces them", async () => {
+    const d = await decideListing({
+      held: held("a", "b", "c"),
+      listing: listing(["a"], { present: new Set(["b"]) }),
+      policy: policy(),
+      nowMs: 0,
+    });
+    expect(d.apply.archive).toEqual(["c"]);
+  });
+
   test("an incomplete listing archives nothing by absence, but evidence still applies", async () => {
     const d = await decideListing({
       held: held("a", "b", "c"),
@@ -178,7 +188,7 @@ describe("decideListing: the ordered pipeline", () => {
 
   test("all vanished is refused by default, after confirm; allowed or declared it applies", async () => {
     const gone = async () => "gone" as const;
-    const base = { held: held("a", "b"), listing: listing([]), nowMs: 0, confirm: gone };
+    const base = { held: held("a", "b"), listing: listing(["z"]), nowMs: 0, confirm: gone };
     const d = await decideListing({ ...base, policy: policy(10, { confirm: true }) });
     expect(d.refused?.reason).toBe("all-vanished");
     expect(d.apply.archive).toEqual([]);
@@ -194,6 +204,71 @@ describe("decideListing: the ordered pipeline", () => {
       nowMs: 0,
     });
     expect(viaEvidence.apply.gone).toEqual(["a"]);
+  });
+
+  test("all vanished counts evidence on an incomplete listing too", async () => {
+    const base = {
+      held: held("a", "b"),
+      listing: listing([], { complete: { complete: false, reason: "x" }, gone: ["a", "b"] }),
+      nowMs: 0,
+    };
+    const d = await decideListing({ ...base, policy: policy() });
+    expect(d.refused).toEqual({ reason: "all-vanished", planned: 0, held: 2 });
+    expect(d.incomplete).toBe("x");
+    expect(d.apply).toEqual({ park: [], unpark: [], archive: [], gone: [] });
+    const allowed = await decideListing({
+      ...base,
+      policy: policy(10, { allowAllVanished: true }),
+    });
+    expect(allowed.refused).toBeUndefined();
+    expect(allowed.apply.gone).toEqual(["a", "b"]);
+  });
+
+  test("an all-vanished refusal drops absence but keeps evidence that alone leaves some held", async () => {
+    const d = await decideListing({
+      held: held("a", "b"),
+      listing: listing(["z"], { gone: ["b"] }),
+      policy: policy(),
+      nowMs: 0,
+    });
+    expect(d.refused?.reason).toBe("all-vanished");
+    expect(d.apply).toEqual({ park: [], unpark: [], archive: [], gone: ["b"] });
+    const all = await decideListing({
+      held: held("a"),
+      listing: listing(["z"], { gone: ["a"] }),
+      policy: policy(),
+      nowMs: 0,
+    });
+    expect(all.refused?.reason).toBe("all-vanished");
+    expect(all.apply.gone).toEqual([]);
+  });
+
+  test("confirm does not lift the empty refusal: an undeclared empty listing parks nothing", async () => {
+    const p = policy(10, { confirm: true });
+    const d = await decideListing({
+      held: held("a", "b"),
+      listing: listing([]),
+      policy: { ...p, archival: { ...p.archival, graceMs: 1_000 } },
+      nowMs: 0,
+      confirm: async () => "gone" as const,
+    });
+    expect(d.refused?.reason).toBe("empty");
+    expect(d.apply).toEqual({ park: [], unpark: [], archive: [], gone: [] });
+  });
+
+  test("a throwing confirm counts as unknown for that id", async () => {
+    const d = await decideListing({
+      held: held("a", "b", "c"),
+      listing: listing(["a"]),
+      policy: policy(10, { confirm: true }),
+      nowMs: 0,
+      confirm: async (id) => {
+        if (id === "b") throw new Error("read failed");
+        return "gone";
+      },
+    });
+    expect(d.apply.archive).toEqual(["c"]);
+    expect(d.kept).toEqual(["b"]);
   });
 
   test("grace parks first, archives once past it, unparks a returning id", async () => {
@@ -230,7 +305,9 @@ describe("outageBreaker", () => {
     const trips: string[] = [];
     const b = outageBreaker({
       limit: 3,
-      onTrip: (s) => trips.push(`${s.trippedBy}:${s.externalId}`),
+      onTrip: (s) => {
+        trips.push(`${s.trippedBy}:${s.externalId}`);
+      },
     });
     b.outcome("j", "1", "transient", new Error("e1"));
     b.outcome("j", "2", "ok");
@@ -259,6 +336,35 @@ describe("outageBreaker", () => {
     b.outcome("j", "1", "exhausted", new Error("quota"));
     expect(b.state).toMatchObject({ stopped: true, lastError: "described", streak: 1 });
     expect(() => b.before()).toThrow("app text 1");
+  });
+
+  test("a throwing describe falls back to the message and still trips", () => {
+    const b = outageBreaker({
+      limit: 1,
+      describe: () => {
+        throw new Error("describe broke");
+      },
+    });
+    b.outcome("j", "1", "transient", new Error("fetch failed"));
+    expect(b.state).toMatchObject({ stopped: true, trippedBy: "j", lastError: "fetch failed" });
+  });
+
+  test("a throwing or rejecting onTrip is ignored; the trip is recorded first", async () => {
+    let seen: boolean | undefined;
+    const b = outageBreaker({
+      limit: 1,
+      onTrip: (s) => {
+        seen = s.stopped;
+        throw new Error("hook broke");
+      },
+    });
+    expect(() => b.outcome("j", "1", "exhausted", new Error("quota"))).not.toThrow();
+    expect(seen).toBe(true);
+    expect(b.state.stopped).toBe(true);
+    const c = outageBreaker({ limit: 1, onTrip: async () => Promise.reject(new Error("async")) });
+    expect(() => c.outcome("j", "1", "exhausted", new Error("quota"))).not.toThrow();
+    await Bun.sleep(0);
+    expect(c.state.stopped).toBe(true);
   });
 
   test("a bad limit refuses", () => {

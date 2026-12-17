@@ -69,8 +69,11 @@ export interface PullSource<R extends PullRef, D extends PullDoc, N> {
    * The cursor to store once a batch ending in `ref` commits: a JSON value,
    * monotone in list order. `list(cursorOf(r))` must return every ref that
    * followed `r` in the listing (equal cursors across a boundary need an
-   * inclusive `list`). Undefined leaves the stored cursor as it is: for a
-   * ref outside the listing's order (a quarantined id re-driven ahead of it).
+   * inclusive `list`). Undefined leaves the stored cursor as it is, for a
+   * ref outside the listing's order (a quarantined id re-driven ahead of it)
+   * and for every ref of a run that must not move it (the connector host
+   * answers undefined for each ref of a sweep). Never answer undefined by
+   * accident: the cursor then never moves and nothing signals it.
    */
   cursorOf(ref: R): unknown;
   /** `cursor` is undefined when none is stored, and on a backfill; `since` is given only on a backfill. */

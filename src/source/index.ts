@@ -33,6 +33,7 @@ import {
   type ReconcileCounts,
 } from "./archival.ts";
 import {
+  type ApplyDecision,
   type Connector,
   type ConnectorRef,
   fieldsV1,
@@ -131,8 +132,9 @@ export interface GraphPullSource extends PullSource<ConnectorRef, SourceDoc, unk
 
 /**
  * A connector plus a mapping as the pull runner's source, for a caller that
- * runs `runPull` itself. `runConnector` with `graphLoader` runs the same
- * writes with listing safety built in.
+ * runs `runPull` itself. With `runConnector` instead, the app passes the
+ * connector's `hashRule` to `graphLoader` (the host refuses a loader whose
+ * rule differs) and gets the same writes with listing safety built in.
  */
 export function graphPullSource(o: GraphSourceOptions): GraphPullSource {
   const loader = graphLoader({
@@ -181,29 +183,47 @@ export interface GraphLoaderOptions {
   readonly chunker: Chunker;
   /** The autocommit client the stored-hash and held reads use. */
   readonly sql: Sql;
-  /** Opens listing safety's write transaction. Absent: the loader archives nothing (`applyArchival` refuses). */
+  /**
+   * Opens listing safety's write transaction. Absent: the loader has no
+   * `applyArchival`, so the host refuses a listing policy up front.
+   */
   readonly tx?: Pick<Transactor, "begin">;
-  /** The rule each doc's hash is checked by before it is written. Default `fieldsV1`. */
+  /**
+   * The rule each doc's hash is checked by before it is written, and the
+   * loader's `hashRule` (the host refuses a connector with another). Default
+   * `fieldsV1`; pass the connector's own.
+   */
   readonly hashRule?: HashRule;
 }
 
 /**
  * rootstock's target-table loader: a `SourceDoc` through the app's mapping
  * into the write unit, chunked in the same savepoint; `held` and
- * `applyArchival` read and write the surface's refs.
+ * `applyArchival` (only with `tx`) read and write the surface's refs.
+ *
+ * It reads and writes by native id while the runner and listing safety key
+ * on external ids, so a doc's `externalId` must equal its `nativeId`; a doc
+ * whose two differ is refused (its load throws, which quarantines it).
  */
 export function graphLoader(o: GraphLoaderOptions): Loader<SourceDoc> {
   const spec = graphSpec(o.spec);
   const rule = o.hashRule ?? fieldsV1;
+  const tx = o.tx;
   return {
     surface: o.surface,
     commit: "batch",
+    hashRule: rule,
     open: () => ({
       existing: (ids) => storedHashes(o.sql, spec, o.surface, ids),
       async load(doc, _ctx, h) {
+        if (doc.externalId !== doc.nativeId) {
+          throw new Error(
+            `record ${doc.nativeId}: externalId ${doc.externalId} differs from nativeId; graphLoader needs them equal`,
+          );
+        }
         if (rule.verify !== undefined && !rule.verify(doc)) {
           throw new Error(
-            `record ${doc.nativeId}: content hash does not match its fields (${rule.name})`,
+            `record ${doc.nativeId}: content hash does not match the record (${rule.name})`,
           );
         }
         await loadRecord(h.sql, o, doc);
@@ -212,24 +232,22 @@ export function graphLoader(o: GraphLoaderOptions): Loader<SourceDoc> {
     async held() {
       return heldRefs(o.sql, spec, o.surface);
     },
-    async applyArchival(d, ctx) {
-      if (o.tx === undefined) throw new Error("graphLoader: applyArchival needs `tx`");
-      const begin = o.tx.begin.bind(o.tx);
-      return begin(async (t: TxSql) => {
-        const counts = await applyDecision(
-          t,
-          { ...o, spec },
-          {
-            kind: "apply",
-            park: d.park,
-            unpark: d.unpark,
-            archive: [...d.archive, ...d.gone],
+    ...(tx === undefined
+      ? {}
+      : {
+          async applyArchival(d: ApplyDecision, ctx: { ensureExclusive(): Promise<void> }) {
+            return tx.begin(async (t: TxSql) => {
+              const counts = await applyDecision(
+                t,
+                { ...o, spec },
+                { kind: "apply", park: d.park, unpark: d.unpark, archive: d.archive },
+                d.gone,
+              );
+              await ctx.ensureExclusive();
+              return counts;
+            });
           },
-        );
-        await ctx.ensureExclusive();
-        return counts;
-      });
-    },
+        }),
   };
 }
 
@@ -384,7 +402,11 @@ async function heldRefs(
   return rows.map((h) => ({ nativeId: h.native_id, missingSince: h.missing_since }));
 }
 
-/** Writes an apply decision: park, unpark, then archive refs and the entities they alone held. */
+/**
+ * Writes an apply decision: park, unpark, then archive refs and the entities
+ * they alone held. `gone`: held ids the source reported gone, archived too
+ * with their own reason.
+ */
 async function applyDecision(
   tx: TxSql,
   o: {
@@ -394,6 +416,7 @@ async function applyDecision(
     readonly surface: string;
   },
   decision: Extract<ArchivalDecision, { kind: "apply" }>,
+  gone: readonly string[] = [],
 ): Promise<ReconcileCounts> {
   const S = table(o.spec, "surface_refs");
   const E = table(o.spec, "entities");
@@ -407,7 +430,9 @@ async function applyDecision(
   };
   await stamp(decision.park, "now()");
   await stamp(decision.unpark, "NULL");
-  if (decision.archive.length > 0) {
+  const goneSet = new Set(gone);
+  const archive = [...new Set([...decision.archive, ...gone])];
+  if (archive.length > 0) {
     // One read, one write-unit call for the whole pass. Whether the ref was
     // the entity's only one is decided by the unit under the entity's lock
     // (`unlessActiveRefs`), after this call's own ref archives; the id keeps
@@ -418,13 +443,15 @@ async function applyDecision(
         WHERE r.surface = $1 AND r.archived_at IS NULL
           AND r.native_id IN (SELECT jsonb_array_elements_text($2::text::jsonb))
         ORDER BY r.native_id`,
-      [o.surface, JSON.stringify(decision.archive)],
+      [o.surface, JSON.stringify(archive)],
     );
     const ops: WriteOp[] = refs.map((ref) => ({
       op: "archiveRef",
       surface: o.surface,
       nativeId: ref.native_id,
-      reason: "absent from the listing",
+      reason: goneSet.has(ref.native_id)
+        ? "the source reported it gone"
+        : "absent from the listing",
     }));
     // After every ref of the pass is archived, so an entity with two dropped
     // refs is seen with neither.
@@ -444,7 +471,7 @@ async function applyDecision(
     await o.unit.apply(tx, o.actor, ops);
   }
   return {
-    archived: decision.archive.length,
+    archived: archive.length,
     parked: decision.park.length,
     unparked: decision.unpark.length,
   };
