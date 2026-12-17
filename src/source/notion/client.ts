@@ -15,6 +15,11 @@
  * those, and every block it cannot read as text, leaves a marker in the
  * body: a silently short body reads to an extraction pass as "this page
  * mentions nobody". `"silent"` drops them, as the first version did.
+ * A listing entry that is not a block (no string `id` and `type`) has
+ * nothing to mark: it is skipped and counted, with blocks whose rich text
+ * was malformed, on one `notion.blocks_malformed` line per page. A listing
+ * whose `results` is not a list is not read as empty: it throws, so a
+ * caller keeps what it last read.
  */
 import {
   type Pacer,
@@ -27,6 +32,7 @@ import {
   type BlockPayload,
   blockRichText,
   blockText,
+  hasMalformedText,
   isRecord,
   isUnreadableBlock,
   linkedText,
@@ -204,6 +210,27 @@ function pageOf(page: RawPage & { id: string }, lastEditedTime: string): NotionP
   };
 }
 
+/**
+ * A listing's `results`: absent is no entries; anything but a list throws
+ * rather than read as empty, so a broken response never replaces a page's
+ * body or moves a watermark past rows it never listed.
+ */
+function listOf(results: unknown, path: string): unknown[] {
+  if (results === undefined) return [];
+  if (!Array.isArray(results)) {
+    throw new Error(`notion: ${path} returned a results that is not a list`);
+  }
+  return results;
+}
+
+/** A `/search` data source row, as `searchDataSources` reads it. */
+interface RawDataSource {
+  id?: string;
+  title?: { plain_text?: string }[];
+  parent?: { database_id?: string };
+  database_parent?: { type?: string; page_id?: string; block_id?: string };
+}
+
 /** A block entry from a children listing, as `fetchBlocks` reads it. */
 type ListedBlock = { id: string; type: string; has_children?: boolean } & Record<string, unknown>;
 
@@ -375,11 +402,9 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
           ...startCursor(cursor),
         }),
       });
-      // A `results` that is not an array counts as one malformed row, so the
-      // listing is reported incomplete rather than read as empty.
-      let malformed = Array.isArray(page.results) || page.results === undefined ? 0 : 1;
+      let malformed = 0;
       const results: NotionPage[] = [];
-      for (const raw of Array.isArray(page.results) ? page.results : []) {
+      for (const raw of listOf(page.results, `/data_sources/${dataSourceId}/query`)) {
         const row = raw as RawPage | null;
         if (!isRecord(row) || typeof row.id !== "string") {
           malformed += 1;
@@ -407,14 +432,7 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
     },
 
     async searchDataSources(cursor) {
-      const page = await request<
-        Listing<{
-          id?: string;
-          title?: { plain_text?: string }[];
-          parent?: { database_id?: string };
-          database_parent?: { type?: string; page_id?: string; block_id?: string };
-        }>
-      >("/search", {
+      const page = await request<Listing<unknown>>("/search", {
         method: "POST",
         body: JSON.stringify({
           filter: { property: "object", value: "data_source" },
@@ -422,21 +440,26 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
           ...startCursor(cursor),
         }),
       });
+      const listed = listOf(page.results, "/search");
+      const rows = listed.filter(
+        (row): row is RawDataSource & { id: string } => isRecord(row) && typeof row.id === "string",
+      );
+      if (rows.length < listed.length) {
+        log("notion.data_sources_malformed", { droppedRows: listed.length - rows.length });
+      }
       return {
-        results: (page.results ?? [])
-          .filter((row): row is typeof row & { id: string } => typeof row.id === "string")
-          .map((row) => ({
-            id: row.id,
-            title: plainText(row.title),
-            parentDatabaseId: row.parent?.database_id,
-            databaseParent: row.database_parent?.type
-              ? {
-                  type: row.database_parent.type,
-                  pageId: row.database_parent.page_id,
-                  blockId: row.database_parent.block_id,
-                }
-              : undefined,
-          })),
+        results: rows.map((row) => ({
+          id: row.id,
+          title: plainText(row.title),
+          parentDatabaseId: row.parent?.database_id,
+          databaseParent: row.database_parent?.type
+            ? {
+                type: row.database_parent.type,
+                pageId: row.database_parent.page_id,
+                blockId: row.database_parent.block_id,
+              }
+            : undefined,
+        })),
         hasMore: page.has_more === true,
         nextCursor: page.next_cursor ?? null,
       };
@@ -501,6 +524,7 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
       const blocks: NotionBlock[] = [];
       let truncated = 0;
       let malformed = 0;
+      let lossy = 0;
       let unsupported = 0;
       let inaccessible = 0;
       // Notion AI meeting notes: a `transcription` block names its notes and
@@ -527,8 +551,7 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
           const response: Listing<unknown> = await request(
             `/blocks/${parentId}/children?page_size=100${cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : ""}`,
           );
-          if (!Array.isArray(response.results) && response.results !== undefined) malformed += 1;
-          for (const raw of Array.isArray(response.results) ? response.results : []) {
+          for (const raw of listOf(response.results, `/blocks/${parentId}/children`)) {
             const block = listedBlock(raw);
             if (!block) {
               malformed += 1;
@@ -536,15 +559,21 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
             }
             const ownPayload = own(block, block.type);
             const payload = isRecord(ownPayload) ? (ownPayload as BlockPayload) : undefined;
+            if (
+              (ownPayload !== undefined && !payload) ||
+              (payload && hasMalformedText(block.type, payload))
+            ) {
+              lossy += 1;
+            }
             if (block.type === "transcription") {
-              const ids = (
-                block.transcription as
-                  | { children?: { notes_block_id?: string; transcript_block_id?: string } }
-                  | undefined
-              )?.children;
-              if (ids?.notes_block_id) containerHeading.set(ids.notes_block_id, "Notes");
-              if (ids?.transcript_block_id) {
-                containerHeading.set(ids.transcript_block_id, "Transcript");
+              const children = (payload as { children?: unknown } | undefined)?.children;
+              const ids = isRecord(children) ? children : {};
+              const notes = typeof ids.notes_block_id === "string" ? ids.notes_block_id : "";
+              const transcript =
+                typeof ids.transcript_block_id === "string" ? ids.transcript_block_id : "";
+              if (notes) containerHeading.set(notes, "Notes");
+              if (transcript) {
+                containerHeading.set(transcript, "Transcript");
               } else {
                 log("notion.transcription_unlabelled", { page: pageId, block: block.id });
               }
@@ -619,12 +648,13 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
           droppedSubtrees: truncated,
         });
       }
-      if (malformed > 0) {
+      if (malformed > 0 || lossy > 0) {
         log("notion.blocks_malformed", {
           page: pageId,
           droppedEntries: malformed,
+          lossyBlocks: lossy,
           reason:
-            "a listing entry that is not a block object with a string id and type, or a results that is not a list",
+            "entries with no string id and type were skipped; blocks with a non-object payload or malformed rich text kept what could be read",
         });
       }
       if (unsupported > 0) {

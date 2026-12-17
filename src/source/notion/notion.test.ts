@@ -228,11 +228,10 @@ describe("fetchBlocks", () => {
     ]);
   });
 
-  test("a results that is not a list reads as no blocks and is logged, never thrown", async () => {
-    for (const results of [{ a: 1 }, "abc"]) {
+  test("a results that is not a list throws, never reads as an empty page", async () => {
+    for (const results of [{ a: 1 }, "abc", null]) {
       const h = harness(() => json({ results, has_more: false, next_cursor: null }));
-      expect(await h.client.fetchBlocks("page")).toEqual([]);
-      expect(h.logs.map(([e]) => e)).toEqual(["notion.blocks_malformed"]);
+      await expect(h.client.fetchBlocks("page")).rejects.toThrow("results that is not a list");
     }
   });
 
@@ -299,21 +298,59 @@ describe("fetchBlocks", () => {
     expect(blocks[0]?.mentions).toEqual([{ type: "user", userId: "u1" }]);
   });
 
-  test("listings read a non-list results as malformed, and data source titles survive bad runs", async () => {
-    const h = harness((req) =>
-      req.path === "/search"
-        ? json({
-            results: [{ id: "s", title: [null, { plain_text: 5 }, rt("Tasks")] }],
-            has_more: false,
-            next_cursor: null,
-          })
-        : json({ results: { a: 1 }, has_more: false, next_cursor: null }),
+  test("listings throw on a non-list results; data source rows and titles survive bad entries", async () => {
+    const broken = harness(() => json({ results: { a: 1 }, has_more: false, next_cursor: null }));
+    await expect(broken.client.queryEdited("d", null)).rejects.toThrow("not a list");
+    await expect(broken.client.searchDataSources(null)).rejects.toThrow("not a list");
+    const h = harness(() =>
+      json({
+        results: [null, { id: 5 }, { id: "s", title: [null, { plain_text: 5 }, rt("Tasks")] }],
+        has_more: false,
+        next_cursor: null,
+      }),
     );
-    const edited = await h.client.queryEdited("d", null);
-    expect(edited.results).toEqual([]);
-    expect(edited.malformed).toBe(1);
     const sources = await h.client.searchDataSources(null);
     expect(sources.results.map((r) => r.title)).toEqual(["Tasks"]);
+    expect(h.logs).toEqual([["notion.data_sources_malformed", { droppedRows: 2 }]]);
+  });
+
+  test("blocks read from malformed rich text are counted as lossy on the page's one log line", async () => {
+    const h = harness(
+      blocksRoute({
+        page: [
+          [
+            block("a", "paragraph", { rich_text: [null, rt("x")] }),
+            block("b", "paragraph", { rich_text: [rt("fine", "https://x.test")] }),
+            { id: "c", type: "paragraph", paragraph: "nope" },
+            block("d", "table_row", { cells: [[rt("ok")], "nope"] }),
+            null,
+          ],
+        ],
+      }),
+    );
+    await h.client.fetchBlocks("page");
+    expect(h.logs).toEqual([
+      [
+        "notion.blocks_malformed",
+        expect.objectContaining({ page: "page", droppedEntries: 1, lossyBlocks: 3 }),
+      ],
+    ]);
+  });
+
+  test("a transcription block with non-string container ids labels nothing and is logged", async () => {
+    const h = harness(
+      blocksRoute({
+        page: [
+          [
+            block("tr", "transcription", {
+              children: { notes_block_id: 5, transcript_block_id: {} },
+            }),
+          ],
+        ],
+      }),
+    );
+    await h.client.fetchBlocks("page");
+    expect(h.logs.map(([e]) => e)).toEqual(["notion.transcription_unlabelled"]);
   });
 
   test("a 404 on the page itself still throws", async () => {

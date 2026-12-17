@@ -51,6 +51,32 @@ function runs(rich: readonly RichTextItem[] | undefined): Run[] {
 /** A run after `runs()`: its text is always a string. */
 type Run = RichTextItem & { plain_text: string };
 
+/** Whether a run is not one `runs()` reads as is (it would drop or repair it). */
+function malformedRun(run: RichTextItem): boolean {
+  if (!isRecord(run)) return true;
+  return typeof run.plain_text !== "string" || (run.href != null && typeof run.href !== "string");
+}
+
+function malformedRuns(rich: readonly RichTextItem[] | undefined): boolean {
+  if (rich === undefined) return false;
+  return !Array.isArray(rich) || rich.some(malformedRun);
+}
+
+/**
+ * Whether a block's rich text is malformed: a run list that is not a list,
+ * or a run `runs()` would drop or repair. Reading still succeeds; this is
+ * what `fetchBlocks` counts as `lossyBlocks`.
+ */
+export function hasMalformedText(type: string, payload: BlockPayload): boolean {
+  if (type === "table_row") {
+    const cells = payload.cells;
+    return (
+      cells !== undefined && (!Array.isArray(cells) || cells.some((cell) => malformedRuns(cell)))
+    );
+  }
+  return malformedRuns(payload.rich_text) || malformedRuns(payload.caption);
+}
+
 /** A `table_row`'s cells; anything but an array is no cells. */
 function cellsOf(payload: BlockPayload): RichTextItem[][] {
   return Array.isArray(payload.cells) ? payload.cells : [];
