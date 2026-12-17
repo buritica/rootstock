@@ -279,16 +279,19 @@ export async function syncNotes(
   let reconcile: ReconcileOutcome | null = null;
   try {
     lock.startKeepalive();
+    const connector = notesConnector(store);
     const report = await runConnector(
       {
         job: "notes-sync",
         mode: "incremental",
-        connector: notesConnector(store),
+        connector,
+        // The connector's own hash rule: the host refuses a loader with another.
         loader: graphLoader({
           ...c,
           unit: unit(c),
           mapping: mapNote,
-          surface: "notes",
+          surface: connector.surface,
+          hashRule: connector.hashRule,
           actor: ACTOR,
           chunker,
           sql: tx.sql,

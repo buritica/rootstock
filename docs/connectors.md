@@ -2,7 +2,8 @@
 
 A new source is three pieces. The host (`runConnector`, subpath `source`)
 brings the run record, the lock gate, batches, the skip before fetch,
-quarantine, the cursor, listing safety, outage stops and re-drives.
+quarantine, the cursor, listing safety, outage stops and re-drives. The app
+takes the run lock and starts its keepalive (see the run below).
 
 1. **A connector** says what the source holds and fetches one record.
 2. **A loader** writes one record into the app's tables. rootstock's
@@ -25,7 +26,7 @@ const connector: Connector<MyRef, SourceDoc> = {
       refs,
       complete: cursor === undefined ? true : { complete: false, reason: "from a watermark" },
       gone, // ids the source says it removed (trash, a delete event), when it says so
-      // present: ids shown but not loaded (excluded, unplaceable), when there are any
+      // present: ids shown but not in refs (excluded, unplaceable); added to the refs' ids
       // empty: "declared" only when the source proves it is empty
     };
   },
@@ -41,7 +42,10 @@ Rules a connector keeps:
 - **Completeness is the connector's to say.** Say `complete: true` only when
   absence from the listing means the source removed the record. A listing
   from a cursor, a root that listed nothing (a revoked share looks the same
-  as an empty folder), or rows that could not be read are not complete.
+  as an empty folder), or rows that could not be read are not complete. A
+  connector whose `capabilities.canBeComplete` is false never says
+  `complete: true`: the host fails the run at `list` if it does. `excluded`
+  counts are reported, but only `complete` decides.
 - **Never return a partial listing as whole.** A walk that hits its page
   ceiling throws.
 - **A ref's `contentHash` is current or absent.** A stale one equal to the
@@ -55,11 +59,12 @@ Rules a connector keeps:
 const loader: Loader<SourceDoc> = {
   surface: "wiki",
   commit: "batch",
-  maxBatch: 1, // when one load's locks must not interleave with another's
+  hashRule: fieldsV1, // the connector's rule: runConnector refuses another
+  maxBatch: 25, // optional: runConnector refuses a batchSize over it
   open: (run) => ({
     existing: (ids) => storedHashes(ids), // a hash only for a fully loaded record
     load: async (doc, ctx, { sql, native }) => { /* write in the savepoint */ },
-    settled: ({ committed, ids }) => { /* release claims, flush counters */ },
+    settled: async ({ committed, ids }) => { /* release claims, flush counters */ },
   }),
   held: async () => heldRefs(), // with weight when the brake counts parts
   applyArchival: async (d, { ensureExclusive }) =>
@@ -71,20 +76,61 @@ const loader: Loader<SourceDoc> = {
 };
 ```
 
+On the target tables, `graphLoader` is that loader. Pass it the connector's
+rule (`hashRule: connector.hashRule`; its default is `fieldsV1`) and `tx`
+(without `tx` it has no `applyArchival`, so a policy is refused up front).
+A doc whose `externalId` differs from its `nativeId` is quarantined.
+
+```ts
+const loader = graphLoader({
+  spec, unit, mapping, actor, chunker, sql: tx.sql, tx,
+  surface: connector.surface,
+  hashRule: connector.hashRule,
+});
+```
+
 ## The run
 
 ```ts
-const report = await runConnector(
-  {
-    job: "wiki", mode: "incremental", connector, loader,
-    policy: { archival: { graceMs: 0, wouldRefuse }, confirm: true },
-    tx, runs, quarantine, cursors, lock, batchSize: 25, fetchConcurrency: 4,
-    outage: breaker, // one outageBreaker({ limit }) shared by the app run's instances
-    redrive: true,
-  },
-  { runs: { now, randomUUID } },
-);
+const lock = await acquireRunLock(openLock, lockConfig, "wiki", lockDeps);
+try {
+  lock.startKeepalive();
+  const report = await runConnector(
+    {
+      job: "wiki", mode: "incremental", connector, loader,
+      policy: { archival: { graceMs: 0, wouldRefuse }, confirm: true },
+      tx, runs, quarantine, cursors, lock, batchSize: 25, fetchConcurrency: 4,
+      outage: breaker, // one outageBreaker({ limit }) shared by the app run's instances
+      redrive: true, // at most 1,000 ids; or { max }
+    },
+    { runs: { now, randomUUID } },
+  );
+} finally {
+  await lock.release();
+}
 ```
+
+How a run ends:
+
+- **Refused pass.** Listing safety refused (`empty`, `brake` or
+  `all-vanished`): the run fails with `ListingRefusedError` (its `decision`
+  says why), or, with `onRefused: "note"`, the reason goes on the run row.
+  Evidence `gone` is still applied (unless the brake counted it, or, for
+  `all-vanished`, unless it alone covers every held id); the message says
+  what was archived. A given `onDecision` takes over: the default throw
+  does not happen.
+- **Tripped breaker.** The run fails with `OutageStoppedError` (its `state`
+  says where it tripped); `onOutage` replaces that. Listing safety is
+  skipped and the cursor is held, so the refs the breaker skipped are listed
+  again next run.
+
+Listing safety's order: evidence (`gone`), completeness, grace and the
+brake, confirm (a throw counts as `unknown`; it never lifts the empty
+refusal, only `empty: "declared"` does), then all vanished (absence plus
+evidence covering every held id; it runs on incomplete listings too).
+Re-drive rides along a listing that has refs and is skipped when the
+listing is empty; an id whose `refOf` throws, answers null or answers
+another id is skipped.
 
 Schedule `listMode: "sweep"` now and then for an incremental source: only a
 complete listing archives by absence. `planConnector` answers what a run

@@ -7,6 +7,7 @@
  * about its listing.
  */
 import type { Transactor } from "../db/index.ts";
+import { safeHook } from "../internal/slice.ts";
 import type { RunLock } from "../lock/index.ts";
 import type { CursorTable } from "../queue/index.ts";
 import {
@@ -58,12 +59,19 @@ export interface ConnectorRunArgs<Ref extends PullRef, Doc extends PullDoc, N> {
   readonly batchSize: number;
   readonly fetchConcurrency: number;
   readonly quota?: PullArgs<Ref, Doc, N>["quota"];
-  /** Shared across runs (instances of one app run). Tripped: fetches stop, listing safety is skipped. */
+  /**
+   * Shared across runs (instances of one app run). Tripped: fetches stop,
+   * listing safety is skipped, and the cursor holds (no batch stores one once
+   * it has stopped), so the next run lists the skipped refs again.
+   */
   readonly outage?: OutageBreaker;
   /**
    * Retry the job's pending quarantine ids ahead of the listing, through
-   * `connector.refOf` (ids the listing already holds are left to it). `max`
-   * caps how many, oldest failure first. Default off.
+   * `connector.refOf` (ids the listing already holds are left to it). `true`
+   * caps at 1,000; `max` caps how many, oldest failure first. Default off.
+   * Rides along a listing that has refs: an empty listing re-drives nothing,
+   * so its `nextCursor` still lands. An id `refOf` throws on, answers null
+   * for, or answers another id for is skipped this run (it stays pending).
    */
   readonly redrive?: boolean | { readonly max: number };
   readonly describe?: PullArgs<Ref, Doc, N>["describe"];
@@ -73,9 +81,12 @@ export interface ConnectorRunArgs<Ref extends PullRef, Doc extends PullDoc, N> {
   /** Listing safety's clock. Default `deps.runs.now`. */
   readonly now?: () => number;
   /**
-   * After listing safety decided (and, unless refused, applied). Default: a
-   * refusal fails the run (`onRefused: "fail"`) or sets the row's reason
-   * (`"note"`). Given, the hook owns that: a throw fails the run.
+   * After listing safety decided and `applyArchival` wrote what the decision
+   * allows (`applied`, null when it had nothing to write). A refused pass
+   * still applies: evidence `gone` unless the brake counted it, and park and
+   * unpark on an all-vanished refusal. Default: a refusal fails the run
+   * (`onRefused: "fail"`) or sets the row's reason (`"note"`). Given, the
+   * hook owns that: a throw fails the run.
    */
   readonly onDecision?: (
     d: ListingDecision,
@@ -105,14 +116,32 @@ export interface ConnectorReport extends PullReport {
   readonly outage?: OutageState;
 }
 
-/** A refused listing-safety pass under `onRefused: "fail"`. */
+type RefusedDecision = ListingDecision & {
+  readonly refused: NonNullable<ListingDecision["refused"]>;
+};
+
+const isRefused = (d: ListingDecision): d is RefusedDecision => d.refused !== undefined;
+
+/**
+ * A refused listing-safety pass under `onRefused: "fail"`. The message says
+ * what the refused pass still wrote (`decision.apply`), which the host
+ * applied before raising it.
+ */
 export class ListingRefusedError extends Error {
   override readonly name = "ListingRefusedError";
-  readonly decision: ListingDecision;
-  constructor(decision: ListingDecision) {
+  readonly decision: RefusedDecision;
+  constructor(decision: RefusedDecision) {
     const r = decision.refused;
+    const { gone, park, unpark } = decision.apply;
+    const wrote = [
+      gone.length > 0 ? `archived ${gone.length} ids the source reported gone` : "",
+      park.length > 0 ? `parked ${park.length}` : "",
+      unpark.length > 0 ? `unparked ${unpark.length}` : "",
+    ].filter((x) => x !== "");
     super(
-      `listing safety refused the pass (${r?.reason}): would archive ${r?.planned} of ${r?.held} held; nothing was archived`,
+      `listing safety refused the pass (${r.reason}): would archive ${r.planned} of ${r.held} held; ${
+        wrote.length === 0 ? "nothing was archived" : `${wrote.join(", ")}; refused the rest`
+      }`,
     );
     this.decision = decision;
   }
@@ -130,11 +159,46 @@ export class OutageStoppedError extends Error {
   }
 }
 
-const bad = (field: string, what: string, value: unknown) =>
+const bad = (field: string, what: string, value: unknown, fn = "runConnector") =>
   new RootstockRunnerError(
     "ERR_ROOTSTOCK_RUNNER_INPUT",
-    `runConnector(): ${field} ${what} — got ${String(value)}`,
+    `${fn}(): ${field} ${what} — got ${String(value)}`,
   );
+
+/** The loader checks `runConnector` and `planConnector` share; no I/O. */
+function checkLoaderFits(
+  fn: string,
+  connector: Pick<Connector, "hashRule">,
+  loader: Pick<Loader<unknown>, "hashRule" | "held" | "applyArchival">,
+  policy: ListingPolicy | undefined,
+): void {
+  if (loader?.hashRule !== undefined && loader.hashRule?.name !== connector?.hashRule?.name) {
+    throw bad(
+      "loader.hashRule",
+      `must name the connector's rule (${connector?.hashRule?.name})`,
+      loader.hashRule?.name,
+      fn,
+    );
+  }
+  if (
+    policy !== undefined &&
+    (typeof loader?.held !== "function" || typeof loader.applyArchival !== "function")
+  ) {
+    throw bad("loader", "must have held and applyArchival when a policy is given", "missing", fn);
+  }
+}
+
+/** A sweep stores no cursor: its listing's `nextCursor` is dropped. */
+function forMode<Ref extends PullRef>(
+  got: ConnectorListing<Ref>,
+  refs: readonly Ref[],
+  listMode: ListMode,
+): ConnectorListing<Ref> {
+  const { nextCursor, ...rest } = got;
+  return listMode === "sweep" || nextCursor === undefined
+    ? { ...rest, refs }
+    : { ...rest, refs, nextCursor };
+}
 
 function checkListingFacts(
   l: ConnectorListing<PullRef>,
@@ -154,8 +218,18 @@ function checkListingFacts(
   if (c === true && capabilities.canBeComplete === false) {
     throw bad("connector.list", "said complete: true, but capabilities.canBeComplete is false", c);
   }
-  if (l.present !== undefined && !(l.present instanceof Set)) {
-    throw bad("connector.list", "present must be a Set when given", l.present);
+  const p: unknown = l.present;
+  if (
+    p !== undefined &&
+    !(
+      typeof p === "object" &&
+      p !== null &&
+      typeof (p as { has?: unknown }).has === "function" &&
+      typeof (p as { size?: unknown }).size === "number" &&
+      typeof (p as { [Symbol.iterator]?: unknown })[Symbol.iterator] === "function"
+    )
+  ) {
+    throw bad("connector.list", "present must be a set (has, size, iterable) when given", p);
   }
   if (l.gone !== undefined && !Array.isArray(l.gone)) {
     throw bad("connector.list", "gone must be an array when given", l.gone);
@@ -180,11 +254,14 @@ function classifyOf<Ref extends PullRef, Doc extends PullDoc>(
 }
 
 /**
- * Runs a connector into a loader (design rev 1 §3.5). Per batch the runner
+ * Runs a connector into a loader (`docs/connectors.md`). Per batch the runner
  * skips, fetches, loads and quarantines as `runPull` does; after the last
  * batch, under the lock, listing safety runs over the loader's `held`
  * (unless the breaker tripped or no policy was given). The loader's session
- * hears each batch's outcome (`settled`).
+ * hears each batch's outcome (`settled`), after the app's `deps.onEvent`
+ * heard the batch event; the run awaits a pending `settled` before it
+ * returns. A `settled` throw or rejection is ignored: it changes neither the
+ * run nor the report.
  */
 export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
   a: ConnectorRunArgs<Ref, Doc, N>,
@@ -210,12 +287,7 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
       a.batchSize,
     );
   }
-  if (
-    a.policy !== undefined &&
-    (typeof loader.held !== "function" || typeof loader.applyArchival !== "function")
-  ) {
-    throw bad("loader", "must have held and applyArchival when a policy is given", "missing");
-  }
+  checkLoaderFits("runConnector", connector, loader, a.policy);
   const redriveMax =
     a.redrive === undefined || a.redrive === false ? 0 : a.redrive === true ? 1_000 : a.redrive.max;
   if (!Number.isInteger(redriveMax) || redriveMax < 0)
@@ -242,6 +314,8 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
   const session: LoaderSession<Doc, N> = loader.open(run);
   /** Ids loaded or claimed since the last batch settled. */
   let inFlight: string[] = [];
+  /** `settled` calls still running, awaited before the run returns. */
+  const settling: Promise<unknown>[] = [];
   const redriven = new Set<string>();
   let decision: ListingDecision | undefined;
   let applied: ReconcileCounts | undefined;
@@ -249,35 +323,41 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
   const source: PullSource<Ref, Doc, N> = {
     job: a.job,
     // A sweep never moves the cursor; a re-driven ref sits outside the listing's order.
+    // Once the breaker has stopped, the cursor holds: the refs it skipped are listed again.
     cursorOf: (ref) =>
-      listMode === "sweep" || redriven.has(ref.externalId) ? undefined : connector.cursorOf(ref),
+      listMode === "sweep" || redriven.has(ref.externalId) || a.outage?.state.stopped
+        ? undefined
+        : connector.cursorOf(ref),
     async list(cursor) {
       const got = await connector.list(listMode === "sweep" ? undefined : cursor, listMode);
       checkListingFacts(got, connector.capabilities);
       listing = got;
       let refs: readonly Ref[] = got.refs;
-      if (redriveMax > 0) {
+      // Re-drive rides along a listing with refs, so an empty one still lands its nextCursor.
+      if (redriveMax > 0 && refs.length > 0) {
         const listed = new Set(refs.map((r) => r.externalId));
+        const refOf = connector.refOf as NonNullable<typeof connector.refOf>;
+        // ponytail: ids refOf can't ref stay pending and hold the oldest slots of the window; revisit when a job's pending rows pass the window (max)
         const pending = (await pendingQuarantine(a.tx.sql, a.quarantine, { job: a.job }))
           .map((p) => p.externalId)
           .filter((id) => !listed.has(id))
           .slice(0, redriveMax);
         const extra: Ref[] = [];
         for (const id of pending) {
-          const ref = await (connector.refOf as NonNullable<typeof connector.refOf>)(id);
-          if (ref === null) continue;
-          if (ref.externalId !== id)
-            throw bad("connector.refOf", `must answer a ref for ${id}`, ref.externalId);
+          let ref: Ref | null;
+          try {
+            ref = await refOf(id);
+          } catch {
+            continue;
+          }
+          // Null, or a ref for another id: skipped this run, the row stays pending.
+          if (ref?.externalId !== id) continue;
           redriven.add(id);
           extra.push(ref);
         }
         refs = [...extra, ...refs];
       }
-      // A sweep's empty listing lands no cursor.
-      const { nextCursor, ...rest } = got;
-      return listMode === "sweep"
-        ? { ...rest, refs }
-        : { ...rest, refs, ...(nextCursor === undefined ? {} : { nextCursor }) };
+      return forMode(got, refs, listMode);
     },
     fetch: async (ref) => {
       a.outage?.before();
@@ -298,18 +378,20 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
     },
     existing: (ids) => session.existing(ids),
     async load(native, doc, ctx, sql) {
-      inFlight.push(doc.externalId);
       await session.load(doc, ctx, { sql, native });
+      inFlight.push(doc.externalId);
     },
     ...(session.tryRepoint === undefined
       ? {}
       : {
           async tryRepoint(native: N, doc: Doc, ctx, sql) {
-            inFlight.push(doc.externalId);
-            return (session.tryRepoint as NonNullable<typeof session.tryRepoint>)(doc, ctx, {
-              sql,
-              native,
-            });
+            const claimed = await (session.tryRepoint as NonNullable<typeof session.tryRepoint>)(
+              doc,
+              ctx,
+              { sql, native },
+            );
+            if (claimed === true) inFlight.push(doc.externalId);
+            return claimed;
           },
         }),
   } as PullSource<Ref, Doc, N>;
@@ -317,7 +399,12 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
   const settle = (committed: boolean): void => {
     const ids = [...new Set(inFlight)];
     inFlight = [];
-    session.settled?.({ committed, ids });
+    if (session.settled === undefined) return;
+    try {
+      settling.push(Promise.resolve(session.settled({ committed, ids })).catch(() => undefined));
+    } catch {
+      // Ignored: the batch already committed or rolled back.
+    }
   };
 
   const report = await runPull<Ref, Doc, N>(
@@ -368,7 +455,7 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
           applied = wrote;
         }
         if (a.onDecision !== undefined) return a.onDecision(decision, wrote, ctx);
-        if (decision.refused !== undefined) {
+        if (isRefused(decision)) {
           if ((policy.onRefused ?? "fail") === "fail") throw new ListingRefusedError(decision);
           ctx.reason(new ListingRefusedError(decision).message);
         }
@@ -378,12 +465,14 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
       ...deps,
       onEvent: (e) => {
         if (e.type === "runner.pull_started") runId = e.runId;
+        // The app hears the batch first: a failing `settled` never hides it.
+        safeHook(deps.onEvent, e);
         if (e.type === "runner.batch_committed") settle(true);
         if (e.type === "runner.batch_rolled_back") settle(false);
-        deps.onEvent?.(e);
       },
     },
   );
+  await Promise.all(settling);
   const l = listing as ConnectorListing<Ref> | null;
   return {
     ...report,
@@ -409,9 +498,11 @@ export interface ConnectorPlan {
 }
 
 /**
- * What `runConnector` would do, writing nothing: the runner's plan plus
- * listing safety's arithmetic (planned, held, refusals) without confirm
- * requests.
+ * What `runConnector` would do, writing nothing: the runner's plan of the
+ * connector's own listing plus listing safety's arithmetic (planned, held,
+ * refusals). Not modelled: re-drive, the outage breaker, and confirm
+ * (`connector.confirm` is never called, so `decision.apply.archive` is before
+ * confirm).
  */
 export async function planConnector<Ref extends PullRef, Doc extends PullDoc, N>(
   a: Pick<
@@ -428,8 +519,17 @@ export async function planConnector<Ref extends PullRef, Doc extends PullDoc, N>
   > & { readonly now: () => number; readonly lock?: RunLock; readonly maxRefs?: number },
 ): Promise<ConnectorPlan> {
   const listMode = a.listMode ?? "incremental";
+  checkLoaderFits("planConnector", a.connector, a.loader, a.policy);
   let listing: ConnectorListing<Ref> | null = null;
-  const session = a.loader.open({ job: a.job, runId: "", mode: "plan", listMode, listing: null });
+  const session = a.loader.open({
+    job: a.job,
+    runId: "",
+    mode: "plan",
+    listMode,
+    get listing() {
+      return listing;
+    },
+  });
   const pull = await planPull<Ref, Doc, N>({
     tx: a.tx,
     cursors: a.cursors,
@@ -444,7 +544,7 @@ export async function planConnector<Ref extends PullRef, Doc extends PullDoc, N>
         const got = await a.connector.list(listMode === "sweep" ? undefined : cursor, listMode);
         checkListingFacts(got, a.connector.capabilities);
         listing = got;
-        return got;
+        return forMode(got, got.refs, listMode);
       },
       fetch: (ref) => a.connector.fetch(ref),
       existing: (ids) => session.existing(ids),
@@ -458,9 +558,9 @@ export async function planConnector<Ref extends PullRef, Doc extends PullDoc, N>
   });
   const l = listing as ConnectorListing<Ref> | null;
   if (l === null) throw new Error("planConnector: the plan never listed");
-  if (a.policy === undefined || a.loader.held === undefined) return { pull, complete: l.complete };
+  if (a.policy === undefined) return { pull, complete: l.complete };
   const decision = await decideListing({
-    held: await a.loader.held(),
+    held: await (a.loader.held as NonNullable<Loader<Doc, N>["held"]>)(),
     listing: l,
     policy: { ...a.policy, confirm: false },
     nowMs: a.now(),

@@ -191,35 +191,50 @@ skip. A holder in another language must produce the same bytes.
   `load`, optional `tryRepoint`, `planLoad` and `settled`; `held` and
   `applyArchival` serve listing safety). `runConnector` runs the two under
   `runPull`. A listing **says** what it knows: `complete` (true, or false
-  with a reason: a listing from a watermark is not complete), `present` (ids
-  shown but not loaded), `gone` (ids the source says it removed) and `empty:
-  "declared"`. After the last batch, under the lock, the host runs listing
-  safety as one ordered pipeline (`decideListing`): evidence (`gone`),
-  completeness (nothing archived by absence when not complete), decide
-  (grace, then the brake counted in each held record's `weight`), confirm
-  (optional, after the brake, only `"gone"` survives), all vanished (refused
-  unless allowed or declared), then `applyArchival`. A refusal fails the run
-  unless the policy says `onRefused: "note"`; an override records its flag
-  before it archives. `listMode: "sweep"` lists from no cursor and stores
-  none, which is how an incremental source ever archives. `redrive` puts the
-  job's pending quarantine ids ahead of the listing (`refOf`) without moving
+  with a reason: a listing from a watermark is not complete; a connector
+  whose `canBeComplete` is false that says true fails the run), `present`
+  (ids shown but not in the refs, added to theirs), `gone` (ids the source
+  says it removed) and `empty: "declared"`. After the last batch, under the
+  lock, the host runs listing safety as one ordered pipeline
+  (`decideListing`): evidence (`gone`), completeness (nothing archived by
+  absence when not complete), decide (grace, then the brake counted in each
+  held record's `weight`), confirm (optional, after the brake, only `"gone"`
+  survives, a throw counts as unknown; it never lifts the empty refusal,
+  only `empty: "declared"` does), all vanished (absence plus evidence
+  covering every held id, on incomplete listings too; refused unless allowed
+  or declared), then `applyArchival`. A refusal fails the run
+  (`ListingRefusedError`) unless the policy says `onRefused: "note"`, and
+  still applies `gone` evidence (unless the brake counted it, or, for all
+  vanished, unless evidence alone covers every held id); a given
+  `onDecision` takes over and the default throw does not happen. An override
+  records its flag before it archives. `listMode: "sweep"` lists from no
+  cursor and stores none, which is how an incremental source ever archives.
+  `redrive` puts the job's pending quarantine ids ahead of a listing that
+  has refs (`refOf`; an id it cannot answer for is skipped) without moving
   the cursor; `outageBreaker` counts failures in a row across the runs that
   share it (`classify`: `transient` and `throttled` count, `exhausted` trips
   at once, `gone`, `denied` and `bad-record` are neutral), quarantines the
-  rest without a request once tripped, and makes the run skip listing
-  safety. A `HashRule` names how a hash is made (`fieldsV1`, `bodySha256V1`,
-  or `opaque(name)` for a version stamp). `planConnector` answers the plan
-  and listing safety's arithmetic without writing. Own-commit loaders, a
-  run over given records (`ingestRefs`) and the holder side follow
+  rest without a request once tripped, and makes the run skip listing safety
+  and fail (`OutageStoppedError`, unless `onOutage` is given) with the
+  cursor held, so the skipped refs are listed again next run. A `HashRule`
+  names how a hash is made (`fieldsV1`, `bodySha256V1`, or `opaque(name)`
+  for a version stamp); the host refuses a loader whose `hashRule` names
+  another rule than the connector's. `planConnector` answers the plan and
+  listing safety's arithmetic without writing. Own-commit loaders, a run
+  over given records (`ingestRefs`) and the holder side follow
   (`docs/connectors.md`).
 - **Pull door.** `graphLoader({ spec, unit, mapping, surface, ... })` is the
   target-table loader: the stored `content_hash` skips an unchanged record
   before its writes, `load` applies the mapping through the write unit and
   chunks the body in the same savepoint, and `applyArchival` parks, unparks
-  and archives refs (and the entities they alone held). `graphPullSource` is
-  the same loader as a bare `runPull` source for an app that runs the runner
-  itself; its `listingSeen(ctx)` answers what the listing said (complete and
-  no backfill) for `reconcileListing` in `beforeSettle`.
+  and archives refs (and the entities they alone held; trashed or gone rows
+  under their own reason). Pass it the connector's rule
+  (`hashRule: connector.hashRule`, default `fieldsV1`) and `tx` (without `tx` it has no
+  `applyArchival`, so a policy is refused up front); a doc whose
+  `externalId` differs from its `nativeId` is quarantined. `graphPullSource`
+  is the same loader as a bare `runPull` source for an app that runs the
+  runner itself; its `listingSeen(ctx)` answers what the listing said
+  (complete and no backfill) for `reconcileListing` in `beforeSettle`.
 - **Push door.** For a holder that reads a source the app cannot reach.
   `receivePush` takes records (`id`, `contentHash` from `contentHashOf` over
   the fields as sent, `updatedAt`, `body`, optional title, url and meta),
@@ -735,7 +750,8 @@ numbered by its line:
 - Open, beyond v0: search counts coverage with two `count(*)` per call (cache
   it); the template ships no vector index (an app adds HNSW when its corpus
   needs it); the push door writes no run row; an incremental connector never
-  retracts after its first run (a periodic full listing is the app's job);
+  retracts by absence except on a `listMode: "sweep"` run, which the app
+  schedules;
   one surface is one source, so two holders on one surface would archive each
   other's records; the hash's byte form needs a published test vector for
   holders in other languages.
