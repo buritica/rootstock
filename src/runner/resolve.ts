@@ -32,6 +32,7 @@ export async function readPending(
   table: QuarantineTable,
   job: string,
 ): Promise<Set<string> | null> {
+  // ponytail: reads every pending row; ids-only capped read (new QU statement) when a job's pending rows pass 1k
   try {
     return new Set((await pendingQuarantine(sql, table, { job })).map((p) => p.externalId));
   } catch {
@@ -70,6 +71,7 @@ export async function resolvePending(
   runs: Pick<RunsDeps, "onEvent">,
   c: { writtenIds: ReadonlySet<string>; candidates: readonly string[] },
 ): Promise<Resolved> {
+  // ponytail: two round trips (QU3 then QU2); one RETURNING statement if resolve latency shows in batch timings
   const ids = (await pendingQuarantine(sql, table, { job, externalIds: c.candidates })).map(
     (p) => p.externalId,
   );
