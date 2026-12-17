@@ -6,16 +6,15 @@ import { getCursor, setCursor } from "../queue/index.ts";
 import {
   type Breaker,
   consecutiveBreaker,
-  pendingQuarantine,
   quarantineSafe,
   type Run,
   type RunsDeps,
   type RunsSlice,
-  resolveQuarantine,
   startRun,
 } from "../runs/index.ts";
 import { withLoadContext } from "./context.ts";
 import { checkTransactor, input, isFn, RootstockRunnerError } from "./errors.ts";
+import { type Resolved, readPending, resolveCandidates, resolvePending } from "./resolve.ts";
 import type {
   BeforeSettleContext,
   Exclusion,
@@ -550,23 +549,8 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
   // Ids quarantined by an earlier batch of this run: a later unchanged
   // sighting (a stale listing hash, say) must not resolve that fresh failure.
   const quarantinedThisRun = new Set<string>();
-  // The job's pending quarantine ids, read once before the first batch. The
-  // lock holder is the only writer of this job's rows, so the set stays true
-  // for the run once each batch's own quarantines are added; step 3 then
-  // asks the database only about ids that can resolve, and nothing at all
-  // when none can. Null when the read failed: step 3 asks per batch instead.
-  let pendingIds: Set<string> | null = null;
-  if (refs.length > 0) {
-    try {
-      pendingIds = new Set(
-        (await pendingQuarantine(tx.sql, args.quarantine, { job: source.job })).map(
-          (p) => p.externalId,
-        ),
-      );
-    } catch {
-      pendingIds = null;
-    }
-  }
+  // The job's pending ids, read once: step 3 asks only about ids that can resolve.
+  const pending = refs.length > 0 ? await readPending(tx.sql, args.quarantine, source.job) : null;
 
   // P7
   let batchNo = 0;
@@ -608,8 +592,7 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
     const quarantinedHere = new Set<string>();
     /** The batch position of the ref that tripped the breaker (F6), else -1. */
     let trippedAt = -1;
-    /** Ids this batch resolved, by cause; reported once the batch commits. */
-    let resolvedHere: { written: string[]; unchanged: string[] } = { written: [], unchanged: [] };
+    let resolvedHere: Resolved = { written: [], unchanged: [] };
     try {
       await tx.begin(async (t: TxSql<N>) => {
         // Ids whose pending quarantine rows step 3 may resolve: written here,
@@ -728,52 +711,25 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
           }
         }
 
-        // 3: resolve the pending rows of ids written here, or found unchanged
-        // (the stored hash matches, so a row left by an earlier run's failure
-        // is moot: another writer, such as a push, stored it since). Never an
-        // id quarantined in this batch, nor an unchanged id quarantined
-        // earlier in this run.
-        // Only ids that can have a pending row: in the set read at the
-        // start, or quarantined by an earlier batch of this run.
-        const mayBePending = (id: string): boolean =>
-          pendingIds === null || pendingIds.has(id) || quarantinedThisRun.has(id);
-        const writtenIds = new Set(
-          written.filter((id) => !quarantinedHere.has(id) && mayBePending(id)),
-        );
-        const candidates = [
-          ...writtenIds,
-          ...unchanged.filter(
-            (id) => !quarantinedHere.has(id) && !quarantinedThisRun.has(id) && mayBePending(id),
-          ),
-        ];
-        resolvedHere = { written: [], unchanged: [] };
-        if (candidates.length > 0) {
+        // 3: resolve the pending rows of ids written or found unchanged (resolve.ts).
+        const c = resolveCandidates({
+          written,
+          unchanged,
+          quarantinedHere,
+          quarantinedThisRun,
+          pending,
+        });
+        if (c.candidates.length > 0) {
           try {
-            await t.savepoint(async (sp) => {
-              const resolve = (
-                await pendingQuarantine(sp, args.quarantine, {
-                  job: source.job,
-                  externalIds: candidates,
-                })
-              ).map((p) => p.externalId);
-              if (resolve.length > 0) {
-                await resolveQuarantine(
-                  sp,
-                  args.quarantine,
-                  { job: source.job, externalIds: resolve },
-                  deps.runs,
-                );
-              }
-              for (const id of resolve) {
-                (writtenIds.has(id) ? resolvedHere.written : resolvedHere.unchanged).push(id);
-              }
-            });
+            resolvedHere = await t.savepoint((sp) =>
+              resolvePending(sp, args.quarantine, source.job, deps.runs, c),
+            );
           } catch (error) {
             emit({
               type: "runner.resolve_failed",
               job: source.job,
               runId: run.id,
-              count: candidates.length,
+              count: c.candidates.length,
               error,
             });
           }
@@ -802,9 +758,8 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
     }
     for (const id of batchProcessed) processed.add(id);
     for (const id of quarantinedHere) quarantinedThisRun.add(id);
-    const resolvedIds = [...resolvedHere.written, ...resolvedHere.unchanged];
-    for (const id of resolvedIds) pendingIds?.delete(id);
-    b.resolved = resolvedIds.length;
+    for (const id of [...resolvedHere.written, ...resolvedHere.unchanged]) pending?.delete(id);
+    b.resolved = resolvedHere.written.length + resolvedHere.unchanged.length;
     counts.resolved += b.resolved;
     counts.fetched += b.fetched;
     counts.written += b.written;
