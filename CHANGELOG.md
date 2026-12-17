@@ -7,6 +7,8 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+- `source/notion`: `blocks.transcripts: "skip"` leaves a Notion AI meeting's raw transcript container unread (no request, no `Transcript` heading) and keeps its notes; a visible-omissions body gets one marker with the new `NotionOmission` reason `"transcript"`. Default `"read"`, so nothing changes for a caller that leaves it out. **Breaking (types only):** an exhaustive `switch` over `NotionOmission` needs a `"transcript"` case.
+
 ## 0.37.0 (2026-12-17)
 
 The connector host: a connector now only lists and fetches, an app-owned loader writes, and rootstock runs the batches, quarantine re-drives, an outage stop and listing safety (one ordered pipeline before anything is archived). The pull runner also reports the quarantine rows each run resolves.

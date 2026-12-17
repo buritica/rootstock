@@ -69,6 +69,13 @@ export interface NotionBlockOptions {
   readonly markup?: NotionMarkup;
   /** `"visible"` leaves a marker for every omission; `"silent"` drops it. Default `"visible"`. */
   readonly omissions?: "visible" | "silent";
+  /**
+   * Notion AI meeting notes keep the raw transcript in its own container
+   * beside the notes. `"skip"` leaves that container unread (no request, no
+   * `Transcript` heading; a visible-omissions body gets one marker, reason
+   * `"transcript"`) and keeps the notes. Default `"read"`.
+   */
+  readonly transcripts?: "read" | "skip";
 }
 
 /** Operator-facing wording an app may replace with its own (its vault path, its integration's name). */
@@ -200,6 +207,7 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
   const maxDepth = o.blocks?.maxDepth ?? 4;
   const markdown = o.blocks?.markup === "markdown";
   const visible = (o.blocks?.omissions ?? "visible") === "visible";
+  const skipTranscripts = o.blocks?.transcripts === "skip";
   const log: LogEvent = o.log ?? (() => {});
 
   function hintFor(status: number, notFound: string | undefined): string {
@@ -513,6 +521,10 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
               }
             }
             const label = containerHeading.get(block.id);
+            if (label === "Transcript" && skipTranscripts) {
+              omitted(block.id, "transcript");
+              continue;
+            }
             if (label) {
               blocks.push({
                 id: `${block.id}:heading`,
