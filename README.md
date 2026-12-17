@@ -346,7 +346,13 @@ forward on 0.8.x only: an older line can never ship a migration there.
   writes its id or finds it unchanged: `existing` returns the ref's hash (or,
   for a ref without one, the fetched doc's), or `tryRepoint` claims it. An id
   quarantined earlier in the same run is resolved only by a write in a later
-  batch; one quarantined in the batch is not resolved by that batch.
+  batch; one quarantined in the batch is not resolved by that batch. The
+  report's `resolved` counts them (outside `listed`'s balance), and
+  `runner.resolved` names them by cause (written or unchanged) after the
+  batch commits. The run reads the job's pending ids once before its first
+  batch, so it assumes only the run writes the job's quarantine rows while it
+  holds the lock: a row the app writes mid-run waits for a later run that
+  lists the id again.
 - **A killed run converges.** The cursor moves with the batch that covers
   it, so a run killed mid-batch leaves that batch uncommitted and the next
   run lists it again. That needs `list(cursorOf(r))` to return every ref

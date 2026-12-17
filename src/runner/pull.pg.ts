@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import type { Sql } from "../db/index.ts";
+import type { Sql, Transactor } from "../db/index.ts";
 import {
   openSecond,
   openTestTransactor,
@@ -7,7 +7,8 @@ import {
 } from "../db/transactor.pg-support.ts";
 import { locksHeld, type RunLock } from "../lock/index.ts";
 import { schemaFactory } from "../migrate/fixtures.pg-support.ts";
-import { consecutiveBreaker } from "../runs/index.ts";
+import { consecutiveBreaker, quarantine } from "../runs/index.ts";
+import { quarantineStatements } from "../runs/quarantine.ts";
 import { currentLoadContext, meterCurrent } from "./context.ts";
 import { runnerErrorCode } from "./errors.ts";
 import {
@@ -85,6 +86,27 @@ async function pull(
     if (own) await lock.release();
   }
 }
+
+/** `t` whose autocommit read of all the job's pending rows (QU3, no id list) throws. */
+const failFullPendingRead = (t: Transactor, pendingText: string) => {
+  // t and t.sql are frozen: wrap them in copies, not proxies.
+  const refused: string[] = [];
+  const unsafe = (text: string, params?: unknown[]) => {
+    if (text === pendingText && params?.[1] === null) {
+      refused.push(String(params[0]));
+      throw new Error("pending read down");
+    }
+    return t.sql.unsafe(text, params as never);
+  };
+  const sql = Object.assign(
+    (...a: unknown[]) => (t.sql as (...a: unknown[]) => unknown)(...a),
+    t.sql,
+    {
+      unsafe,
+    },
+  ) as unknown as Sql;
+  return { tx: { ...t, sql } as Transactor, refused };
+};
 
 /** `real` with `before` awaited ahead of each of its gates. */
 const gatedLock = (real: RunLock, before: () => Promise<void> | void): RunLock => ({
@@ -413,6 +435,95 @@ describe("RD2 a failing batch transaction", () => {
 });
 
 describe("RD3 resolve", () => {
+  test("the report counts resolved rows and runner.resolved says why, after the commit", async () => {
+    const env = await fresh();
+    await pull(
+      env,
+      memSource(env, main.transactor, [
+        { id: "a", hash: "1", failLoad: true },
+        { id: "b", hash: "2", failLoad: true },
+      ]),
+    );
+    await sql.unsafe(`INSERT INTO ${env.D} (external_id, content_hash) VALUES ('b', '2')`);
+    env.events.length = 0;
+    const report = await pull(
+      env,
+      memSource(env, main.transactor, [
+        { id: "a", hash: "1" },
+        { id: "b", hash: "2" },
+        { id: "c", hash: "3" },
+      ]),
+    );
+    expect(report).toMatchObject({ written: 2, unchanged: 1, resolved: 2 });
+    const types = env.events.map((e) => e.type);
+    expect(types.indexOf("runner.resolved")).toBeGreaterThan(
+      types.indexOf("runner.batch_committed"),
+    );
+    expect(env.events.find((e) => e.type === "runner.resolved")).toMatchObject({
+      written: ["a"],
+      unchanged: ["b"],
+    });
+    expect(env.events.find((e) => e.type === "runner.batch_committed")).toMatchObject({
+      resolved: 2,
+    });
+  });
+
+  test("with no pending rows, nothing resolves and no runner.resolved fires", async () => {
+    const env = await fresh();
+    const report = await pull(env, memSource(env, main.transactor, [{ id: "a", hash: "1" }]));
+    expect(report.resolved).toBe(0);
+    expect(env.events.some((e) => e.type === "runner.resolved")).toBe(false);
+  });
+
+  // resolve.ts's precondition: a row another writer adds after the run's
+  // pending read is not resolved by that run, only by a later one.
+  test("a row another writer quarantines mid-run resolves on the next run, not this one", async () => {
+    const env = await fresh();
+    const src = memSource(env, main.transactor, [
+      { id: "a", hash: "1" },
+      { id: "b", hash: "2" },
+      { id: "c", hash: "3" },
+    ]);
+    src.fetchGate = async (id) => {
+      if (id === "a")
+        await quarantine(sql, env.quarantine, {
+          job: src.job,
+          externalId: "c",
+          payload: {},
+          reason: "door",
+        });
+    };
+    const report = await pull(env, src);
+    expect(report).toMatchObject({ written: 3, resolved: 0 });
+    expect((await quarantineRows(sql, env))[0]?.status).toBe("pending");
+    const next = await pull(
+      env,
+      memSource(env, main.transactor, [
+        { id: "a", hash: "1" },
+        { id: "b", hash: "2" },
+        { id: "c", hash: "3" },
+      ]),
+    );
+    expect(next).toMatchObject({ unchanged: 3, resolved: 1 });
+    expect((await quarantineRows(sql, env))[0]?.status).toBe("resolved");
+  });
+
+  test("when the pending read fails, each batch asks the database and still resolves", async () => {
+    const env = await fresh();
+    await pull(env, memSource(env, main.transactor, [{ id: "a", hash: "1", failLoad: true }]));
+    const { tx, refused } = failFullPendingRead(
+      main.transactor,
+      quarantineStatements(env.quarantine).pending,
+    );
+    const report = await pull(env, memSource(env, tx, [{ id: "a", hash: "1" }]), { tx });
+    expect(refused).toEqual(["alpha-sync"]);
+    expect(report).toMatchObject({ written: 1, resolved: 1 });
+    expect((await quarantineRows(sql, env))[0]?.status).toBe("resolved");
+    expect(env.events.filter((e) => e.type === "runner.resolved")).toMatchObject([
+      { written: ["a"], unchanged: [] },
+    ]);
+  });
+
   test("a later success resolves the pending row", async () => {
     const env = await fresh();
     await pull(env, memSource(env, main.transactor, [{ id: "a", hash: "1", failLoad: true }]));
@@ -1098,6 +1209,10 @@ describe("RP3 a failed first occurrence", () => {
     expect(await docs(sql, env)).toEqual(["d", "x"]);
     expect((await quarantineRows(sql, env)).map((r) => [r.external_id, r.status])).toEqual([
       ["d", "resolved"],
+    ]);
+    expect(report.resolved).toBe(1);
+    expect(env.events.filter((e) => e.type === "runner.resolved")).toMatchObject([
+      { written: ["d"], unchanged: [] },
     ]);
   });
 });
