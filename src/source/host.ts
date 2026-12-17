@@ -112,6 +112,11 @@ export interface ConnectorReport extends PullReport {
   readonly applied?: ReconcileCounts;
   /** Re-driven quarantine ids put ahead of the listing. */
   readonly redriven: number;
+  /**
+   * Pending ids re-drive skipped this run because `refOf` threw, answered
+   * null or answered another id. Their rows stay pending.
+   */
+  readonly redriveSkipped: number;
   /** The breaker as the run ended, when one was given. */
   readonly outage?: OutageState;
 }
@@ -168,7 +173,7 @@ const bad = (field: string, what: string, value: unknown, fn = "runConnector") =
 /** The loader checks `runConnector` and `planConnector` share; no I/O. */
 function checkLoaderFits(
   fn: string,
-  connector: Pick<Connector, "hashRule">,
+  connector: Pick<Connector, "hashRule" | "confirm">,
   loader: Pick<Loader<unknown>, "hashRule" | "held" | "applyArchival">,
   policy: ListingPolicy | undefined,
 ): void {
@@ -185,6 +190,9 @@ function checkLoaderFits(
     (typeof loader?.held !== "function" || typeof loader.applyArchival !== "function")
   ) {
     throw bad("loader", "must have held and applyArchival when a policy is given", "missing", fn);
+  }
+  if (policy?.confirm === true && typeof connector?.confirm !== "function") {
+    throw bad("policy.confirm", "needs a connector with confirm", "no confirm", fn);
   }
 }
 
@@ -317,6 +325,7 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
   /** `settled` calls still running, awaited before the run returns. */
   const settling: Promise<unknown>[] = [];
   const redriven = new Set<string>();
+  let redriveSkipped = 0;
   let decision: ListingDecision | undefined;
   let applied: ReconcileCounts | undefined;
 
@@ -348,10 +357,14 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
           try {
             ref = await refOf(id);
           } catch {
+            redriveSkipped++;
             continue;
           }
           // Null, or a ref for another id: skipped this run, the row stays pending.
-          if (ref?.externalId !== id) continue;
+          if (ref?.externalId !== id) {
+            redriveSkipped++;
+            continue;
+          }
           redriven.add(id);
           extra.push(ref);
         }
@@ -361,13 +374,16 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
     },
     fetch: async (ref) => {
       a.outage?.before();
+      // A re-driven id failed before and may fail every time: it never feeds the
+      // breaker, or a head of such ids would trip it before any listed ref ran.
+      const breaker = redriven.has(ref.externalId) ? undefined : a.outage;
       try {
         const doc = await connector.fetch(ref);
-        a.outage?.outcome(a.job, ref.externalId, "ok");
+        breaker?.outcome(a.job, ref.externalId, "ok");
         return doc;
       } catch (err) {
         const kind = classify(err);
-        a.outage?.outcome(a.job, ref.externalId, kind, err);
+        breaker?.outcome(a.job, ref.externalId, kind, err);
         try {
           a.onFetchError?.(ref, err, kind);
         } catch {
@@ -449,6 +465,7 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
         if (decision.overridden && policy.override !== undefined) {
           await ctx.override(policy.override.flag);
         }
+        // ponytail: the host counts nothing on the run row (apps count in onDecision); add host counters if an archival goes unexplained on a row
         if (hasWrites(decision)) {
           const apply = loader.applyArchival as NonNullable<Loader<Doc, N>["applyArchival"]>;
           wrote = await apply(decision.apply, { ensureExclusive: () => ctx.ensureExclusive() });
@@ -480,6 +497,7 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
     ...(decision === undefined ? {} : { decision }),
     ...(applied === undefined ? {} : { applied }),
     redriven: redriven.size,
+    redriveSkipped,
     ...(a.outage === undefined ? {} : { outage: a.outage.state }),
   };
 }

@@ -10,7 +10,10 @@ takes the run lock and starts its keepalive (see the run below).
    `graphLoader` writes the target tables through the write unit; an app
    with its own tables writes its own.
 3. **A job** in the runs config (the job is also the cursor and quarantine
-   key; carry the instance in it, such as `rows:<database>`).
+   key; carry the instance in it, such as `rows:<database>`). Give each
+   instance its own `surface` too, such as `wiki:<space>`: `graphLoader`'s
+   `held` answers every live record of the surface, so two instances on one
+   surface read each other's records as absent.
 
 ## The connector
 
@@ -103,6 +106,7 @@ try {
       outage: breaker, // one outageBreaker({ limit }) shared by the app run's instances
       redrive: true, // at most 1,000 ids; or { max }
     },
+    // confirm: true needs connector.confirm; without one the run is refused up front.
     { runs: { now, randomUUID } },
   );
 } finally {
@@ -118,11 +122,22 @@ How a run ends:
   Evidence `gone` is still applied (unless the brake counted it, or, for
   `all-vanished`, unless it alone covers every held id); the message says
   what was archived. A given `onDecision` takes over: the default throw
-  does not happen.
+  does not happen. On call: the error's `decision` (`planned`, `held`,
+  `refused.reason`, `apply`) and the run's report hold the detail; the run
+  row holds only the message, because the host counts nothing on it (count
+  `decision` and `applied` in `onDecision`, as `examples/minimal` does).
+  After checking the source, let one pass through with `policy.override`
+  (`{ flag, given: true }` for that run; the flag is recorded on the row
+  before anything is archived). `empty: "declared"` is for a source that
+  proves it is empty, `allowAllVanished` for one whose every record really
+  went.
 - **Tripped breaker.** The run fails with `OutageStoppedError` (its `state`
-  says where it tripped); `onOutage` replaces that. Listing safety is
+  says where it tripped); `onOutage` replaces that (a hook that returns
+  leaves the row `ok`: call `ctx.reason` to say why). Listing safety is
   skipped and the cursor is held, so the refs the breaker skipped are listed
-  again next run.
+  again next run. The breaker never resets: build one per app run, shared by
+  that run's instances; one kept for the process's lifetime fails every
+  later run. Re-driven fetches never feed it.
 
 Listing safety's order: evidence (`gone`), completeness, grace and the
 brake, confirm (a throw counts as `unknown`; it never lifts the empty
@@ -130,10 +145,13 @@ refusal, only `empty: "declared"` does), then all vanished (absence plus
 evidence covering every held id; it runs on incomplete listings too).
 Re-drive rides along a listing that has refs and is skipped when the
 listing is empty; an id whose `refOf` throws, answers null or answers
-another id is skipped.
+another id is skipped, counted in the report's `redriveSkipped`, and stays
+pending.
 
 Schedule `listMode: "sweep"` now and then for an incremental source: only a
-complete listing archives by absence. `planConnector` answers what a run
+complete listing archives by absence. A sweep fetches every ref whose
+listing carries no `contentHash` (Notion's don't) before it can skip it as
+unchanged, so on a large source at a rate limit it can take hours. `planConnector` answers what a run
 would do, writing nothing.
 
 ## Not built yet

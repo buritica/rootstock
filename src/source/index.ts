@@ -156,9 +156,18 @@ export function graphPullSource(o: GraphSourceOptions): GraphPullSource {
     async list(cursor) {
       seen = null;
       const listing = await o.connector.list(cursor, "incremental");
+      // Present is the refs' ids plus `listing.present` (ids not in refs).
+      const present = new Set(listing.refs.map((r) => r.externalId));
+      for (const id of listing.present ?? []) present.add(id);
+      const caps = o.connector.capabilities;
       seen = {
-        present: listing.present ?? new Set(listing.refs.map((r) => r.externalId)),
-        complete: listing.complete === true,
+        present,
+        // As before the host: a listing from a cursor of an incremental
+        // connector, or one that can never be complete, is not complete.
+        complete:
+          listing.complete === true &&
+          caps.canBeComplete &&
+          (cursor === null || cursor === undefined || !caps.incremental),
       };
       return listing;
     },
@@ -177,6 +186,11 @@ export interface GraphLoaderOptions {
   readonly spec: GraphSpec;
   readonly unit: WriteUnit;
   readonly mapping: Mapping;
+  /**
+   * The refs' surface. `held` answers every live ref of it, so give each
+   * instance (each job) its own, such as `notion:<data source>`: two
+   * instances on one surface read each other's records as absent.
+   */
   readonly surface: string;
   /** Who the write unit records as the writer. */
   readonly actor: string;

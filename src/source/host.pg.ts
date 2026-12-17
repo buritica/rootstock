@@ -429,7 +429,7 @@ describe("runConnector", () => {
       },
       { redrive: true },
     );
-    expect(r).toMatchObject({ status: "ok", redriven: 1, written: 2 });
+    expect(r).toMatchObject({ status: "ok", redriven: 1, redriveSkipped: 3, written: 2 });
     expect(w.fetched).toEqual(["w", "zz"]);
     const pending = (await quarantineRows(sql, env)).filter((q) => q.status === "pending");
     expect(pending.map((q) => q.external_id)).toEqual(["x", "y", "z"]);
@@ -482,6 +482,21 @@ describe("runConnector", () => {
     expect(await cursorOf(sql, env)).toBeUndefined();
   });
 
+  test("re-driven fetches never feed the breaker: a head of ids that always fail can't trip it", async () => {
+    const env = await fresh();
+    const w = world({ a: "1", b: "1", c: "1" });
+    for (const id of ["a", "b"]) w.failing.set(id, "transient");
+    await run(env, w.connector);
+    w.items.set("d", "1");
+    w.fetched.length = 0;
+    const outage = outageBreaker({ limit: 2 });
+    const r = await run(env, w.connector, { redrive: true, outage });
+    expect(r).toMatchObject({ status: "ok", redriven: 2 });
+    expect(r.outage?.stopped).toBe(false);
+    expect(w.fetched).toEqual(["a", "b", "d"]);
+    expect(await live(env)).toEqual(["c", "d"]);
+  });
+
   test("a tripped breaker skips listing safety: a listing that would archive archives nothing", async () => {
     const env = await fresh();
     const w = world({ a: "1", b: "1", c: "1" });
@@ -519,6 +534,10 @@ describe("runConnector", () => {
     ).rejects.toThrow("surface");
     const { held: _h, ...noHeld } = env.loader;
     await expect(run(env, connector, { loader: noHeld })).rejects.toThrow("held and applyArchival");
+    const { confirm: _c, ...noConfirm } = connector;
+    await expect(
+      run(env, noConfirm as Connector<ConnectorRef, Doc>, { policy: { ...keep, confirm: true } }),
+    ).rejects.toThrow("policy.confirm");
     await expect(
       run(env, { ...connector, refOf: undefined } as Connector<ConnectorRef, Doc>, {
         redrive: true,

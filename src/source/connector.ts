@@ -172,7 +172,8 @@ export interface LoaderSession<Doc, N = unknown> {
   /**
    * After each batch commits or rolls back, with the ids this session
    * loaded or claimed in it: release claims, flush counters. May be async;
-   * the host awaits it and catches a throw or rejection.
+   * the host does not wait for it before the next batch, awaits every call
+   * before the run returns, and ignores a throw or rejection.
    */
   settled?(s: {
     readonly committed: boolean;
