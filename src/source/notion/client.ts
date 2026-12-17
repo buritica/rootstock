@@ -17,7 +17,6 @@
  * mentions nobody". `"silent"` drops them, as the first version did.
  */
 
-import { isRecord, own } from "../../internal/slice.ts";
 import {
   type Pacer,
   pacedRetry,
@@ -29,10 +28,12 @@ import {
   type BlockPayload,
   blockRichText,
   blockText,
+  isRecord,
   isUnreadableBlock,
   linkedText,
   mentionsIn,
   normalizeProperties,
+  own,
 } from "./text.ts";
 import type {
   NotionBlock,

@@ -4,8 +4,20 @@
  * coerced: an unmapped value that arrives looking plausible is how a
  * normalizer starts lying.
  */
-import { isRecord } from "../../internal/slice.ts";
 import type { NotionMention, NotionPropertyValue } from "./types.ts";
+
+/**
+ * A plain object: not null, not an array. Notion's JSON is untrusted input,
+ * so a value typed as an object may still be neither at runtime.
+ */
+export function isRecord<T>(value: T): boolean {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** `record[key]` from own properties only, so a key like `toString` never reads an inherited value. */
+export function own<T>(record: Readonly<Record<string, T>>, key: string): T | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
 
 export interface RichTextItem {
   plain_text?: string;

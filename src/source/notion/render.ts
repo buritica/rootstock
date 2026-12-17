@@ -8,7 +8,7 @@
  * quote and divider markup for an app whose downstream reader (an extraction
  * prompt) uses it; `"plain"` renders every other block as its bare text.
  */
-import { own } from "../../internal/slice.ts";
+import { own } from "./text.ts";
 import type { NotionBlock, NotionPage } from "./types.ts";
 
 export type NotionMarkup = "plain" | "markdown";
