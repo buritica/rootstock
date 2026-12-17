@@ -6,6 +6,19 @@
  */
 import type { NotionMention, NotionPropertyValue } from "./types.ts";
 
+/**
+ * A plain object: not null, not an array. Notion's JSON is untrusted input,
+ * so a value typed as an object may still be neither at runtime.
+ */
+export function isRecord<T>(value: T): value is T & Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** `record[key]` from own properties only, so a key like `toString` never reads an inherited value. */
+export function own<T>(record: Readonly<Record<string, T>>, key: string): T | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 export interface RichTextItem {
   plain_text?: string;
   /** The run's link target: a URL, or a Notion page URL for a page mention. */
@@ -14,8 +27,65 @@ export interface RichTextItem {
   mention?: { type?: string; user?: { id?: string } };
 }
 
+/**
+ * The runs as this module reads them: a value that is not an array is no
+ * runs, an entry that is not an object is dropped, a `plain_text` that is
+ * not a string reads as "", and an `href` that is not a string as no link.
+ * Notion's JSON is untrusted input; one malformed run must not fail a
+ * page's read.
+ */
+function runs(rich: readonly RichTextItem[] | undefined): Run[] {
+  if (!Array.isArray(rich)) return [];
+  const out: Run[] = [];
+  for (const run of rich) {
+    if (!isRecord(run)) continue;
+    out.push({
+      ...run,
+      plain_text: typeof run.plain_text === "string" ? run.plain_text : "",
+      href: typeof run.href === "string" ? run.href : undefined,
+    });
+  }
+  return out;
+}
+
+/** A run after `runs()`: its text is always a string. */
+type Run = RichTextItem & { plain_text: string };
+
+/** Whether a run is not one `runs()` reads as is (it would drop or repair it). */
+function malformedRun(run: RichTextItem): boolean {
+  if (!isRecord(run)) return true;
+  return typeof run.plain_text !== "string" || (run.href != null && typeof run.href !== "string");
+}
+
+function malformedRuns(rich: readonly RichTextItem[] | undefined): boolean {
+  if (rich === undefined) return false;
+  return !Array.isArray(rich) || rich.some(malformedRun);
+}
+
+/**
+ * Whether a block's rich text is malformed: a run list that is not a list,
+ * or a run `runs()` would drop or repair. Reading still succeeds; this is
+ * what `fetchBlocks` counts as `lossyBlocks`.
+ */
+export function hasMalformedText(type: string, payload: BlockPayload): boolean {
+  if (type === "table_row") {
+    const cells = payload.cells;
+    return (
+      cells !== undefined && (!Array.isArray(cells) || cells.some((cell) => malformedRuns(cell)))
+    );
+  }
+  return malformedRuns(payload.rich_text) || malformedRuns(payload.caption);
+}
+
+/** A `table_row`'s cells; anything but an array is no cells. */
+function cellsOf(payload: BlockPayload): RichTextItem[][] {
+  return Array.isArray(payload.cells) ? payload.cells : [];
+}
+
 export function plainText(rich: readonly RichTextItem[] | undefined): string {
-  return (rich ?? []).map((item) => item.plain_text ?? "").join("");
+  return runs(rich)
+    .map((item) => item.plain_text)
+    .join("");
 }
 
 /**
@@ -27,17 +97,18 @@ export function plainText(rich: readonly RichTextItem[] | undefined): string {
  */
 export function linkedText(rich: readonly RichTextItem[] | undefined): string {
   const out: string[] = [];
-  const items = rich ?? [];
+  const items = runs(rich);
   for (let i = 0; i < items.length; i++) {
-    const href = items[i]?.href;
+    const item = items[i] as Run;
+    const href = item.href;
     if (!href) {
-      out.push(items[i]?.plain_text ?? "");
+      out.push(item.plain_text);
       continue;
     }
-    let text = items[i]?.plain_text ?? "";
+    let text = item.plain_text;
     while (i + 1 < items.length && items[i + 1]?.href === href) {
       i += 1;
-      text += items[i]?.plain_text ?? "";
+      text += (items[i] as Run).plain_text;
     }
     if (text.trim() === "" || text.trim() === href) out.push(text);
     else out.push(`[${text.replaceAll("]", "\\]")}](${href})`);
@@ -47,16 +118,22 @@ export function linkedText(rich: readonly RichTextItem[] | undefined): string {
 
 export function mentionsIn(rich: readonly RichTextItem[] | undefined): NotionMention[] {
   const out: NotionMention[] = [];
-  for (const item of rich ?? []) {
-    const userId = item.mention?.user?.id;
-    if (item.type === "mention" && item.mention?.type === "user" && userId) {
+  for (const item of runs(rich)) {
+    const mention = isRecord(item.mention) ? item.mention : undefined;
+    const userId = isRecord(mention?.user) ? mention.user.id : undefined;
+    if (
+      item.type === "mention" &&
+      mention?.type === "user" &&
+      typeof userId === "string" &&
+      userId
+    ) {
       out.push({ type: "user", userId });
     }
   }
   return out;
 }
 
-/** The block-type payload (`block[block.type]`), as far as this module reads it. */
+/** The block-type payload (the block's own `block.type` property), as far as this module reads it. */
 export interface BlockPayload {
   rich_text?: RichTextItem[];
   /** `table_row` only: one rich-text run list per cell. */
@@ -74,8 +151,8 @@ export interface BlockPayload {
 /** Every rich-text run in a block, for mentions: a table row keeps its runs in cells. */
 export function blockRichText(type: string, payload: BlockPayload | undefined): RichTextItem[] {
   if (!payload) return [];
-  if (type === "table_row") return (payload.cells ?? []).flat();
-  return payload.rich_text ?? [];
+  if (type === "table_row") return cellsOf(payload).flatMap((cell) => runs(cell));
+  return runs(payload.rich_text);
 }
 
 /**
@@ -87,7 +164,9 @@ export function blockRichText(type: string, payload: BlockPayload | undefined): 
 export function blockText(type: string, payload: BlockPayload | undefined): string {
   if (!payload) return "";
   if (type === "table_row") {
-    return (payload.cells ?? []).map((cell) => linkedText(cell)).join(" | ");
+    return cellsOf(payload)
+      .map((cell) => linkedText(cell))
+      .join(" | ");
   }
   if (type === "child_page" || type === "child_database") {
     return typeof payload.title === "string" ? payload.title : "";
