@@ -245,7 +245,9 @@ export interface ListingDecision {
   /** Weighted: what would be archived (absence past grace, plus brake-counted evidence), and what is held. */
   readonly planned: number;
   readonly held: number;
-  /** Planned archives `confirm` answered present or unknown for (kept). */
+  /** Ids absence would archive, past grace and before confirm (empty when the listing was not complete). */
+  readonly candidates: readonly string[];
+  /** Candidates `confirm` answered present or unknown for (kept). */
   readonly kept: readonly string[];
 }
 
@@ -299,7 +301,7 @@ export async function decideListing(a: {
     apply: ApplyDecision,
     planned: number,
     extra: Partial<ListingDecision> = {},
-  ): ListingDecision => ({ apply, planned, held: heldW, kept: [], ...extra });
+  ): ListingDecision => ({ apply, planned, held: heldW, candidates: [], kept: [], ...extra });
   const refused = (reason: RefusalReason, planned: number, extra: Partial<ListingDecision> = {}) =>
     result(EMPTY_APPLY, planned, { refused: { reason, planned, held: heldW }, ...extra });
 
@@ -340,6 +342,7 @@ export async function decideListing(a: {
     const absent = rest.filter((h) => !present.has(h.nativeId)).map((h) => h.nativeId);
     return refused("empty", weight(absent), {
       apply: { ...EMPTY_APPLY, gone: braked.length > 0 ? [] : gone },
+      candidates: absent,
     });
   }
   const planned = weight(decision.archive) + weight(braked);
@@ -348,6 +351,7 @@ export async function decideListing(a: {
     // Evidence outside the brake still applies.
     return refused("brake", planned, {
       apply: { ...EMPTY_APPLY, gone: braked.length > 0 ? [] : gone },
+      candidates: decision.archive,
     });
   }
 
@@ -371,9 +375,10 @@ export async function decideListing(a: {
     policy.allowAllVanished !== true &&
     listing.empty !== "declared"
   ) {
-    return refused("all-vanished", planned, { kept });
+    return refused("all-vanished", planned, { candidates: decision.archive, kept });
   }
   return result({ park: decision.park, unpark: decision.unpark, archive, gone }, planned, {
+    candidates: decision.archive,
     kept,
     ...(b === "override" ? { overridden: true as const } : {}),
   });

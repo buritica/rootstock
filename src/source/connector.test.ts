@@ -119,6 +119,7 @@ describe("decideListing: the ordered pipeline", () => {
     });
     expect(d.refused).toEqual({ reason: "brake", planned: 10, held: 11 });
     expect(d.apply.archive).toEqual([]);
+    expect(d.candidates).toEqual(["a"]);
   });
 
   test("a brake refusal keeps evidence outside the brake", async () => {
@@ -161,6 +162,7 @@ describe("decideListing: the ordered pipeline", () => {
       confirm,
     });
     expect(d.apply.archive).toEqual(["b"]);
+    expect(d.candidates).toEqual(["b", "c", "d"]);
     expect(d.kept).toEqual(["c", "d"]);
     asked.length = 0;
     const braked = await decideListing({
