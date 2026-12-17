@@ -4,6 +4,7 @@ import {
   bodyOf,
   bodyWithAnchors,
   createNotionClient,
+  NESTED_OMITTED_MARKER,
   type NotionBlock,
   type NotionClientOptions,
   type NotionHttpClient,
@@ -14,6 +15,7 @@ import {
   notionConnector,
   propertiesBody,
   sourceStatusOf,
+  TRANSCRIPT_OMITTED_MARKER,
   titleOf,
 } from "./index.ts";
 
@@ -237,6 +239,45 @@ describe("fetchBlocks", () => {
       [0, "n1"],
       [16, "x1"],
     ]);
+  });
+
+  test('meeting notes with transcripts: "skip": notes kept, the transcript container is never requested', async () => {
+    const children = {
+      page: [
+        [
+          block(
+            "tr",
+            "transcription",
+            { children: { notes_block_id: "n-1", transcript_block_id: "x-1" } },
+            true,
+          ),
+          block("after", "paragraph", { rich_text: [rt("after")] }),
+        ],
+      ],
+      tr: [
+        [
+          block("n-1", "paragraph", { rich_text: [] }, true),
+          block("x-1", "paragraph", { rich_text: [] }, true),
+        ],
+      ],
+      "n-1": [[block("n2", "paragraph", { rich_text: [rt("note")] })]],
+      "x-1": [[block("x2", "paragraph", { rich_text: [rt("speech")] })]],
+    };
+    for (const omissions of ["visible", "silent"] as const) {
+      const h = harness(blocksRoute(children), { blocks: { transcripts: "skip", omissions } });
+      const blocks = await h.client.fetchBlocks("page");
+      const { body } = bodyWithAnchors(blocks);
+      expect(body).not.toContain("speech");
+      expect(body).not.toContain("Transcript");
+      expect(body).toContain("## Notes\n\nnote");
+      expect(body).toContain("after");
+      expect(h.requests.some((r) => r.path.startsWith("/blocks/x-1/"))).toBe(false);
+      const marked = blocks.filter((b) => b.omitted === "transcript");
+      expect(marked.length).toBe(omissions === "visible" ? 1 : 0);
+      // Labelled as a transcript, never as cut-off notes.
+      expect(body.includes(TRANSCRIPT_OMITTED_MARKER)).toBe(omissions === "visible");
+      expect(body).not.toContain(NESTED_OMITTED_MARKER);
+    }
   });
 
   test("links keep their URL, split runs join, a bare URL stays bare; user mentions are collected", async () => {

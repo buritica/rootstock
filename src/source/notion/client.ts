@@ -61,6 +61,8 @@ export function unsupportedMarker(type: string): string {
 }
 /** The marker a subtree the walk did not read leaves in a visible-omissions body. */
 export const NESTED_OMITTED_MARKER = "_[nested content omitted]_";
+/** The marker `transcripts: "skip"` leaves for a meeting's raw transcript, so it never reads as cut-off notes. */
+export const TRANSCRIPT_OMITTED_MARKER = "_[meeting transcript not read]_";
 
 export interface NotionBlockOptions {
   /** How deep the walk reads before it stops and says so. Default 4. */
@@ -69,6 +71,15 @@ export interface NotionBlockOptions {
   readonly markup?: NotionMarkup;
   /** `"visible"` leaves a marker for every omission; `"silent"` drops it. Default `"visible"`. */
   readonly omissions?: "visible" | "silent";
+  /**
+   * Notion AI meeting notes keep the raw transcript in its own container
+   * beside the notes. `"skip"` leaves that container unread (no request, no
+   * `Transcript` heading; a visible-omissions body gets one
+   * `TRANSCRIPT_OMITTED_MARKER` line, reason `"transcript"`) and keeps the notes. Default `"read"`. Only a container
+   * the `transcription` block names can be skipped: without that id it is
+   * read, unlabelled, and `notion.transcription_unlabelled` is logged.
+   */
+  readonly transcripts?: "read" | "skip";
 }
 
 /** Operator-facing wording an app may replace with its own (its vault path, its integration's name). */
@@ -200,6 +211,7 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
   const maxDepth = o.blocks?.maxDepth ?? 4;
   const markdown = o.blocks?.markup === "markdown";
   const visible = (o.blocks?.omissions ?? "visible") === "visible";
+  const skipTranscripts = o.blocks?.transcripts === "skip";
   const log: LogEvent = o.log ?? (() => {});
 
   function hintFor(status: number, notFound: string | undefined): string {
@@ -479,7 +491,7 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
           blocks.push({
             id: `${id}:omitted`,
             type: "omission",
-            plainText: NESTED_OMITTED_MARKER,
+            plainText: reason === "transcript" ? TRANSCRIPT_OMITTED_MARKER : NESTED_OMITTED_MARKER,
             mentions: [],
             omitted: reason,
           });
@@ -513,6 +525,10 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
               }
             }
             const label = containerHeading.get(block.id);
+            if (label === "Transcript" && skipTranscripts) {
+              omitted(block.id, "transcript");
+              continue;
+            }
             if (label) {
               blocks.push({
                 id: `${block.id}:heading`,

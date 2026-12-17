@@ -19,7 +19,9 @@ export type NotionOmission =
   /** Children Notion refuses to serve to an integration (for example an AI block). */
   | "refused"
   /** Children that live in content not shared with the integration (a synced block from an unshared page). */
-  | "inaccessible";
+  | "inaccessible"
+  /** A meeting's raw transcript, left unread by `transcripts: "skip"`. */
+  | "transcript";
 
 export interface NotionBlock {
   id: string;
