@@ -9,6 +9,7 @@ import {
   type NotionHttpClient,
   NotionNotFoundError,
   type NotionPage,
+  NotionTrashedError,
   normalizeProperty,
   notionConnector,
   propertiesBody,
@@ -505,9 +506,9 @@ describe("notionConnector", () => {
     [page("a", "2026-03-01T10:00:00.000Z")],
   ];
 
-  test("from no cursor: every live row, oldest first, an undated row pinned first; trashed rows absent", async () => {
+  test("from no cursor: every live row, oldest first, an undated row pinned first; trashed rows gone", async () => {
     const { client } = fakeClient(PAGES);
-    const listing = await notionConnector({ client, dataSourceId: "ds" }).list(null);
+    const listing = await notionConnector({ client, dataSourceId: "ds" }).list(null, "incremental");
     expect(listing.refs.map((r) => [r.externalId, r.cursor])).toEqual([
       ["undated", "1970-01-01T00:00:00.000Z"],
       ["a", "2026-03-01T10:00:00.000Z"],
@@ -517,32 +518,36 @@ describe("notionConnector", () => {
       ["e", "2026-03-05T10:00:00.000Z"],
     ]);
     expect(listing.excluded).toBeUndefined();
+    expect(listing.complete).toBe(true);
+    expect(listing.gone).toEqual(["trash"]);
   });
 
   test("from a watermark: stops at the first older row, keeps the watermark's own minute (>=)", async () => {
     const { client, calls } = fakeClient(PAGES);
     const listing = await notionConnector({ client, dataSourceId: "ds" }).list(
       "2026-03-04T10:00:00.000Z",
+      "incremental",
     );
     expect(listing.refs.map((r) => r.externalId)).toEqual(["undated", "c", "d", "e"]);
+    expect(listing.complete).toEqual({ complete: false, reason: "listed from a watermark" });
     expect(listing.refs[0]?.cursor).toBe("2026-03-04T10:00:00.000Z");
     expect(calls).toEqual(["query null", "query 1"]);
   });
 
   test("malformed rows are excluded, so the listing cannot archive; a walk past the ceiling refuses", async () => {
     const { client } = fakeClient(PAGES, 2);
-    expect((await notionConnector({ client, dataSourceId: "ds" }).list(null)).excluded).toEqual([
-      { reason: "malformed row", count: 2 },
-    ]);
+    const listing = await notionConnector({ client, dataSourceId: "ds" }).list(null, "incremental");
+    expect(listing.excluded).toEqual([{ reason: "malformed row", count: 2 }]);
+    expect(listing.complete).toEqual({ complete: false, reason: "2 malformed rows" });
     await expect(
-      notionConnector({ client, dataSourceId: "ds", maxQueryPages: 2 }).list(null),
+      notionConnector({ client, dataSourceId: "ds", maxQueryPages: 2 }).list(null, "incremental"),
     ).rejects.toThrow("walk exceeded 2 query pages");
   });
 
   test("fetch: listed page reused, body and meta from the blocks, hash over every field the mapping reads", async () => {
     const { client, calls } = fakeClient(PAGES);
     const c = notionConnector({ client, dataSourceId: "ds" });
-    const [ref] = (await c.list("2026-03-05T10:00:00.000Z")).refs;
+    const [ref] = (await c.list("2026-03-05T10:00:00.000Z", "incremental")).refs;
     calls.length = 0;
     const r = await c.fetch(ref as never);
     expect(calls).toEqual(["blocks e"]);
@@ -567,9 +572,50 @@ describe("notionConnector", () => {
       client: { ...client, fetchPage: async (id) => page(id, "t", { archived: true }) },
       dataSourceId: "ds",
     });
-    await expect(c.fetch({ externalId: "gone", cursor: null })).rejects.toThrow(
-      "in Notion's trash",
-    );
+    const err = await c.fetch({ externalId: "gone", cursor: null }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NotionTrashedError);
+    expect((err as Error).message).toContain("in Notion's trash");
+    expect(c.classify?.(err)).toBe("gone");
+  });
+
+  test("classify: trashed and not-found are gone, anything else transient", () => {
+    const c = notionConnector({ client: fakeClient(PAGES).client, dataSourceId: "ds" });
+    expect(c.classify?.(new NotionTrashedError("ds", "p"))).toBe("gone");
+    expect(c.classify?.(new NotionNotFoundError("page p"))).toBe("gone");
+    expect(c.classify?.(new Error("502 bad gateway"))).toBe("transient");
+    expect(c.classify?.("not an error")).toBe("transient");
+  });
+
+  /** A connector whose page read answers live, archived, not found, or a transient error by id. */
+  function readerConnector() {
+    const { client } = fakeClient(PAGES);
+    return notionConnector({
+      client: {
+        ...client,
+        fetchPage: async (id) => {
+          if (id === "missing") throw new NotionNotFoundError(`page ${id}`);
+          if (id === "flaky") throw new Error("502 bad gateway");
+          return page(id, "2026-01-01T00:00:00.000Z", { archived: id === "trashed" });
+        },
+      },
+      dataSourceId: "ds",
+    });
+  }
+
+  test("confirm: live is present; archived and not-found are gone; another error is unknown", async () => {
+    const c = readerConnector();
+    expect(await c.confirm?.("live")).toBe("present");
+    expect(await c.confirm?.("trashed")).toBe("gone");
+    expect(await c.confirm?.("missing")).toBe("gone");
+    expect(await c.confirm?.("flaky")).toBe("unknown");
+  });
+
+  test("refOf: live is a ref; archived and not-found are null; another error rethrows", async () => {
+    const c = readerConnector();
+    expect(await c.refOf?.("live")).toEqual({ externalId: "live", cursor: null });
+    expect(await c.refOf?.("trashed")).toBeNull();
+    expect(await c.refOf?.("missing")).toBeNull();
+    await expect(c.refOf?.("flaky")).rejects.toThrow("502 bad gateway");
   });
 
   test("fetch: an unlisted id reads its page; a bodyless row's body is its properties", async () => {

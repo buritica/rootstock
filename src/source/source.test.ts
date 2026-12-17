@@ -1,5 +1,18 @@
 import { describe, expect, test } from "bun:test";
-import { type ArchivalPolicy, contentHashOf, decideArchival, type HeldRef } from "./index.ts";
+import type { Sql } from "../db/index.ts";
+import { defineVocabulary, graphSpec } from "../graph/index.ts";
+import {
+  type ArchivalPolicy,
+  type Connector,
+  type ConnectorListing,
+  type ConnectorRef,
+  contentHashOf,
+  decideArchival,
+  fieldsV1,
+  type GraphSourceOptions,
+  graphPullSource,
+  type HeldRef,
+} from "./index.ts";
 
 const never: ArchivalPolicy = { graceMs: 0, wouldRefuse: () => false };
 const held = (ids: string[], missingSince: string | null = null): HeldRef[] =>
@@ -98,5 +111,65 @@ describe("contentHashOf", () => {
     expect(contentHashOf({ body: "b" })).toBe(
       contentHashOf({ title: null, body: "b", url: null, meta: {} }),
     );
+  });
+});
+
+describe("graphPullSource.listingSeen", () => {
+  const spec = graphSpec({
+    schema: "t",
+    vocabulary: defineVocabulary({ kinds: [], edges: [], surfaces: ["mem"] }),
+    languages: [{ code: "en", config: "english" }],
+    dims: 4,
+  });
+  const ref = (id: string): ConnectorRef => ({ externalId: id, contentHash: "h", cursor: id });
+  const source = (
+    listing: ConnectorListing<ConnectorRef>,
+    capabilities = { incremental: true, canBeComplete: true },
+  ) => {
+    const connector = {
+      surface: "mem",
+      capabilities,
+      hashRule: fieldsV1,
+      cursorOf: (r: ConnectorRef) => r.cursor,
+      list: async () => listing,
+      fetch: async () => {
+        throw new Error("not fetched");
+      },
+    } as unknown as Connector;
+    // Nothing here reads, writes or chunks: listingSeen only lists.
+    const unused = {} as never;
+    const o: GraphSourceOptions = {
+      spec,
+      unit: unused,
+      connector,
+      mapping: unused,
+      job: "j",
+      actor: "test",
+      chunker: unused,
+      sql: {} as Sql,
+    };
+    return graphPullSource(o);
+  };
+
+  test("listed is the refs' ids plus present, never present alone", async () => {
+    const s = source({ refs: [ref("a")], present: new Set(["b"]), complete: true });
+    await s.list(undefined);
+    expect([...s.listingSeen({ backfill: false }).listed].sort()).toEqual(["a", "b"]);
+  });
+
+  test("complete only from no cursor of an incremental connector that can be complete", async () => {
+    const full = { refs: [ref("a")], complete: true as const };
+    const s = source(full);
+    await s.list("a");
+    expect(s.listingSeen({ backfill: false }).complete).toBe(false);
+    await s.list(undefined);
+    expect(s.listingSeen({ backfill: false }).complete).toBe(true);
+    expect(s.listingSeen({ backfill: true }).complete).toBe(false);
+    const never = source(full, { incremental: false, canBeComplete: false });
+    await never.list(undefined);
+    expect(never.listingSeen({ backfill: false }).complete).toBe(false);
+    const sweep = source(full, { incremental: false, canBeComplete: true });
+    await sweep.list("a");
+    expect(sweep.listingSeen({ backfill: false }).complete).toBe(true);
   });
 });

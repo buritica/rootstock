@@ -5,7 +5,7 @@
  * day-one checklist (docs/target.md §9) runs against it in CI.
  */
 import type { McpServer } from "@modelcontextprotocol/server";
-import type { Transactor, TxSql } from "../../src/db/index.ts";
+import type { Transactor } from "../../src/db/index.ts";
 import { type EmbedSlice, embedSlice } from "../../src/embed/index.ts";
 import {
   defaultEmbedTable,
@@ -22,7 +22,7 @@ import { hashEmbedder } from "../../src/graph/testing.ts";
 import { acquireRunLock, type LockSession, lockSlice } from "../../src/lock/index.ts";
 import { type CursorTable, cursorTable } from "../../src/queue/index.ts";
 import { trusted } from "../../src/retrieval/index.ts";
-import { type PullReport, runPull } from "../../src/runner/index.ts";
+import type { PullReport } from "../../src/runner/index.ts";
 import {
   proportionalBrake,
   type QuarantineTable,
@@ -34,11 +34,12 @@ import {
   type ArchivalPolicy,
   type Connector,
   contentHashOf,
-  graphPullSource,
+  fieldsV1,
+  graphLoader,
   type Mapping,
   type PushDoor,
   type ReconcileOutcome,
-  reconcileListing,
+  runConnector,
 } from "../../src/source/index.ts";
 import {
   answerContract,
@@ -238,7 +239,9 @@ const noteRecord = (n: Note) => {
 export function notesConnector(store: () => readonly Note[] = () => NOTES): Connector {
   return {
     surface: "notes",
-    capabilities: { incremental: false, completeListing: true },
+    capabilities: { incremental: false, canBeComplete: true },
+    hashRule: fieldsV1,
+    cursorOf: () => null,
     async list() {
       return {
         refs: store().map((n) => ({
@@ -246,12 +249,13 @@ export function notesConnector(store: () => readonly Note[] = () => NOTES): Conn
           contentHash: noteRecord(n).contentHash,
           cursor: null,
         })),
+        complete: true,
       };
     },
     async fetch(ref) {
       const n = store().find((x) => x.id === ref.externalId);
       if (!n) throw new Error(`gone: ${ref.externalId}`);
-      return noteRecord(n);
+      return { ...noteRecord(n), externalId: ref.externalId };
     },
   };
 }
@@ -275,48 +279,43 @@ export async function syncNotes(
   let reconcile: ReconcileOutcome | null = null;
   try {
     lock.startKeepalive();
-    const w = unit(c);
-    const source = graphPullSource({
-      spec: c.spec,
-      unit: w,
-      connector: notesConnector(store),
-      mapping: mapNote,
-      job: "notes-sync",
-      actor: ACTOR,
-      chunker,
-      sql: tx.sql,
-    });
-    const report = await runPull(
+    const connector = notesConnector(store);
+    const report = await runConnector(
       {
+        job: "notes-sync",
+        mode: "incremental",
+        connector,
+        // The connector's own hash rule: the host refuses a loader with another.
+        loader: graphLoader({
+          ...c,
+          unit: unit(c),
+          mapping: mapNote,
+          surface: connector.surface,
+          hashRule: connector.hashRule,
+          actor: ACTOR,
+          chunker,
+          sql: tx.sql,
+          tx,
+        }),
+        policy: { archival: archivalPolicy(c), allowAllVanished: true },
         tx,
         runs: c.runs,
         quarantine: c.quarantine,
         cursors: c.cursors,
-        source,
-        mode: "incremental",
         lock,
         batchSize: 25,
         fetchConcurrency: 4,
-        beforeSettle: async (ctx) => {
-          await tx.begin(async (t: TxSql) => {
-            reconcile = await reconcileListing(t, {
-              spec: c.spec,
-              unit: w,
-              actor: ACTOR,
-              surface: "notes",
-              ...source.listingSeen(ctx),
-              declaredEmpty: false,
-              nowMs: Date.now(),
-              policy: archivalPolicy(c),
-            });
-            await ctx.ensureExclusive();
-          });
-          // On the run row, so a refused pass is visible and alertable.
-          const r = reconcile;
-          if (r && "refused" in r) ctx.count(`archive_refused_${r.refused}`);
-          else if (r) {
-            for (const [k, n] of Object.entries(r)) if (n > 0) ctx.count(k, n);
-          }
+        // On the run row, so a refused pass is visible and alertable.
+        onDecision: (d, applied, ctx) => {
+          if (d.refused) ctx.count(`archive_refused_${d.refused.reason}`);
+          reconcile = d.refused
+            ? {
+                refused: d.refused.reason === "brake" ? "brake" : "empty",
+                planned: d.planned,
+                held: d.held,
+              }
+            : (applied ?? { archived: 0, parked: 0, unparked: 0 });
+          for (const [k, n] of Object.entries(applied ?? {})) if (n > 0) ctx.count(k, n);
         },
       },
       { runs: deps },

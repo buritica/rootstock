@@ -33,6 +33,7 @@ import {
 import {
   type Connector,
   contentHashOf,
+  fieldsV1,
   graphPullSource,
   type Mapping,
   type SourceRecord,
@@ -172,7 +173,9 @@ export function talkRecord(d: TalkDocument): SourceRecord {
 export function talksConnector(store: () => readonly TalkDocument[] = () => TALKS): Connector {
   return {
     surface: "video",
-    capabilities: { incremental: false, completeListing: true },
+    capabilities: { incremental: false, canBeComplete: true },
+    hashRule: fieldsV1,
+    cursorOf: () => null,
     async list() {
       return {
         refs: store().map((d) => ({
@@ -180,12 +183,13 @@ export function talksConnector(store: () => readonly TalkDocument[] = () => TALK
           contentHash: talkRecord(d).contentHash,
           cursor: null,
         })),
+        complete: true,
       };
     },
     async fetch(ref) {
       const d = store().find((x) => x.id === ref.externalId);
       if (!d) throw new Error(`gone: ${ref.externalId}`);
-      return talkRecord(d);
+      return { ...talkRecord(d), externalId: ref.externalId };
     },
   };
 }

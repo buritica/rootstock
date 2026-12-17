@@ -10,13 +10,14 @@
  * unchanged hash, write through the write unit, chunk in the same
  * savepoint. `receivePush` and `reconcileListing` are the push door a holder
  * that reads a source the app cannot reach (a person's machine) uses. Both
- * doors share one listing-safety rule, `decideArchival`.
+ * doors share one listing-safety rule, `decideArchival`; `runConnector`
+ * (host.ts) runs a connector into a loader with that rule built in.
  */
-import { connectionLost, pgCode, type Sql, type TxSql } from "../db/index.ts";
+import { connectionLost, pgCode, type Sql, type Transactor, type TxSql } from "../db/index.ts";
 import type { Chunker } from "../graph/chunkers.ts";
 import { type ChunkExtras, writeChunks } from "../graph/chunks.ts";
 import { type GraphSpec, graphSpec, table } from "../graph/schema.ts";
-import { iso, stableJson } from "../graph/sql.ts";
+import { iso } from "../graph/sql.ts";
 import {
   type EntityKey,
   WriteContentionError,
@@ -24,43 +25,68 @@ import {
   WriteRefusedError,
   type WriteUnit,
 } from "../graph/write.ts";
-import { sha256Hex } from "../hash/index.ts";
-import type { PullListing, PullRef, PullSource } from "../runner/index.ts";
+import type { PullSource } from "../runner/index.ts";
+import {
+  type ArchivalDecision,
+  type ArchivalPolicy,
+  decideArchival,
+  type ReconcileCounts,
+} from "./archival.ts";
+import {
+  type ApplyDecision,
+  type Connector,
+  type ConnectorRef,
+  fieldsV1,
+  type HashRule,
+  type Loader,
+  type SourceDoc,
+} from "./connector.ts";
+import { contentHashOf, type SourceRecord } from "./record.ts";
 
-/**
- * One record as a connector delivers it. `contentHash` is `contentHashOf` over
- * everything the mapping may read (title, body, url, meta), so a change to
- * any of them is a change, never a skip.
- */
-export interface SourceRecord {
-  readonly nativeId: string;
-  readonly contentHash: string;
-  readonly title: string;
-  readonly body: string;
-  readonly url: string | null;
-  /** The source's own last-modified, ISO-8601, when it reports one. */
-  readonly updatedAt: string | null;
-  /** Structured fields the mapping may read (owner, labels). Never text to search. */
-  readonly meta: Readonly<Record<string, unknown>>;
-}
-
-export interface ConnectorRef extends PullRef {
-  /** The cursor once a batch ending in this ref commits (see `PullSource.cursorOf`). */
-  readonly cursor: unknown;
-}
-
-export interface Connector {
-  /** The surface every record of this connector carries. */
-  readonly surface: string;
-  readonly capabilities: {
-    /** `list` honours a stored cursor and returns only what changed. */
-    readonly incremental: boolean;
-    /** A listing from no cursor is the whole source, so absence means removal. */
-    readonly completeListing: boolean;
-  };
-  list(cursor: unknown): Promise<PullListing<ConnectorRef>>;
-  fetch: (ref: ConnectorRef) => Promise<SourceRecord>;
-}
+export {
+  type ArchivalDecision,
+  type ArchivalPolicy,
+  decideArchival,
+  type HeldRef,
+  type ReconcileCounts,
+} from "./archival.ts";
+export {
+  type ApplyDecision,
+  type BatchHandle,
+  bodySha256V1,
+  type Connector,
+  type ConnectorListing,
+  type ConnectorRef,
+  decideListing,
+  FAILURE_KINDS,
+  type FailureKind,
+  fieldsV1,
+  type HashRule,
+  type ListingDecision,
+  type ListingPolicy,
+  type ListMode,
+  type Loader,
+  type LoaderRun,
+  type LoaderSession,
+  type OutageBreaker,
+  type OutageBreakerOptions,
+  type OutageState,
+  opaque,
+  outageBreaker,
+  type RefusalReason,
+  type SourceDoc,
+  type WeightedHeld,
+} from "./connector.ts";
+export {
+  type ConnectorPlan,
+  type ConnectorReport,
+  type ConnectorRunArgs,
+  ListingRefusedError,
+  OutageStoppedError,
+  planConnector,
+  runConnector,
+} from "./host.ts";
+export { contentHashOf, type HashedFields, type SourceRecord } from "./record.ts";
 
 export interface Mapped {
   readonly ops: readonly WriteOp[];
@@ -89,102 +115,161 @@ export interface GraphSourceOptions {
   readonly sql: Sql;
 }
 
-type Doc = SourceRecord & { externalId: string };
-
-/** What `contentHashOf` covers: every field a mapping may read. */
-export interface HashedFields {
-  readonly title?: string | null;
-  readonly body: string;
-  readonly url?: string | null;
-  readonly updatedAt?: string | null;
-  readonly meta?: Readonly<Record<string, unknown>>;
-}
-
-/**
- * The hash a holder or connector computes over a record: sha256, lowercase
- * hex, of the UTF-8 bytes of `JSON.stringify` over
- * `{body, meta, title, updatedAt, url}` with every object's keys sorted by
- * code unit (a missing title, url or updatedAt is null, a missing meta is
- * `{}`). Both doors skip on it and refuse a record whose hash does not
- * match, so it covers everything a mapping may read.
- */
-export function contentHashOf(r: HashedFields): string {
-  return sha256Hex(
-    stableJson({
-      title: r.title ?? null,
-      body: r.body,
-      url: r.url ?? null,
-      updatedAt: r.updatedAt ?? null,
-      meta: r.meta ?? {},
-    }),
-  );
-}
-
 /** What the last listing of a run saw, for `reconcileListing`. */
 export interface ListingSeen {
   readonly listed: ReadonlySet<string>;
   /**
-   * True only when the connector declares complete listings, the listing
-   * started from no cursor (or the connector is not incremental), nothing was
-   * excluded, and the run was no backfill: then absence means removal.
+   * True only when the listing said it is complete (`ConnectorListing.complete`)
+   * and the run was no backfill: then absence means removal.
    */
   readonly complete: boolean;
 }
 
-export interface GraphPullSource extends PullSource<ConnectorRef, Doc, unknown> {
-  /** The ids the run's listing returned and whether absence from it means removal. */
+export interface GraphPullSource extends PullSource<ConnectorRef, SourceDoc, unknown> {
+  /** The ids the run's listing showed and whether absence from it means removal. */
   listingSeen(ctx: { readonly backfill: boolean }): ListingSeen;
 }
 
-/** A connector plus a mapping as the pull runner's source. */
+/**
+ * A connector plus a mapping as the pull runner's source, for a caller that
+ * runs `runPull` itself. With `runConnector` instead, the app passes the
+ * connector's `hashRule` to `graphLoader` (the host refuses a loader whose
+ * rule differs) and gets the same writes with listing safety built in.
+ */
 export function graphPullSource(o: GraphSourceOptions): GraphPullSource {
-  const spec = graphSpec(o.spec);
-  let seen: { cursor: unknown; ids: Set<string>; excluded: number } | null = null;
+  const loader = graphLoader({
+    ...o,
+    surface: o.connector.surface,
+    hashRule: o.connector.hashRule,
+  });
+  const session = loader.open({
+    job: o.job,
+    runId: "",
+    mode: "",
+    listMode: "incremental",
+    listing: null,
+  });
+  let seen: { present: ReadonlySet<string>; complete: boolean } | null = null;
   return {
     job: o.job,
-    cursorOf: (ref) => ref.cursor,
+    cursorOf: (ref) => o.connector.cursorOf(ref),
     async list(cursor) {
       seen = null;
-      const listing = await o.connector.list(cursor ?? null);
+      const listing = await o.connector.list(cursor, "incremental");
+      // Present is the refs' ids plus `listing.present` (ids not in refs).
+      const present = new Set(listing.refs.map((r) => r.externalId));
+      for (const id of listing.present ?? []) present.add(id);
+      const caps = o.connector.capabilities;
       seen = {
-        cursor: cursor ?? null,
-        ids: new Set(listing.refs.map((r) => r.externalId)),
-        excluded: (listing.excluded ?? []).reduce((n, e) => n + e.count, 0),
+        present,
+        // As before the host: a listing from a cursor of an incremental
+        // connector, or one that can never be complete, is not complete.
+        complete:
+          listing.complete === true &&
+          caps.canBeComplete &&
+          (cursor === null || cursor === undefined || !caps.incremental),
       };
       return listing;
     },
+    // Public: a caller running runPull itself reads it (nothing in rootstock does).
     listingSeen(ctx) {
       if (!seen) return { listed: new Set(), complete: false };
-      const caps = o.connector.capabilities;
-      return {
-        listed: seen.ids,
-        complete:
-          caps.completeListing &&
-          (seen.cursor === null || !caps.incremental) &&
-          seen.excluded === 0 &&
-          !ctx.backfill,
-      };
+      return { listed: seen.present, complete: seen.complete && !ctx.backfill };
     },
-    fetch: async (ref) => {
-      const record = await o.connector.fetch(ref);
-      return { ...record, externalId: record.nativeId };
+    fetch: (ref) => o.connector.fetch(ref),
+    existing: (ids) => session.existing(ids),
+    load: (native, doc, ctx, sql) => session.load(doc, ctx, { sql, native }),
+  };
+}
+
+export interface GraphLoaderOptions {
+  readonly spec: GraphSpec;
+  readonly unit: WriteUnit;
+  readonly mapping: Mapping;
+  /**
+   * The refs' surface. `held` answers every live ref of it, so give each
+   * instance (each job) its own, such as `notion:<data source>`: two
+   * instances on one surface read each other's records as absent.
+   */
+  readonly surface: string;
+  /** Who the write unit records as the writer. */
+  readonly actor: string;
+  readonly chunker: Chunker;
+  /** The autocommit client the stored-hash and held reads use. */
+  readonly sql: Sql;
+  /**
+   * Opens listing safety's write transaction. Absent: the loader has no
+   * `applyArchival`, so the host refuses a listing policy up front.
+   */
+  readonly tx?: Pick<Transactor, "begin">;
+  /**
+   * The rule each doc's hash is checked by before it is written, and the
+   * loader's `hashRule` (the host refuses a connector with another). Default
+   * `fieldsV1`; pass the connector's own.
+   */
+  readonly hashRule?: HashRule;
+}
+
+/**
+ * rootstock's target-table loader: a `SourceDoc` through the app's mapping
+ * into the write unit, chunked in the same savepoint; `held` and
+ * `applyArchival` (only with `tx`) read and write the surface's refs.
+ *
+ * It reads and writes by native id while the runner and listing safety key
+ * on external ids, so a doc's `externalId` must equal its `nativeId`; a doc
+ * whose two differ is refused (its load throws, which quarantines it).
+ */
+export function graphLoader(o: GraphLoaderOptions): Loader<SourceDoc> {
+  const spec = graphSpec(o.spec);
+  const rule = o.hashRule ?? fieldsV1;
+  const tx = o.tx;
+  return {
+    surface: o.surface,
+    commit: "batch",
+    hashRule: rule,
+    open: () => ({
+      existing: (ids) => storedHashes(o.sql, spec, o.surface, ids),
+      async load(doc, _ctx, h) {
+        if (doc.externalId !== doc.nativeId) {
+          throw new Error(
+            `record ${doc.nativeId}: externalId ${doc.externalId} differs from nativeId; graphLoader needs them equal`,
+          );
+        }
+        if (rule.verify !== undefined && !rule.verify(doc)) {
+          throw new Error(
+            `record ${doc.nativeId}: content hash does not match the record (${rule.name})`,
+          );
+        }
+        await loadRecord(h.sql, o, doc);
+      },
+    }),
+    async held() {
+      return heldRefs(o.sql, spec, o.surface);
     },
-    existing: (ids) => storedHashes(o.sql, spec, o.connector.surface, ids),
-    async load(_native, doc, _ctx, tx) {
-      await loadRecord(tx, { ...o, surface: o.connector.surface }, doc);
-    },
+    ...(tx === undefined
+      ? {}
+      : {
+          async applyArchival(d: ApplyDecision, ctx: { ensureExclusive(): Promise<void> }) {
+            return tx.begin(async (t: TxSql) => {
+              const counts = await applyDecision(
+                t,
+                { ...o, spec },
+                { kind: "apply", park: d.park, unpark: d.unpark, archive: d.archive },
+                d.gone,
+              );
+              await ctx.ensureExclusive();
+              return counts;
+            });
+          },
+        }),
   };
 }
 
 async function loadRecord(
   tx: TxSql,
-  o: Omit<GraphSourceOptions, "connector" | "job" | "sql"> & { readonly surface: string },
+  o: Pick<GraphLoaderOptions, "spec" | "unit" | "mapping" | "actor" | "chunker" | "surface">,
   record: SourceRecord,
-  hashChecked = false,
 ): Promise<void> {
-  if (!hashChecked && contentHashOf(record) !== record.contentHash) {
-    throw new Error(`record ${record.nativeId}: content hash does not match its fields`);
-  }
   const mapped = o.mapping(record);
   const owns = mapped.ops.some(
     (op) =>
@@ -286,85 +371,6 @@ async function storedHashes(
 // Listing safety: one rule for both doors.
 // ---------------------------------------------------------------------------
 
-export interface ArchivalPolicy {
-  /** Absent for this long before archive; 0 archives at once. */
-  readonly graceMs: number;
-  /** The proportional brake: true refuses (pass `proportionalBrake(...).judge(...).wouldRefuse`). */
-  readonly wouldRefuse: (a: { planned: number; held: number }) => boolean;
-}
-
-export interface HeldRef {
-  readonly nativeId: string;
-  readonly missingSince: string | null;
-}
-
-export type ArchivalDecision =
-  | {
-      readonly kind: "refused";
-      readonly reason: "incomplete" | "empty" | "brake";
-      readonly planned: number;
-      readonly held: number;
-    }
-  | {
-      readonly kind: "apply";
-      readonly park: readonly string[];
-      readonly unpark: readonly string[];
-      readonly archive: readonly string[];
-    };
-
-/**
- * What a listing may remove. A listing that is not complete removes
- * nothing; an empty one is refused unless declared empty; a pass that would
- * archive more than the brake allows is refused whole, never narrowed. A
- * record absent for less than `graceMs` is parked (it may come back under
- * the same id), and unparked when listed again. Pure.
- */
-export function decideArchival(
-  held: readonly HeldRef[],
-  listed: ReadonlySet<string>,
-  a: {
-    readonly complete: boolean;
-    readonly declaredEmpty: boolean;
-    readonly nowMs: number;
-    readonly policy: ArchivalPolicy;
-  },
-): ArchivalDecision {
-  if (!Number.isFinite(a.policy.graceMs) || a.policy.graceMs < 0) {
-    throw new Error(`archival: graceMs must be a finite number >= 0, got ${a.policy.graceMs}`);
-  }
-  if (!Number.isFinite(a.nowMs)) throw new Error(`archival: nowMs must be finite, got ${a.nowMs}`);
-  const absent = held.filter((h) => !listed.has(h.nativeId));
-  if (!a.complete)
-    return { kind: "refused", reason: "incomplete", planned: absent.length, held: held.length };
-  if (listed.size === 0 && held.length > 0 && !a.declaredEmpty) {
-    return { kind: "refused", reason: "empty", planned: absent.length, held: held.length };
-  }
-  const park: string[] = [];
-  const unpark: string[] = [];
-  const archive: string[] = [];
-  for (const h of held) {
-    if (listed.has(h.nativeId)) {
-      if (h.missingSince !== null) unpark.push(h.nativeId);
-    } else if (a.policy.graceMs === 0) {
-      archive.push(h.nativeId);
-    } else if (h.missingSince === null) {
-      park.push(h.nativeId);
-    } else if (a.nowMs - Date.parse(h.missingSince) >= a.policy.graceMs) {
-      archive.push(h.nativeId);
-    }
-  }
-  if (archive.length > 0 && a.policy.wouldRefuse({ planned: archive.length, held: held.length })) {
-    return { kind: "refused", reason: "brake", planned: archive.length, held: held.length };
-  }
-  return { kind: "apply", park, unpark, archive };
-}
-
-export interface ReconcileCounts {
-  readonly archived: number;
-  readonly parked: number;
-  readonly unparked: number;
-}
-
 /** A reconcile pass: what it applied, or why it refused the whole pass. */
 export type ReconcileOutcome =
   | ReconcileCounts
@@ -390,20 +396,44 @@ export async function reconcileListing(
   },
 ): Promise<ReconcileOutcome> {
   const spec = graphSpec(o.spec);
-  const S = table(spec, "surface_refs");
-  const E = table(spec, "entities");
-  const held = await tx.unsafe<{ native_id: string; missing_since: string | null }>(
-    `SELECT native_id, ${iso("missing_since")} AS missing_since
-       FROM ${S} WHERE surface = $1 AND archived_at IS NULL ORDER BY native_id`,
-    [o.surface],
-  );
-  const decision = decideArchival(
-    held.map((h) => ({ nativeId: h.native_id, missingSince: h.missing_since })),
-    o.listed,
-    o,
-  );
+  const decision = decideArchival(await heldRefs(tx, spec, o.surface), o.listed, o);
   if (decision.kind === "refused")
     return { refused: decision.reason, planned: decision.planned, held: decision.held };
+  return applyDecision(tx, { ...o, spec }, decision);
+}
+
+/** The surface's live refs, by native id. */
+async function heldRefs(
+  sql: Sql,
+  spec: GraphSpec,
+  surface: string,
+): Promise<{ nativeId: string; missingSince: string | null }[]> {
+  const rows = await sql.unsafe<{ native_id: string; missing_since: string | null }>(
+    `SELECT native_id, ${iso("missing_since")} AS missing_since
+       FROM ${table(spec, "surface_refs")} WHERE surface = $1 AND archived_at IS NULL ORDER BY native_id`,
+    [surface],
+  );
+  return rows.map((h) => ({ nativeId: h.native_id, missingSince: h.missing_since }));
+}
+
+/**
+ * Writes an apply decision: park, unpark, then archive refs and the entities
+ * they alone held. `gone`: held ids the source reported gone, archived too
+ * with their own reason.
+ */
+async function applyDecision(
+  tx: TxSql,
+  o: {
+    readonly spec: GraphSpec;
+    readonly unit: WriteUnit;
+    readonly actor: string;
+    readonly surface: string;
+  },
+  decision: Extract<ArchivalDecision, { kind: "apply" }>,
+  gone: readonly string[] = [],
+): Promise<ReconcileCounts> {
+  const S = table(o.spec, "surface_refs");
+  const E = table(o.spec, "entities");
   const stamp = async (ids: readonly string[], value: "now()" | "NULL") => {
     if (ids.length === 0) return;
     await tx.unsafe(
@@ -414,7 +444,9 @@ export async function reconcileListing(
   };
   await stamp(decision.park, "now()");
   await stamp(decision.unpark, "NULL");
-  if (decision.archive.length > 0) {
+  const goneSet = new Set(gone);
+  const archive = [...new Set([...decision.archive, ...gone])];
+  if (archive.length > 0) {
     // One read, one write-unit call for the whole pass. Whether the ref was
     // the entity's only one is decided by the unit under the entity's lock
     // (`unlessActiveRefs`), after this call's own ref archives; the id keeps
@@ -425,13 +457,15 @@ export async function reconcileListing(
         WHERE r.surface = $1 AND r.archived_at IS NULL
           AND r.native_id IN (SELECT jsonb_array_elements_text($2::text::jsonb))
         ORDER BY r.native_id`,
-      [o.surface, JSON.stringify(decision.archive)],
+      [o.surface, JSON.stringify(archive)],
     );
     const ops: WriteOp[] = refs.map((ref) => ({
       op: "archiveRef",
       surface: o.surface,
       nativeId: ref.native_id,
-      reason: "absent from the listing",
+      reason: goneSet.has(ref.native_id)
+        ? "the source reported it gone"
+        : "absent from the listing",
     }));
     // After every ref of the pass is archived, so an entity with two dropped
     // refs is seen with neither.
@@ -451,7 +485,7 @@ export async function reconcileListing(
     await o.unit.apply(tx, o.actor, ops);
   }
   return {
-    archived: decision.archive.length,
+    archived: archive.length,
     parked: decision.park.length,
     unparked: decision.unpark.length,
   };
@@ -608,7 +642,7 @@ export async function receivePush(
       };
       try {
         // The hash was checked over the fields as pushed, before defaults.
-        await tx.savepoint((sp) => loadRecord(sp, door, record, true));
+        await tx.savepoint((sp) => loadRecord(sp, door, record));
         results[at] = { id: r.id, status: "indexed" };
       } catch (err) {
         const v = verdictOf(err);
