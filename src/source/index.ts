@@ -80,6 +80,8 @@ export {
   type ConnectorPlan,
   type ConnectorReport,
   type ConnectorRunArgs,
+  ListingRefusedError,
+  OutageStoppedError,
   planConnector,
   runConnector,
 } from "./host.ts";
@@ -133,7 +135,11 @@ export interface GraphPullSource extends PullSource<ConnectorRef, SourceDoc, unk
  * writes with listing safety built in.
  */
 export function graphPullSource(o: GraphSourceOptions): GraphPullSource {
-  const loader = graphLoader({ ...o, surface: o.connector.surface });
+  const loader = graphLoader({
+    ...o,
+    surface: o.connector.surface,
+    hashRule: o.connector.hashRule,
+  });
   const session = loader.open({
     job: o.job,
     runId: "",
@@ -154,6 +160,7 @@ export function graphPullSource(o: GraphSourceOptions): GraphPullSource {
       };
       return listing;
     },
+    // Public: a caller running runPull itself reads it (nothing in rootstock does).
     listingSeen(ctx) {
       if (!seen) return { listed: new Set(), complete: false };
       return { listed: seen.present, complete: seen.complete && !ctx.backfill };

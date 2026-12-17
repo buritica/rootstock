@@ -315,6 +315,17 @@ describe("runConnector", () => {
     const r = await run(env, vague);
     expect(r.failure?.kind).toBe("list");
   });
+
+  test("a complete listing from a connector that says it can't be complete fails the run", async () => {
+    const env = await fresh();
+    const { connector } = world({ a: "1" });
+    const r = await run(env, {
+      ...connector,
+      capabilities: { incremental: true, canBeComplete: false },
+    });
+    expect(r.failure?.kind).toBe("list");
+    expect(String((r.failure as { error?: unknown }).error)).toContain("canBeComplete");
+  });
 });
 
 describe("planConnector", () => {

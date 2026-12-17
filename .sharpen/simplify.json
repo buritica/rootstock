@@ -50,6 +50,16 @@
       "metric": "loc_per_file",
       "path": "CHANGELOG.md",
       "reason": "The release log grows by one section per version by design (AGENTS.md, Docs discipline: every bump carries a section, which becomes the tag message and release text); splitting it by year would break the links and the release tooling that read one file."
+    },
+    {
+      "metric": "any_unknown",
+      "path": "src/source/connector.ts",
+      "reason": "The connector contract carries opaque values as unknown on purpose: a cursor (as PullSource.cursorOf does), a caught error for classify/describe, and planLoad's answer, which mirrors PullSource.planLoad's Promise<unknown> in the runner contract."
+    },
+    {
+      "metric": "any_unknown",
+      "path": "src/source/host.ts",
+      "reason": "checkListingFacts validates a connector's runtime answer, which is unknown until checked (narrowed with typeof/in, no casts); onFetchError, classifyOf and the input-error helper carry a caught or bad value as it came, which TypeScript types as unknown."
     }
   ]
 }

@@ -136,16 +136,24 @@ const bad = (field: string, what: string, value: unknown) =>
     `runConnector(): ${field} ${what} — got ${String(value)}`,
   );
 
-function checkListingFacts(l: ConnectorListing<PullRef>): void {
-  const c = l?.complete as unknown;
+function checkListingFacts(
+  l: ConnectorListing<PullRef>,
+  capabilities: Connector<PullRef, PullDoc>["capabilities"],
+): void {
+  const c: unknown = l?.complete;
   const ok =
     c === true ||
     (typeof c === "object" &&
       c !== null &&
-      (c as { complete?: unknown }).complete === false &&
-      typeof (c as { reason?: unknown }).reason === "string" &&
-      (c as { reason: string }).reason !== "");
+      "complete" in c &&
+      c.complete === false &&
+      "reason" in c &&
+      typeof c.reason === "string" &&
+      c.reason !== "");
   if (!ok) throw bad("connector.list", "must say complete: true | { complete: false, reason }", c);
+  if (c === true && capabilities.canBeComplete === false) {
+    throw bad("connector.list", "said complete: true, but capabilities.canBeComplete is false", c);
+  }
   if (l.present !== undefined && !(l.present instanceof Set)) {
     throw bad("connector.list", "present must be a Set when given", l.present);
   }
@@ -170,8 +178,6 @@ function classifyOf<Ref extends PullRef, Doc extends PullDoc>(
     }
   };
 }
-
-type Redriven<Ref> = Ref & { readonly __redriven?: true };
 
 /**
  * Runs a connector into a loader (design rev 1 §3.5). Per batch the runner
@@ -240,14 +246,14 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
   let decision: ListingDecision | undefined;
   let applied: ReconcileCounts | undefined;
 
-  const source: PullSource<Redriven<Ref>, Doc, N> = {
+  const source: PullSource<Ref, Doc, N> = {
     job: a.job,
     // A sweep never moves the cursor; a re-driven ref sits outside the listing's order.
     cursorOf: (ref) =>
       listMode === "sweep" || redriven.has(ref.externalId) ? undefined : connector.cursorOf(ref),
     async list(cursor) {
       const got = await connector.list(listMode === "sweep" ? undefined : cursor, listMode);
-      checkListingFacts(got);
+      checkListingFacts(got, connector.capabilities);
       listing = got;
       let refs: readonly Ref[] = got.refs;
       if (redriveMax > 0) {
@@ -306,7 +312,7 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
             });
           },
         }),
-  } as PullSource<Redriven<Ref>, Doc, N>;
+  } as PullSource<Ref, Doc, N>;
 
   const settle = (committed: boolean): void => {
     const ids = [...new Set(inFlight)];
@@ -314,7 +320,7 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
     session.settled?.({ committed, ids });
   };
 
-  const report = await runPull<Redriven<Ref>, Doc, N>(
+  const report = await runPull<Ref, Doc, N>(
     {
       tx: a.tx,
       runs: a.runs,
@@ -436,7 +442,7 @@ export async function planConnector<Ref extends PullRef, Doc extends PullDoc, N>
       cursorOf: (ref) => (listMode === "sweep" ? undefined : a.connector.cursorOf(ref)),
       async list(cursor) {
         const got = await a.connector.list(listMode === "sweep" ? undefined : cursor, listMode);
-        checkListingFacts(got);
+        checkListingFacts(got, a.connector.capabilities);
         listing = got;
         return got;
       },

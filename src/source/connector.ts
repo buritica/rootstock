@@ -117,7 +117,11 @@ export interface Connector<
 > {
   /** The surface every record of this connector carries. */
   readonly surface: string;
-  /** Static promises: `list` honours a cursor; a listing can ever be complete. */
+  /**
+   * Static promises: `list` honours a cursor; a listing can ever be complete.
+   * The host refuses `complete: true` from a connector that can't be complete.
+   */
+  // ponytail: incremental is declared, not read; the host reads it when it picks a list mode by capability
   readonly capabilities: { readonly incremental: boolean; readonly canBeComplete: boolean };
   readonly hashRule: HashRule;
   /**
