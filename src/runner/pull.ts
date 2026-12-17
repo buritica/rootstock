@@ -549,7 +549,8 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
   // Ids quarantined by an earlier batch of this run: a later unchanged
   // sighting (a stale listing hash, say) must not resolve that fresh failure.
   const quarantinedThisRun = new Set<string>();
-  // The job's pending ids, read once: step 3 asks only about ids that can resolve.
+  // The job's pending ids, read once (precondition in resolve.ts): step 3 skips
+  // the query when no candidate is pending or quarantined earlier in the run.
   const pending = refs.length > 0 ? await readPending(tx.sql, args.quarantine, source.job) : null;
 
   // P7
@@ -758,7 +759,6 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
     }
     for (const id of batchProcessed) processed.add(id);
     for (const id of quarantinedHere) quarantinedThisRun.add(id);
-    for (const id of [...resolvedHere.written, ...resolvedHere.unchanged]) pending?.delete(id);
     b.resolved = resolvedHere.written.length + resolvedHere.unchanged.length;
     counts.resolved += b.resolved;
     counts.fetched += b.fetched;

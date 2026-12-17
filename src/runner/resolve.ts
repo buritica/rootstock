@@ -9,16 +9,23 @@ import {
 /** Pending quarantine rows a batch resolved, by cause. */
 export interface Resolved {
   /** Loaded by the batch. */
-  written: string[];
+  readonly written: readonly string[];
   /** Found matching what is stored (skipped, repointed, or equal after the fetch). */
-  unchanged: string[];
+  readonly unchanged: readonly string[];
 }
 
 /**
  * The job's pending quarantine ids, read once before a run's first batch.
- * The lock holder is the only writer of the job's rows, so the set stays
- * true for the run once each batch's own quarantines are added. Null when
- * the read fails: the run then asks the database per batch instead.
+ * Precondition: while the run holds its lock, only the run writes the job's
+ * quarantine rows. Inside rootstock that holds (runPull's put is the only
+ * writer), but `quarantine`/`quarantineSafe` take no lock. A row another
+ * writer adds after this read is not resolved by this run, even when a batch
+ * writes its id or finds it unchanged; it resolves on a later run that lists
+ * the id again (with a cursor source, only once the id changes). The same race
+ * exists without this read, after a batch's step 3: the read widens it from
+ * the batch to the run. Each batch's own quarantines are added separately
+ * (`quarantinedThisRun`). Reads every pending row of the job, reason text
+ * included. Null when the read fails: the run then asks per batch instead.
  */
 export async function readPending(
   sql: Sql,
@@ -63,12 +70,13 @@ export async function resolvePending(
   runs: Pick<RunsDeps, "onEvent">,
   c: { writtenIds: ReadonlySet<string>; candidates: readonly string[] },
 ): Promise<Resolved> {
-  const out: Resolved = { written: [], unchanged: [] };
   const ids = (await pendingQuarantine(sql, table, { job, externalIds: c.candidates })).map(
     (p) => p.externalId,
   );
-  if (ids.length === 0) return out;
+  if (ids.length === 0) return { written: [], unchanged: [] };
   await resolveQuarantine(sql, table, { job, externalIds: ids }, runs);
-  for (const id of ids) (c.writtenIds.has(id) ? out.written : out.unchanged).push(id);
-  return out;
+  return {
+    written: ids.filter((id) => c.writtenIds.has(id)),
+    unchanged: ids.filter((id) => !c.writtenIds.has(id)),
+  };
 }
