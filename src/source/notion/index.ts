@@ -17,6 +17,7 @@ export {
   type NotionClientOptions,
   NotionNotFoundError,
   type NotionWording,
+  TRANSCRIPT_OMITTED_MARKER,
   unsupportedMarker,
 } from "./client.ts";
 export {

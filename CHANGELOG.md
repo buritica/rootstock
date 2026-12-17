@@ -7,7 +7,7 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
-- `source/notion`: `blocks.transcripts: "skip"` leaves a Notion AI meeting's raw transcript container unread (no request, no `Transcript` heading) and keeps its notes, when the `transcription` block names that container (otherwise it is read, unlabelled, as before); a visible-omissions body gets one marker with the new `NotionOmission` reason `"transcript"`. Default `"read"`, so nothing changes for a caller that leaves it out. **Breaking (types only):** an exhaustive `switch` over `NotionOmission` needs a `"transcript"` case.
+- `source/notion`: `blocks.transcripts: "skip"` leaves a Notion AI meeting's raw transcript container unread (no request, no `Transcript` heading) and keeps its notes, when the `transcription` block names that container (otherwise it is read, unlabelled, as before); a visible-omissions body gets one `TRANSCRIPT_OMITTED_MARKER` line (`_[meeting transcript not read]_`, new export) with the new `NotionOmission` reason `"transcript"`. Turning it on changes only pages fetched afterwards: a watermark listing re-fetches edited rows only, so existing meetings keep their transcripts until a sweep (a listing from no cursor), which re-hashes, and so re-embeds, every meeting page. Default `"read"`, so nothing changes for a caller that leaves it out. **Breaking (types only):** an exhaustive `switch` over `NotionOmission` needs a `"transcript"` case.
 
 ## 0.37.0 (2026-12-17)
 

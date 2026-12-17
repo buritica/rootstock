@@ -61,6 +61,8 @@ export function unsupportedMarker(type: string): string {
 }
 /** The marker a subtree the walk did not read leaves in a visible-omissions body. */
 export const NESTED_OMITTED_MARKER = "_[nested content omitted]_";
+/** The marker `transcripts: "skip"` leaves for a meeting's raw transcript, so it never reads as cut-off notes. */
+export const TRANSCRIPT_OMITTED_MARKER = "_[meeting transcript not read]_";
 
 export interface NotionBlockOptions {
   /** How deep the walk reads before it stops and says so. Default 4. */
@@ -72,8 +74,8 @@ export interface NotionBlockOptions {
   /**
    * Notion AI meeting notes keep the raw transcript in its own container
    * beside the notes. `"skip"` leaves that container unread (no request, no
-   * `Transcript` heading; a visible-omissions body gets one marker, reason
-   * `"transcript"`) and keeps the notes. Default `"read"`. Only a container
+   * `Transcript` heading; a visible-omissions body gets one
+   * `TRANSCRIPT_OMITTED_MARKER` line, reason `"transcript"`) and keeps the notes. Default `"read"`. Only a container
    * the `transcription` block names can be skipped: without that id it is
    * read, unlabelled, and `notion.transcription_unlabelled` is logged.
    */
@@ -489,7 +491,7 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
           blocks.push({
             id: `${id}:omitted`,
             type: "omission",
-            plainText: NESTED_OMITTED_MARKER,
+            plainText: reason === "transcript" ? TRANSCRIPT_OMITTED_MARKER : NESTED_OMITTED_MARKER,
             mentions: [],
             omitted: reason,
           });

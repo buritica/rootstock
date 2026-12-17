@@ -4,6 +4,7 @@ import {
   bodyOf,
   bodyWithAnchors,
   createNotionClient,
+  NESTED_OMITTED_MARKER,
   type NotionBlock,
   type NotionClientOptions,
   type NotionHttpClient,
@@ -14,6 +15,7 @@ import {
   notionConnector,
   propertiesBody,
   sourceStatusOf,
+  TRANSCRIPT_OMITTED_MARKER,
   titleOf,
 } from "./index.ts";
 
@@ -272,6 +274,9 @@ describe("fetchBlocks", () => {
       expect(h.requests.some((r) => r.path.startsWith("/blocks/x-1/"))).toBe(false);
       const marked = blocks.filter((b) => b.omitted === "transcript");
       expect(marked.length).toBe(omissions === "visible" ? 1 : 0);
+      // Labelled as a transcript, never as cut-off notes.
+      expect(body.includes(TRANSCRIPT_OMITTED_MARKER)).toBe(omissions === "visible");
+      expect(body).not.toContain(NESTED_OMITTED_MARKER);
     }
   });
 
