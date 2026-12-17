@@ -8,6 +8,7 @@
  * quote and divider markup for an app whose downstream reader (an extraction
  * prompt) uses it; `"plain"` renders every other block as its bare text.
  */
+import { own } from "../../internal/slice.ts";
 import type { NotionBlock, NotionPage } from "./types.ts";
 
 export type NotionMarkup = "plain" | "markdown";
@@ -130,9 +131,7 @@ export function bodyWithAnchors(
     if (parts.length > 0) offset += 2;
     // Own keys only: a block type named like a prototype key (`toString`)
     // must not read an inherited function as a heading prefix.
-    const prefix = Object.hasOwn(HEADING_PREFIX, block.type)
-      ? HEADING_PREFIX[block.type]
-      : undefined;
+    const prefix = own(HEADING_PREFIX, block.type);
     if (prefix !== undefined)
       anchors.push([offset, block.id.replace(/:heading$/, "").replaceAll("-", "")]);
     const line =

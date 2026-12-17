@@ -4,6 +4,7 @@
  * coerced: an unmapped value that arrives looking plausible is how a
  * normalizer starts lying.
  */
+import { isRecord } from "../../internal/slice.ts";
 import type { NotionMention, NotionPropertyValue } from "./types.ts";
 
 export interface RichTextItem {
@@ -20,20 +21,24 @@ export interface RichTextItem {
  * is not a string reads as "". Notion's JSON is untrusted input; one
  * malformed run must not fail a page's read.
  */
-function runs(rich: unknown): RichTextItem[] {
+function runs(rich: readonly RichTextItem[] | undefined): RichTextItem[] {
   if (!Array.isArray(rich)) return [];
   const out: RichTextItem[] = [];
-  for (const item of rich) {
-    if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
-    const run = item as RichTextItem;
+  for (const run of rich) {
+    if (!isRecord(run)) continue;
     out.push(typeof run.plain_text === "string" ? run : { ...run, plain_text: "" });
   }
   return out;
 }
 
+/** A `table_row`'s cells; anything but an array is no cells. */
+function cellsOf(payload: BlockPayload): RichTextItem[][] {
+  return Array.isArray(payload.cells) ? payload.cells : [];
+}
+
 export function plainText(rich: readonly RichTextItem[] | undefined): string {
   return runs(rich)
-    .map((item) => item.plain_text ?? "")
+    .map((item) => item.plain_text)
     .join("");
 }
 
@@ -93,7 +98,7 @@ export interface BlockPayload {
 /** Every rich-text run in a block, for mentions: a table row keeps its runs in cells. */
 export function blockRichText(type: string, payload: BlockPayload | undefined): RichTextItem[] {
   if (!payload) return [];
-  if (type === "table_row") return Array.isArray(payload.cells) ? payload.cells.flat() : [];
+  if (type === "table_row") return cellsOf(payload).flat();
   return runs(payload.rich_text);
 }
 
@@ -106,7 +111,7 @@ export function blockRichText(type: string, payload: BlockPayload | undefined): 
 export function blockText(type: string, payload: BlockPayload | undefined): string {
   if (!payload) return "";
   if (type === "table_row") {
-    return (Array.isArray(payload.cells) ? payload.cells : [])
+    return cellsOf(payload)
       .map((cell) => linkedText(cell))
       .join(" | ");
   }

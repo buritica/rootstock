@@ -16,6 +16,8 @@
  * body: a silently short body reads to an extraction pass as "this page
  * mentions nobody". `"silent"` drops them, as the first version did.
  */
+
+import { isRecord, own } from "../../internal/slice.ts";
 import {
   type Pacer,
   pacedRetry,
@@ -199,6 +201,23 @@ function pageOf(page: RawPage & { id: string }, lastEditedTime: string): NotionP
     properties: normalizeProperties(page.properties),
     parent: parentOf(page.parent),
   };
+}
+
+/** A block entry from a children listing, as `fetchBlocks` reads it. */
+type ListedBlock = { id: string; type: string; has_children?: boolean } & Record<string, unknown>;
+
+/**
+ * The entry as a block, or undefined when it is not one: not an object, or
+ * no non-empty string `id` and `type`. One malformed entry is skipped, never
+ * fails the page's read. Read the payload with `own(block, block.type)`, so
+ * a type named like a prototype key (`toString`) never reads an inherited
+ * function.
+ */
+function listedBlock(raw: Record<string, unknown>): ListedBlock | undefined {
+  if (!isRecord(raw)) return undefined;
+  const { id, type } = raw;
+  if (typeof id !== "string" || typeof type !== "string" || !id || !type) return undefined;
+  return raw as ListedBlock;
 }
 
 export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
@@ -505,26 +524,9 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
             `/blocks/${parentId}/children?page_size=100${cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : ""}`,
           );
           for (const raw of response.results ?? []) {
-            // A null or non-object entry is skipped like one with no id: one
-            // malformed entry must not fail the whole page's read.
-            if (raw === null || typeof raw !== "object") continue;
-            const block = raw as { id?: string; type?: string; has_children?: boolean } & Record<
-              string,
-              unknown
-            >;
-            if (
-              typeof block.id !== "string" ||
-              typeof block.type !== "string" ||
-              !block.id ||
-              !block.type
-            ) {
-              continue;
-            }
-            // Own property only: a type named like a prototype key (`toString`)
-            // must not read the inherited function as its payload.
-            const payload = (Object.hasOwn(block, block.type) ? block[block.type] : undefined) as
-              | BlockPayload
-              | undefined;
+            const block = listedBlock(raw);
+            if (!block) continue;
+            const payload = own(block, block.type) as BlockPayload | undefined;
             if (block.type === "transcription") {
               const ids = (
                 block.transcription as
