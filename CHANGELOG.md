@@ -7,6 +7,8 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+- `runner`: `PullReport` (and `PullCounts`) gain `resolved`, the pending quarantine rows the run resolved; it is outside `listed`'s balance. `runner.batch_committed` gains `resolved`, and a new event `runner.resolved` `{job, runId, batch, written, unchanged}` fires after a batch commits with the ids it resolved and why (loaded by the batch, or found matching what is stored). `runs.resolved` is unchanged. `runPull` now reads the job's pending quarantine ids once before the first batch and asks the database per batch only about ids that can resolve, so a run with no pending rows pays no per-batch quarantine query (if that read fails it falls back to asking per batch). **Additive:** code that builds a `PullCounts` by hand, or compares a whole report or `batch_committed` event with deep equality, needs the new field.
+
 ## 0.36.0 (2026-12-15)
 
 The pull runner clears a quarantined record when a later run lists it again and finds it stored and current, not only when that run writes it.

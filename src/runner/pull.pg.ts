@@ -413,6 +413,46 @@ describe("RD2 a failing batch transaction", () => {
 });
 
 describe("RD3 resolve", () => {
+  test("the report counts resolved rows and runner.resolved says why, after the commit", async () => {
+    const env = await fresh();
+    await pull(
+      env,
+      memSource(env, main.transactor, [
+        { id: "a", hash: "1", failLoad: true },
+        { id: "b", hash: "2", failLoad: true },
+      ]),
+    );
+    await sql.unsafe(`INSERT INTO ${env.D} (external_id, content_hash) VALUES ('b', '2')`);
+    env.events.length = 0;
+    const report = await pull(
+      env,
+      memSource(env, main.transactor, [
+        { id: "a", hash: "1" },
+        { id: "b", hash: "2" },
+        { id: "c", hash: "3" },
+      ]),
+    );
+    expect(report).toMatchObject({ written: 2, unchanged: 1, resolved: 2 });
+    const types = env.events.map((e) => e.type);
+    expect(types.indexOf("runner.resolved")).toBeGreaterThan(
+      types.indexOf("runner.batch_committed"),
+    );
+    expect(env.events.find((e) => e.type === "runner.resolved")).toMatchObject({
+      written: ["a"],
+      unchanged: ["b"],
+    });
+    expect(env.events.find((e) => e.type === "runner.batch_committed")).toMatchObject({
+      resolved: 2,
+    });
+  });
+
+  test("with no pending rows, nothing resolves and no runner.resolved fires", async () => {
+    const env = await fresh();
+    const report = await pull(env, memSource(env, main.transactor, [{ id: "a", hash: "1" }]));
+    expect(report.resolved).toBe(0);
+    expect(env.events.some((e) => e.type === "runner.resolved")).toBe(false);
+  });
+
   test("a later success resolves the pending row", async () => {
     const env = await fresh();
     await pull(env, memSource(env, main.transactor, [{ id: "a", hash: "1", failLoad: true }]));
