@@ -206,6 +206,16 @@ describe("fetchBlocks", () => {
     }
   });
 
+  test("a null or non-object entry in a listing is skipped, the rest still read", async () => {
+    const h = harness(
+      blocksRoute({
+        page: [[null, 7, "x", block("ok", "paragraph", { rich_text: [rt("kept")] })]],
+      } as unknown as Parameters<typeof blocksRoute>[0]),
+    );
+    const blocks = await h.client.fetchBlocks("page");
+    expect(blocks.map((b) => b.id)).toEqual(["ok"]);
+  });
+
   test("a 404 on the page itself still throws", async () => {
     const h = harness(() => json({ code: "object_not_found" }, 404));
     await expect(h.client.fetchBlocks("gone")).rejects.toBeInstanceOf(NotionNotFoundError);

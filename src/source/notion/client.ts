@@ -505,6 +505,9 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
             `/blocks/${parentId}/children?page_size=100${cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : ""}`,
           );
           for (const raw of response.results ?? []) {
+            // A null or non-object entry is skipped like one with no id: one
+            // malformed entry must not fail the whole page's read.
+            if (raw === null || typeof raw !== "object") continue;
             const block = raw as { id?: string; type?: string; has_children?: boolean } & Record<
               string,
               unknown
