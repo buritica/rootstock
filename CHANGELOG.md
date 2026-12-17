@@ -13,7 +13,7 @@ Notion reads that survive malformed JSON, and meeting notes without their raw tr
 
 **Who should upgrade:** apps on `source/notion`, since a malformed block or rich-text entry no longer fails a page's read, and apps that want a meeting's notes but not its raw transcript (`blocks.transcripts: "skip"`). Others gain nothing.
 
-**Breaking:** types only. `NotionOmission` gains `"transcript"`, so an exhaustive `switch` over it needs that case. Rendering changes for malformed input only: a block whose type is named like a prototype key (`toString`) now renders its own text or an unsupported marker, never a function's source. A listing whose `results` is not a list still throws.
+**Breaking:** types only. `NotionOmission` gains `"transcript"`, so an exhaustive `switch` over it needs that case. Rendering changes for malformed input only: a block whose type is named like a prototype key (`toString`) now renders its own text or an unsupported marker, never a function's source. A listing whose `results` is not a list now throws a plain `Error` in `fetchBlocks`, `queryEdited` and `searchDataSources`; before, `null` read as an empty listing, and any other non-list either threw a `TypeError` or was read character by character as malformed entries.
 
 **Migrations:** none.
 
