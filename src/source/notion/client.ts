@@ -16,7 +16,6 @@
  * body: a silently short body reads to an extraction pass as "this page
  * mentions nobody". `"silent"` drops them, as the first version did.
  */
-
 import {
   type Pacer,
   pacedRetry,
@@ -34,6 +33,7 @@ import {
   mentionsIn,
   normalizeProperties,
   own,
+  plainText,
 } from "./text.ts";
 import type {
   NotionBlock,
@@ -214,7 +214,7 @@ type ListedBlock = { id: string; type: string; has_children?: boolean } & Record
  * a type named like a prototype key (`toString`) never reads an inherited
  * function.
  */
-function listedBlock(raw: Record<string, unknown>): ListedBlock | undefined {
+function listedBlock(raw: unknown): ListedBlock | undefined {
   if (!isRecord(raw)) return undefined;
   const { id, type } = raw;
   if (typeof id !== "string" || typeof type !== "string" || !id || !type) return undefined;
@@ -375,11 +375,13 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
           ...startCursor(cursor),
         }),
       });
-      let malformed = 0;
+      // A `results` that is not an array counts as one malformed row, so the
+      // listing is reported incomplete rather than read as empty.
+      let malformed = Array.isArray(page.results) || page.results === undefined ? 0 : 1;
       const results: NotionPage[] = [];
-      for (const raw of page.results ?? []) {
+      for (const raw of Array.isArray(page.results) ? page.results : []) {
         const row = raw as RawPage | null;
-        if (typeof row !== "object" || row === null || typeof row.id !== "string") {
+        if (!isRecord(row) || typeof row.id !== "string") {
           malformed += 1;
           continue;
         }
@@ -425,7 +427,7 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
           .filter((row): row is typeof row & { id: string } => typeof row.id === "string")
           .map((row) => ({
             id: row.id,
-            title: (row.title ?? []).map((t) => t.plain_text ?? "").join(""),
+            title: plainText(row.title),
             parentDatabaseId: row.parent?.database_id,
             databaseParent: row.database_parent?.type
               ? {
@@ -498,6 +500,7 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
     async fetchBlocks(pageId): Promise<NotionBlock[]> {
       const blocks: NotionBlock[] = [];
       let truncated = 0;
+      let malformed = 0;
       let unsupported = 0;
       let inaccessible = 0;
       // Notion AI meeting notes: a `transcription` block names its notes and
@@ -521,13 +524,18 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
       const walk = async (parentId: string, depth: number): Promise<void> => {
         let cursor: string | null = null;
         for (;;) {
-          const response: Listing<Record<string, unknown>> = await request(
+          const response: Listing<unknown> = await request(
             `/blocks/${parentId}/children?page_size=100${cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : ""}`,
           );
-          for (const raw of response.results ?? []) {
+          if (!Array.isArray(response.results) && response.results !== undefined) malformed += 1;
+          for (const raw of Array.isArray(response.results) ? response.results : []) {
             const block = listedBlock(raw);
-            if (!block) continue;
-            const payload = own(block, block.type) as BlockPayload | undefined;
+            if (!block) {
+              malformed += 1;
+              continue;
+            }
+            const ownPayload = own(block, block.type);
+            const payload = isRecord(ownPayload) ? (ownPayload as BlockPayload) : undefined;
             if (block.type === "transcription") {
               const ids = (
                 block.transcription as
@@ -609,6 +617,14 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
           page: pageId,
           depth: maxDepth,
           droppedSubtrees: truncated,
+        });
+      }
+      if (malformed > 0) {
+        log("notion.blocks_malformed", {
+          page: pageId,
+          droppedEntries: malformed,
+          reason:
+            "a listing entry that is not a block object with a string id and type, or a results that is not a list",
         });
       }
       if (unsupported > 0) {

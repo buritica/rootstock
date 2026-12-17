@@ -206,26 +206,64 @@ describe("fetchBlocks", () => {
     }
   });
 
-  test("a null or non-object entry in a listing is skipped, the rest still read", async () => {
+  test("a malformed listing entry is skipped and logged once; the rest still read", async () => {
     const h = harness(
       blocksRoute({
-        page: [[null, 7, "x", block("ok", "paragraph", { rich_text: [rt("kept")] })]],
+        page: [
+          [
+            null,
+            7,
+            "x",
+            { id: "e", type: 5 },
+            { id: "", type: "paragraph" },
+            block("ok", "paragraph", { rich_text: [rt("kept")] }),
+          ],
+        ],
       }),
     );
     const blocks = await h.client.fetchBlocks("page");
     expect(blocks.map((b) => b.id)).toEqual(["ok"]);
+    expect(h.logs).toEqual([
+      ["notion.blocks_malformed", expect.objectContaining({ page: "page", droppedEntries: 5 })],
+    ]);
   });
 
-  test("malformed rich text never throws: non-array runs, null runs, non-string plain_text", async () => {
+  test("a results that is not a list reads as no blocks and is logged, never thrown", async () => {
+    for (const results of [{ a: 1 }, "abc"]) {
+      const h = harness(() => json({ results, has_more: false, next_cursor: null }));
+      expect(await h.client.fetchBlocks("page")).toEqual([]);
+      expect(h.logs.map(([e]) => e)).toEqual(["notion.blocks_malformed"]);
+    }
+  });
+
+  test("malformed rich text reads as text: non-array runs, null runs, non-string plain_text and href", async () => {
     const h = harness(
       blocksRoute({
         page: [
           [
             block("a", "paragraph", { rich_text: "nope" }),
             block("b", "paragraph", { rich_text: [null, { plain_text: 5 }, rt("ok")] }),
-            { id: "c", type: "paragraph", paragraph: "nope" },
+            block("h", "paragraph", { rich_text: [{ plain_text: "x", href: { u: 1 } }] }),
             block("d", "table_row", { cells: "nope" }),
-            { id: "e", type: 5 },
+            block("t", "table_row", { cells: [[null, rt("cell")], "nope"] }),
+          ],
+        ],
+      }),
+    );
+    const blocks = await h.client.fetchBlocks("page");
+    const text = (id: string) => blocks.find((x) => x.id === id)?.plainText;
+    expect(text("b")).toBe("ok");
+    expect(text("h")).toBe("x");
+    expect(text("t")).toBe("cell | ");
+    expect([text("a"), text("d")]).toEqual(["", ""]);
+  });
+
+  test("a payload is read from the block's own property only, and must be an object", async () => {
+    const h = harness(
+      blocksRoute({
+        page: [
+          [
+            { id: "c", type: "paragraph", paragraph: "nope" },
             { id: "f", type: "toString" },
             { id: "g", type: "constructor", constructor: { rich_text: [rt("ctor")] } },
           ],
@@ -233,11 +271,49 @@ describe("fetchBlocks", () => {
       }),
     );
     const blocks = await h.client.fetchBlocks("page");
-    expect(blocks.find((x) => x.id === "b")?.plainText).toBe("ok");
-    expect(blocks.some((x) => x.id === "e")).toBe(false);
     expect(blocks.find((x) => x.id === "f")?.plainText).toBe("_[unsupported block: toString]_");
+    expect(blocks.find((x) => x.id === "g")?.plainText).toBe("ctor");
+    expect(blocks.find((x) => x.id === "c")?.plainText).toBe("");
     expect(bodyOf(blocks)).not.toContain("function");
-    expect(bodyOf(blocks)).toContain("ok");
+  });
+
+  test("a mention from a malformed run is dropped, never a non-string user id", async () => {
+    const m = (mention: unknown) => ({ plain_text: "@", type: "mention", mention });
+    const h = harness(
+      blocksRoute({
+        page: [
+          [
+            block("p", "paragraph", {
+              rich_text: [
+                m("nope"),
+                m({ type: "user", user: "nope" }),
+                m({ type: "user", user: { id: 42 } }),
+                m({ type: "user", user: { id: "u1" } }),
+              ],
+            }),
+          ],
+        ],
+      }),
+    );
+    const blocks = await h.client.fetchBlocks("page");
+    expect(blocks[0]?.mentions).toEqual([{ type: "user", userId: "u1" }]);
+  });
+
+  test("listings read a non-list results as malformed, and data source titles survive bad runs", async () => {
+    const h = harness((req) =>
+      req.path === "/search"
+        ? json({
+            results: [{ id: "s", title: [null, { plain_text: 5 }, rt("Tasks")] }],
+            has_more: false,
+            next_cursor: null,
+          })
+        : json({ results: { a: 1 }, has_more: false, next_cursor: null }),
+    );
+    const edited = await h.client.queryEdited("d", null);
+    expect(edited.results).toEqual([]);
+    expect(edited.malformed).toBe(1);
+    const sources = await h.client.searchDataSources(null);
+    expect(sources.results.map((r) => r.title)).toEqual(["Tasks"]);
   });
 
   test("a 404 on the page itself still throws", async () => {
