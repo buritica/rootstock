@@ -82,6 +82,12 @@ export interface ConnectorRunArgs<Ref extends PullRef, Doc extends PullDoc, N> {
     applied: ReconcileCounts | null,
     ctx: BeforeSettleContext,
   ) => void | Promise<void>;
+  /**
+   * After a fetch threw and the breaker heard it (so a trip is already
+   * recorded): the app's log line. Not called for a ref skipped by a tripped
+   * breaker. A throw here is ignored.
+   */
+  readonly onFetchError?: (ref: Ref, err: unknown, kind: FailureKind) => void;
   /** When the breaker has tripped. Default: the run fails (`OutageStoppedError`). */
   readonly onOutage?: (s: OutageState, ctx: BeforeSettleContext) => void | Promise<void>;
 }
@@ -274,7 +280,13 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
         a.outage?.outcome(a.job, ref.externalId, "ok");
         return doc;
       } catch (err) {
-        a.outage?.outcome(a.job, ref.externalId, classify(err), err);
+        const kind = classify(err);
+        a.outage?.outcome(a.job, ref.externalId, kind, err);
+        try {
+          a.onFetchError?.(ref, err, kind);
+        } catch {
+          // The app's log line never changes the run.
+        }
         throw err;
       }
     },

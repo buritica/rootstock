@@ -266,7 +266,13 @@ describe("runConnector", () => {
     w.failing.set("a", "transient");
     w.failing.set("b", "throttled");
     const outage = outageBreaker({ limit: 2 });
-    const r = await run(env, w.connector, { outage });
+    const heard: string[] = [];
+    const r = await run(env, w.connector, {
+      outage,
+      onFetchError: (ref, _err, kind) =>
+        heard.push(`${ref.externalId}:${kind}:${outage.state.stopped}`),
+    });
+    expect(heard).toEqual(["a:transient:false", "b:throttled:true"]);
     expect(r).toMatchObject({ status: "failed", quarantined: 4, written: 0 });
     expect(r.failure?.kind).toBe("before-settle");
     expect(r.outage).toMatchObject({ stopped: true, skipped: 2, trippedBy: "alpha-sync" });
