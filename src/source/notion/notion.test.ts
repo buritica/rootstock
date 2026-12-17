@@ -505,9 +505,9 @@ describe("notionConnector", () => {
     [page("a", "2026-03-01T10:00:00.000Z")],
   ];
 
-  test("from no cursor: every live row, oldest first, an undated row pinned first; trashed rows absent", async () => {
+  test("from no cursor: every live row, oldest first, an undated row pinned first; trashed rows gone", async () => {
     const { client } = fakeClient(PAGES);
-    const listing = await notionConnector({ client, dataSourceId: "ds" }).list(null);
+    const listing = await notionConnector({ client, dataSourceId: "ds" }).list(null, "incremental");
     expect(listing.refs.map((r) => [r.externalId, r.cursor])).toEqual([
       ["undated", "1970-01-01T00:00:00.000Z"],
       ["a", "2026-03-01T10:00:00.000Z"],
@@ -517,32 +517,36 @@ describe("notionConnector", () => {
       ["e", "2026-03-05T10:00:00.000Z"],
     ]);
     expect(listing.excluded).toBeUndefined();
+    expect(listing.complete).toBe(true);
+    expect(listing.gone).toEqual(["trash"]);
   });
 
   test("from a watermark: stops at the first older row, keeps the watermark's own minute (>=)", async () => {
     const { client, calls } = fakeClient(PAGES);
     const listing = await notionConnector({ client, dataSourceId: "ds" }).list(
       "2026-03-04T10:00:00.000Z",
+      "incremental",
     );
     expect(listing.refs.map((r) => r.externalId)).toEqual(["undated", "c", "d", "e"]);
+    expect(listing.complete).toEqual({ complete: false, reason: "listed from a watermark" });
     expect(listing.refs[0]?.cursor).toBe("2026-03-04T10:00:00.000Z");
     expect(calls).toEqual(["query null", "query 1"]);
   });
 
   test("malformed rows are excluded, so the listing cannot archive; a walk past the ceiling refuses", async () => {
     const { client } = fakeClient(PAGES, 2);
-    expect((await notionConnector({ client, dataSourceId: "ds" }).list(null)).excluded).toEqual([
-      { reason: "malformed row", count: 2 },
-    ]);
+    const listing = await notionConnector({ client, dataSourceId: "ds" }).list(null, "incremental");
+    expect(listing.excluded).toEqual([{ reason: "malformed row", count: 2 }]);
+    expect(listing.complete).toEqual({ complete: false, reason: "2 malformed rows" });
     await expect(
-      notionConnector({ client, dataSourceId: "ds", maxQueryPages: 2 }).list(null),
+      notionConnector({ client, dataSourceId: "ds", maxQueryPages: 2 }).list(null, "incremental"),
     ).rejects.toThrow("walk exceeded 2 query pages");
   });
 
   test("fetch: listed page reused, body and meta from the blocks, hash over every field the mapping reads", async () => {
     const { client, calls } = fakeClient(PAGES);
     const c = notionConnector({ client, dataSourceId: "ds" });
-    const [ref] = (await c.list("2026-03-05T10:00:00.000Z")).refs;
+    const [ref] = (await c.list("2026-03-05T10:00:00.000Z", "incremental")).refs;
     calls.length = 0;
     const r = await c.fetch(ref as never);
     expect(calls).toEqual(["blocks e"]);

@@ -604,10 +604,11 @@ describe("driveConnector", () => {
         { folderId: "b", label: "B" },
       ],
     });
-    expect(c.capabilities).toEqual({ incremental: false, completeListing: true });
-    const listing = await c.list(null);
+    expect(c.capabilities).toEqual({ incremental: false, canBeComplete: true });
+    const listing = await c.list(null, "incremental");
     expect(listing.refs.map((r) => r.externalId)).toEqual(["1", "2"]);
     expect(listing.excluded).toBeUndefined();
+    expect(listing.complete).toBe(true);
     const withEmpty = driveConnector({
       client,
       roots: [
@@ -615,14 +616,14 @@ describe("driveConnector", () => {
         { folderId: "empty", label: "E" },
       ],
     });
-    expect((await withEmpty.list(null)).excluded).toEqual([
-      { reason: "root listed no files", count: 1 },
-    ]);
+    const partial = await withEmpty.list(null, "incremental");
+    expect(partial.excluded).toBeUndefined();
+    expect(partial.complete).toEqual({ complete: false, reason: "1 of 2 roots listed no files" });
   });
 
   test("a fetch is the file's text, headings and a content hash over every field", async () => {
     const c = driveConnector({ client, roots: [{ folderId: "a", label: "A" }] });
-    const [doc, clip] = (await c.list(null)).refs;
+    const [doc, clip] = (await c.list(null, "incremental")).refs;
     const record = await c.fetch(doc as never);
     expect(record).toMatchObject({
       nativeId: "1",
@@ -658,7 +659,7 @@ describe("driveConnector meta", () => {
         scanUnreadable: (f) => f.id === "s",
       },
     });
-    const [p, s, d] = (await c.list(null)).refs;
+    const [p, s, d] = (await c.list(null, "incremental")).refs;
     expect((await c.fetch(p as never)).meta).toEqual({
       mimeType: PDF,
       content: "text",
@@ -718,7 +719,7 @@ describe("driveConnector stamps", () => {
   async function run(c: ReturnType<typeof driveConnector>, stored: Map<string, string>) {
     const fetched: string[] = [];
     let unchanged = 0;
-    for (const ref of (await c.list(null)).refs) {
+    for (const ref of (await c.list(null, "incremental")).refs) {
       if (ref.contentHash !== undefined && stored.get(ref.externalId) === ref.contentHash) {
         unchanged += 1;
         continue;
@@ -736,7 +737,7 @@ describe("driveConnector stamps", () => {
     const c = driveConnector({ client, roots: [{ folderId: "r", label: "R" }] });
     const stored = new Map<string, string>();
     await run(c, stored);
-    const listing = await c.list(null);
+    const listing = await c.list(null, "incremental");
     expect(listing.refs.every((r) => !("contentHash" in r))).toBe(true);
     expect(await run(c, stored)).toEqual({
       fetched: ["doc", "plain", "scan", "big", "flaky"],
@@ -812,7 +813,10 @@ describe("driveConnector stamps", () => {
     const { store } = memoryStamps();
     const roots = [{ folderId: "r", label: "R" }];
     await run(driveConnector({ client, roots, stamps: store }), new Map());
-    const off = await driveConnector({ client, roots, stamps: store, headings: false }).list(null);
+    const off = await driveConnector({ client, roots, stamps: store, headings: false }).list(
+      null,
+      "incremental",
+    );
     expect(off.refs.find((r) => r.externalId === "doc")?.contentHash).toBeUndefined();
   });
 });

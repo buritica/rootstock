@@ -185,17 +185,41 @@ missing title, url or updatedAt as null and a missing meta as `{}`. A change
 to any of them is a change; nothing a mapping reads can change behind a
 skip. A holder in another language must produce the same bytes.
 
-- **Pull door.** `graphPullSource({ connector, mapping, ... })` is a
-  `runPull` source: the stored `content_hash` skips an unchanged record
+- **Connector host.** A source is a `Connector` (list, fetch, the cursor of
+  a ref, and optional `confirm`, `refOf` and `classify`) and a `Loader` (the
+  app's write half: `open(run)` gives a per-run session with `existing`,
+  `load`, optional `tryRepoint`, `planLoad` and `settled`; `held` and
+  `applyArchival` serve listing safety). `runConnector` runs the two under
+  `runPull`. A listing **says** what it knows: `complete` (true, or false
+  with a reason: a listing from a watermark is not complete), `present` (ids
+  shown but not loaded), `gone` (ids the source says it removed) and `empty:
+  "declared"`. After the last batch, under the lock, the host runs listing
+  safety as one ordered pipeline (`decideListing`): evidence (`gone`),
+  completeness (nothing archived by absence when not complete), decide
+  (grace, then the brake counted in each held record's `weight`), confirm
+  (optional, after the brake, only `"gone"` survives), all vanished (refused
+  unless allowed or declared), then `applyArchival`. A refusal fails the run
+  unless the policy says `onRefused: "note"`; an override records its flag
+  before it archives. `listMode: "sweep"` lists from no cursor and stores
+  none, which is how an incremental source ever archives. `redrive` puts the
+  job's pending quarantine ids ahead of the listing (`refOf`) without moving
+  the cursor; `outageBreaker` counts failures in a row across the runs that
+  share it (`classify`: `transient` and `throttled` count, `exhausted` trips
+  at once, `gone`, `denied` and `bad-record` are neutral), quarantines the
+  rest without a request once tripped, and makes the run skip listing
+  safety. A `HashRule` names how a hash is made (`fieldsV1`, `bodySha256V1`,
+  or `opaque(name)` for a version stamp). `planConnector` answers the plan
+  and listing safety's arithmetic without writing. Own-commit loaders, a
+  run over given records (`ingestRefs`) and the holder side follow
+  (`docs/connectors.md`).
+- **Pull door.** `graphLoader({ spec, unit, mapping, surface, ... })` is the
+  target-table loader: the stored `content_hash` skips an unchanged record
   before its writes, `load` applies the mapping through the write unit and
-  chunks the body in the same savepoint, and the run reconciles
-  (`listed = written + unchanged + quarantined + excluded`). The runner now
-  hands `load` the savepoint's `Sql` handle (additive).
-  `source.listingSeen(ctx)` answers the ids the run listed and whether the
-  listing was **complete**: the connector declares complete listings, it
-  listed from no cursor (or is not incremental), nothing was excluded, and
-  the run was no backfill. An app passes it to `reconcileListing` in
-  `beforeSettle`, so absence counts only when it means removal.
+  chunks the body in the same savepoint, and `applyArchival` parks, unparks
+  and archives refs (and the entities they alone held). `graphPullSource` is
+  the same loader as a bare `runPull` source for an app that runs the runner
+  itself; its `listingSeen(ctx)` answers what the listing said (complete and
+  no backfill) for `reconcileListing` in `beforeSettle`.
 - **Push door.** For a holder that reads a source the app cannot reach.
   `receivePush` takes records (`id`, `contentHash` from `contentHashOf` over
   the fields as sent, `updatedAt`, `body`, optional title, url and meta),
@@ -237,10 +261,12 @@ skip. A holder in another language must produce the same bytes.
   properties when the blocks are empty; meta carries the properties, the
   parent, mentioned user ids and heading anchors). The client and renderer
   under it are exported on their own for an app whose listing is its own.
+  A from-top listing says it is complete; a watermark listing, or one with
+  malformed rows, says it is not; trashed rows are reported `gone`.
   `@buritica/rootstock/source/drive` is the second: `driveConnector` lists
   every file under its folder roots (a complete listing, so absence means
-  removal, except that a root listing nothing makes the run's listing
-  incomplete) and fetches each file's text, with Doc headings and PDF or
+  removal, except that a root listing nothing makes it say it is not
+  complete) and fetches each file's text, with Doc headings and PDF or
   slide page starts in meta. With `stamps` (opt-in, a store the app keeps)
   it puts a file's last fetched hash on its ref when the file lists as it did
   then, so the runner's skip before fetch (`PullRef.contentHash` against the
@@ -701,13 +727,11 @@ numbered by its line:
   a default profile for a local or bearer-only service would remove most of
   that.
 - Wiring a pull source needs the lock, runs, quarantine and cursor slices in
-  the app's config; a `source` helper that takes the lock, starts the
-  keepalive and runs `reconcileListing` from `listingSeen` in `beforeSettle`
-  would remove another 40 lines and the last place an app can get listing
-  safety wrong.
+  the app's config. `runConnector` now runs listing safety itself; taking
+  the lock and starting the keepalive is still the app's.
 - The example records every reconcile outcome on its run row (`archived`,
-  `parked`, `archive_refused_<reason>`), so a refused pass is alertable; the
-  `source` helper above should do it for every app.
+  `parked`, `archive_refused_<reason>`) from `onDecision`, so a refused pass
+  is alertable.
 - Open, beyond v0: search counts coverage with two `count(*)` per call (cache
   it); the template ships no vector index (an app adds HNSW when its corpus
   needs it); the push door writes no run row; an incremental connector never

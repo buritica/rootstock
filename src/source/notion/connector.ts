@@ -14,17 +14,21 @@
  * rather than report the newest rows as the whole change set: everything
  * past the ceiling is older and would sit behind the watermark forever.
  *
- * A listing from no cursor is every live row, so the connector declares
- * complete listings and `reconcileListing` may treat absence as removal. A
- * trashed row is absent; a row Notion returns in a shape that cannot be
- * read is counted as excluded, which makes that listing incomplete, so it
- * archives nothing.
+ * A listing from no cursor (a first run, a sweep) is every live row, so it
+ * says `complete: true` and absence may mean removal; a listing from a
+ * watermark says it is not complete. A trashed row is not listed and is
+ * reported in `gone` (the source's own word that it went). A row Notion
+ * returns in a shape that cannot be read is counted as excluded, and makes
+ * that listing incomplete, so it archives nothing by absence.
  *
  * A fetch that fails (a page trashed between the listing and the read is a
  * `NotionNotFoundError`, or the trash refusal below) throws, so the runner
- * quarantines that record and the run goes on.
+ * quarantines that record and the run goes on; `classify` calls both
+ * `gone`. `confirm` and `refOf` read one page.
  */
-import { type Connector, type ConnectorRef, contentHashOf, type SourceRecord } from "../index.ts";
+import { type Connector, type ConnectorRef, fieldsV1, type SourceDoc } from "../connector.ts";
+import { contentHashOf } from "../record.ts";
+import { NotionNotFoundError } from "./client.ts";
 import { bodyWithAnchors, type NotionMarkup, propertiesBody, titleOf } from "./render.ts";
 import type { NotionHttpClient, NotionPage, NotionParent } from "./types.ts";
 
@@ -60,6 +64,14 @@ function definedOnly<T extends object>(o: T): T {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
 }
 
+/** Thrown when a page read on a cache miss is in Notion's trash. */
+export class NotionTrashedError extends Error {
+  constructor(dataSourceId: string, id: string) {
+    super(`notion read (${dataSourceId}): page ${id} is in Notion's trash`);
+    this.name = "NotionTrashedError";
+  }
+}
+
 export function notionConnector(o: NotionConnectorOptions): Connector {
   const surface = o.surface ?? "notion";
   const maxPages = o.maxQueryPages ?? 1_000;
@@ -72,13 +84,16 @@ export function notionConnector(o: NotionConnectorOptions): Connector {
 
   return {
     surface,
-    capabilities: { incremental: true, completeListing: true },
+    capabilities: { incremental: true, canBeComplete: true },
+    hashRule: fieldsV1,
+    cursorOf: (ref) => ref.cursor,
 
     async list(cursor) {
       const since = typeof cursor === "string" && cursor !== "" ? cursor : null;
       listed.clear();
       const dated: ConnectorRef[] = [];
       const undated: ConnectorRef[] = [];
+      const gone: string[] = [];
       let malformed = 0;
       let next: string | null = null;
       let done = false;
@@ -86,7 +101,10 @@ export function notionConnector(o: NotionConnectorOptions): Connector {
         const page = await o.client.queryEdited(o.dataSourceId, next);
         malformed += page.malformed;
         for (const row of page.results) {
-          if (row.archived) continue;
+          if (row.archived) {
+            gone.push(row.id);
+            continue;
+          }
           if (row.lastEditedTime === "") {
             // No sort key: listed (real content must not vanish from the
             // counts) but pinned to the incoming watermark, first, so it
@@ -113,20 +131,52 @@ export function notionConnector(o: NotionConnectorOptions): Connector {
           `notion list (${o.dataSourceId}): walk exceeded ${maxPages} query pages without reaching the watermark — refusing to report a partial walk as complete`,
         );
       }
+      const complete =
+        since !== null
+          ? { complete: false as const, reason: "listed from a watermark" }
+          : malformed > 0
+            ? { complete: false as const, reason: `${malformed} malformed rows` }
+            : (true as const);
       return {
         refs: [...undated, ...dated.reverse()],
         ...(malformed > 0 ? { excluded: [{ reason: "malformed row", count: malformed }] } : {}),
+        ...(gone.length > 0 ? { gone } : {}),
+        complete,
       };
     },
 
-    fetch: async (ref): Promise<SourceRecord> => {
+    classify: (err) =>
+      err instanceof NotionNotFoundError || err instanceof NotionTrashedError
+        ? "gone"
+        : "transient",
+
+    async confirm(id) {
+      try {
+        const page = await o.client.fetchPage(id);
+        return page.archived ? "gone" : "present";
+      } catch (err) {
+        return err instanceof NotionNotFoundError ? "gone" : "unknown";
+      }
+    },
+
+    async refOf(id) {
+      try {
+        const page = await o.client.fetchPage(id);
+        if (page.archived) return null;
+        listed.set(page.id, page);
+        return { externalId: id, cursor: null };
+      } catch (err) {
+        if (err instanceof NotionNotFoundError) return null;
+        throw err;
+      }
+    },
+
+    fetch: async (ref): Promise<SourceDoc> => {
       const page = listed.get(ref.externalId) ?? (await o.client.fetchPage(ref.externalId));
       // The listing skips trashed rows; a page read on a cache miss gets the
       // same rule, so a trashed page is never indexed as live.
       if (page.archived) {
-        throw new Error(
-          `notion read (${o.dataSourceId}): page ${ref.externalId} is in Notion's trash`,
-        );
+        throw new NotionTrashedError(o.dataSourceId, ref.externalId);
       }
       const blocks = await o.client.fetchBlocks(page.id);
       const rendered = bodyWithAnchors(blocks, { markup: o.markup ?? "plain" });
@@ -149,7 +199,12 @@ export function notionConnector(o: NotionConnectorOptions): Connector {
         meta: meta as unknown as Record<string, unknown>,
       };
       // The listed id, verbatim: the runner matches the doc back to its ref.
-      return { nativeId: ref.externalId, contentHash: contentHashOf(fields), ...fields };
+      return {
+        externalId: ref.externalId,
+        nativeId: ref.externalId,
+        contentHash: contentHashOf(fields),
+        ...fields,
+      };
     },
   };
 }

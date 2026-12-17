@@ -7,8 +7,8 @@
  * exclusions. It is not incremental (no cursor), and it is complete only
  * when every root listed and none listed empty: a root that fails to list
  * throws (the run fails, nothing is archived), and a root that lists ZERO
- * files is counted as excluded, which makes the listing incomplete, so
- * `reconcileListing` archives nothing that run. An empty root is what a
+ * files makes the listing say it is not complete, so nothing is archived
+ * by absence that run. An empty root is what a
  * revoked share, a moved folder and an outage all look like; only one of
  * those means "everything under it is gone". A file listed under two roots
  * or two parents is listed once.
@@ -38,7 +38,8 @@
  * changing the extractor (or anything else that changes the record), clear the
  * store so settled files are fetched once more.
  */
-import { type Connector, type ConnectorRef, contentHashOf, type SourceRecord } from "../index.ts";
+import { type Connector, type ConnectorRef, fieldsV1, type SourceDoc } from "../connector.ts";
+import { contentHashOf } from "../record.ts";
 import { type DocHeading, GOOGLE_DOC_MIME } from "./anchors.ts";
 import type { DriveHttpClient } from "./client.ts";
 import type { DriveFile, DriveListRoot, PageStarts } from "./types.ts";
@@ -149,7 +150,9 @@ export function driveConnector(o: DriveConnectorOptions): Connector {
 
   return {
     surface,
-    capabilities: { incremental: false, completeListing: true },
+    capabilities: { incremental: false, canBeComplete: true },
+    hashRule: fieldsV1,
+    cursorOf: () => null,
 
     async list() {
       listed.clear();
@@ -166,11 +169,17 @@ export function driveConnector(o: DriveConnectorOptions): Connector {
       }
       return {
         refs: o.stamps === undefined ? refs : await stamped(refs, o.stamps),
-        ...(empty > 0 ? { excluded: [{ reason: "root listed no files", count: empty }] } : {}),
+        complete:
+          empty > 0
+            ? {
+                complete: false as const,
+                reason: `${empty} of ${o.roots.length} roots listed no files`,
+              }
+            : (true as const),
       };
     },
 
-    fetch: async (ref): Promise<SourceRecord> => {
+    fetch: async (ref): Promise<SourceDoc> => {
       const file = listed.get(ref.externalId);
       if (file === undefined) {
         throw new Error(`drive read: ${ref.externalId} was not in this run's listing`);
@@ -188,7 +197,7 @@ export function driveConnector(o: DriveConnectorOptions): Connector {
       if (o.stamps !== undefined && settled && isDated(file)) {
         await o.stamps.write(ref.externalId, { version: versionOf(file, headings), contentHash });
       }
-      return { nativeId: ref.externalId, contentHash, ...fields };
+      return { externalId: ref.externalId, nativeId: ref.externalId, contentHash, ...fields };
     },
   };
 }

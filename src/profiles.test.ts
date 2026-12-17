@@ -119,9 +119,9 @@ const PURE_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   ],
   "src/embed/": ["../db/index.ts"],
   // The Notion connector: the retry envelope and the source contract it implements.
-  "src/source/notion/": ["../../retry/index.ts", "../index.ts"],
+  "src/source/notion/": ["../../retry/index.ts", "../index.ts", "../connector.ts", "../record.ts"],
   // The Drive connector: the retry envelope and the source contract.
-  "src/source/drive/": ["../../retry/index.ts", "../index.ts"],
+  "src/source/drive/": ["../../retry/index.ts", "../index.ts", "../connector.ts", "../record.ts"],
   // The Slack layer: the retry envelope and the cursor walk it pages with.
   "src/source/slack/": ["../../retry/index.ts", "../../slack/paginate.ts"],
   // The holder's push client imports nothing: a holder need not load the platform.
@@ -130,6 +130,10 @@ const PURE_IMPORTS: Readonly<Record<string, readonly string[]>> = {
     "../db/index.ts",
     "../hash/index.ts",
     "../runner/index.ts",
+    // The connector host: the run lock, cursors and quarantine it runs under.
+    "../lock/index.ts",
+    "../queue/index.ts",
+    "../runs/index.ts",
     "../graph/chunkers.ts",
     "../graph/chunks.ts",
     "../graph/schema.ts",

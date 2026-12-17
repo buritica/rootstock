@@ -22,6 +22,7 @@ export {
 export {
   type NotionConnectorOptions,
   type NotionRecordMeta,
+  NotionTrashedError,
   notionConnector,
 } from "./connector.ts";
 export {

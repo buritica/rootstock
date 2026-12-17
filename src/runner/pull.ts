@@ -740,8 +740,11 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
         }
         // 4: the cursor of the last ref this batch covered.
         const last = batch[trippedAt === -1 ? batch.length - 1 : trippedAt];
-        if (last !== undefined && !backfill) {
-          await setCursor(t, args.cursors, source.job, source.cursorOf(last), deps.queueHooks);
+        // `cursorOf` answering undefined leaves the stored cursor as it is
+        // (a ref that sits outside the listing's order, such as a re-driven one).
+        const next = last === undefined || backfill ? undefined : source.cursorOf(last);
+        if (next !== undefined) {
+          await setCursor(t, args.cursors, source.job, next, deps.queueHooks);
         }
         // F7: the transaction's last step.
         await gateIn();

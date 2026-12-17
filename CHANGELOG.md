@@ -7,6 +7,10 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+- `source`: the connector host (`docs/connectors.md`). `runConnector` runs a `Connector` into a `Loader` under `runPull`, with listing safety as one ordered pipeline after the last batch (`decideListing`: evidence, completeness, grace and a weighted brake, optional confirm, all vanished, then `applyArchival`), sweeps (`listMode: "sweep"`: no cursor read or written), quarantine re-drives (`redrive`, through `refOf`) and a shared `outageBreaker` driven by `classify`'s `FailureKind`. `planConnector` answers the plan and the arithmetic without writing. `graphLoader` is the target-table loader; `graphPullSource` is now built on it. Hash rules: `fieldsV1`, `bodySha256V1`, `opaque(name)`. New exports from `source`: `runConnector`, `planConnector`, `decideListing`, `outageBreaker`, `graphLoader`, `fieldsV1`, `bodySha256V1`, `opaque`, `FAILURE_KINDS`, `ListingRefusedError`, `OutageStoppedError` and their types.
+- **Breaking** (`source`, `source/notion`, `source/drive`): `Connector` changed shape. `capabilities.completeListing` is `canBeComplete`; `hashRule` and `cursorOf` are required; `list(cursor, mode)` takes the list mode and must answer `complete` (true, or `{ complete: false, reason }`), and may answer `present`, `gone` and `empty: "declared"`; `fetch` returns a `SourceDoc` (a `SourceRecord` with `externalId`). `graphPullSource`'s `listingSeen` now reads `complete` from the listing. `notionConnector` reports trashed rows in `gone`, says a watermark listing or one with malformed rows is not complete, and adds `classify`, `confirm` and `refOf` (`NotionTrashedError` is the trash refusal). `driveConnector` no longer counts a root that listed nothing as excluded: the listing says it is not complete instead, so `listed` drops by one per empty root.
+- `runner`: a `cursorOf` that answers `undefined` leaves the stored cursor as it is (it used to fail the batch).
+
 ## 0.36.0 (2026-12-15)
 
 The pull runner clears a quarantined record when a later run lists it again and finds it stored and current, not only when that run writes it.
