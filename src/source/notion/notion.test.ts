@@ -210,7 +210,7 @@ describe("fetchBlocks", () => {
     const h = harness(
       blocksRoute({
         page: [[null, 7, "x", block("ok", "paragraph", { rich_text: [rt("kept")] })]],
-      } as unknown as Parameters<typeof blocksRoute>[0]),
+      }),
     );
     const blocks = await h.client.fetchBlocks("page");
     expect(blocks.map((b) => b.id)).toEqual(["ok"]);
@@ -223,14 +223,14 @@ describe("fetchBlocks", () => {
           [
             block("a", "paragraph", { rich_text: "nope" }),
             block("b", "paragraph", { rich_text: [null, { plain_text: 5 }, rt("ok")] }),
-            block("c", "paragraph", "nope" as unknown as object),
+            { id: "c", type: "paragraph", paragraph: "nope" },
             block("d", "table_row", { cells: "nope" }),
             { id: "e", type: 5 },
             { id: "f", type: "toString" },
             { id: "g", type: "constructor", constructor: { rich_text: [rt("ctor")] } },
           ],
         ],
-      } as unknown as Parameters<typeof blocksRoute>[0]),
+      }),
     );
     const blocks = await h.client.fetchBlocks("page");
     expect(blocks.find((x) => x.id === "b")?.plainText).toBe("ok");
