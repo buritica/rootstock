@@ -262,6 +262,12 @@ export interface PullCounts {
   excludedReasons: readonly Exclusion[];
   /** Subset of `unchanged`: a rename hook claimed the doc. */
   repointed: number;
+  /**
+   * Pending quarantine rows this run resolved (ids written, or found
+   * unchanged, by a committed batch). Not part of `listed`'s balance: a row
+   * resolves for a ref already counted as written or unchanged.
+   */
+  resolved: number;
 }
 
 export interface PullReport extends PullCounts {
@@ -445,6 +451,22 @@ export type RunnerEvent =
       written: number;
       unchanged: number;
       quarantined: number;
+      /** Pending quarantine rows this batch resolved. */
+      resolved: number;
+    }
+  | {
+      /**
+       * After a batch commits, the pending quarantine rows it resolved and
+       * why: `written` ids were loaded by this batch, `unchanged` ids were
+       * found matching what is stored (skipped, repointed, or equal after
+       * the fetch). Absent when the batch resolved none.
+       */
+      type: "runner.resolved";
+      job: string;
+      runId: string;
+      batch: number;
+      written: readonly string[];
+      unchanged: readonly string[];
     }
   | {
       type: "runner.batch_rolled_back";
