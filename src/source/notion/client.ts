@@ -73,7 +73,9 @@ export interface NotionBlockOptions {
    * Notion AI meeting notes keep the raw transcript in its own container
    * beside the notes. `"skip"` leaves that container unread (no request, no
    * `Transcript` heading; a visible-omissions body gets one marker, reason
-   * `"transcript"`) and keeps the notes. Default `"read"`.
+   * `"transcript"`) and keeps the notes. Default `"read"`. Only a container
+   * the `transcription` block names can be skipped: without that id it is
+   * read, unlabelled, and `notion.transcription_unlabelled` is logged.
    */
   readonly transcripts?: "read" | "skip";
 }
