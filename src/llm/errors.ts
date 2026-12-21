@@ -5,7 +5,7 @@
  * reaches a log must not carry a credential out with it.
  */
 
-/** A non-2xx answer. `body` is the scrubbed response text, whole; slice it where you print it. */
+/** A non-2xx answer. `body` is the scrubbed response text, whole (empty when it could not be read); slice it where you print it. */
 export class LlmHttpError extends Error {
   readonly status: number;
   readonly body: string;

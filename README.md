@@ -544,8 +544,9 @@ apps that share it retry differently on purpose.
 - **Pick a transport.** `apiKeyTransport({ apiKey })` sends the key in the
   `x-goog-api-key` header, never the URL, and scrubs it (and its trimmed
   form) from every error it builds. Its errors are `LlmHttpError` (status,
-  scrubbed body, `Retry-After`), `LlmTransportError` (no answer; `timeout`,
-  `code`, no `cause`) and `LlmResponseError` (a body it could not read).
+  scrubbed body, `Retry-After`; the body is empty when it could not be read),
+  `LlmTransportError` (no answer; `timeout`, `code`, no `cause`) and
+  `LlmResponseError` (a 2xx body it could not read).
   `vertexTransport({ project, client })` and `clientTransport({ url, client })`
   post through a request client you authenticate (a `google-auth-library`
   client fits), and its errors pass through untouched.

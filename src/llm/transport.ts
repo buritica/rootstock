@@ -82,9 +82,10 @@ export function scrubSecrets(text: string, secrets: readonly string[], redaction
  *
  * The key is trimmed before it is sent. A key a header cannot carry is
  * refused at send time with `LlmConfigError`, whose message never repeats it.
- * A non-2xx answer rejects with `LlmHttpError`; a request that got no answer
- * with `LlmTransportError`; a body that cannot be read with
- * `LlmResponseError`. Every message passes through `scrub` first.
+ * A non-2xx answer rejects with `LlmHttpError`, whether or not its body could
+ * be read; a request that got no answer, or a 2xx body that timed out, with
+ * `LlmTransportError`; any other unreadable 2xx body with `LlmResponseError`.
+ * Every message passes through `scrub` first.
  */
 export function apiKeyTransport(options: ApiKeyTransportOptions): LlmTransport {
   const raw = options.apiKey;
