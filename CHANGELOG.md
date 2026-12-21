@@ -7,7 +7,8 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
-- `llm`: `apiKeyTransport` keeps a refusal's HTTP status when its body can't be read or stalls: it throws `LlmHttpError` with that status and an empty `body`, so a 429 or 503 stays retryable and a 403 never reads as a timeout. Before, it threw `LlmResponseError` or a transport timeout.
+- `llm`: `apiKeyTransport` keeps a refusal's HTTP status when its body breaks or stalls: it throws `LlmHttpError` with that status and an empty `body`. Before, it threw `LlmResponseError` or a transport timeout. Your `RetryPolicy` now sees these failures as `status`, so a 429 or 503 is retried if you retry that status, a 401 or 403 is not retried as a timeout, and `retryAfterCapMs` applies. A call whose own `deadlineMs` fires during the read still fails with `LlmDeadlineError`.
+- `llm`: `LlmHttpError.bodyError` says why a refusal's body could not be read, scrubbed, from `apiKeyTransport` and the OpenAI-compatible clients. It is undefined when the body was read, even if empty.
 
 ## 0.38.0 (2026-12-17)
 

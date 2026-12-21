@@ -133,16 +133,7 @@ export function apiKeyTransport(options: ApiKeyTransportOptions): LlmTransport {
         throw transportError(err, request.method, scrub);
       }
       if (!res.ok) {
-        // The status is the answer. A refusal whose body breaks or stalls
-        // still reports it, with an empty body: a 429 stays retryable and a
-        // 403 never becomes a timeout.
-        const refused = await res.text().catch(() => "");
-        throw new LlmHttpError(
-          request.method,
-          res.status,
-          scrub(refused),
-          parseRetryAfter(res.headers.get("retry-after")),
-        );
+        throw await refusalError(res, request.method, scrub);
       }
       const text = await readText(res, request.method);
       try {
@@ -245,7 +236,26 @@ function isAbort(err: unknown): boolean {
   return name === "TimeoutError" || name === "AbortError";
 }
 
-/** The error of a request that got no answer, its message scrubbed. */
+/**
+ * The error of a non-2xx answer. The status is the answer: a body that breaks
+ * or stalls still reports it, with an empty `body` and the reason in
+ * `bodyError`, so a 429 stays retryable and a 403 is not a transport timeout.
+ */
+export async function refusalError(
+  res: Response,
+  method: string,
+  scrub: (text: string) => string,
+): Promise<LlmHttpError> {
+  let bodyError: string | undefined;
+  const body = await res.text().catch((err) => {
+    bodyError = scrub(err instanceof Error ? `${err.name}: ${err.message}` : String(err));
+    return "";
+  });
+  const retryAfterMs = parseRetryAfter(res.headers.get("retry-after"));
+  return new LlmHttpError(method, res.status, scrub(body), retryAfterMs, bodyError);
+}
+
+/** The error of a request that got no answer, or a body that failed mid-read, its message scrubbed. */
 export function transportError(
   err: unknown,
   method: string,
