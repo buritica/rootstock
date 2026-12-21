@@ -5,24 +5,34 @@
  * reaches a log must not carry a credential out with it.
  */
 
-/** A non-2xx answer. `body` is the scrubbed response text, whole; slice it where you print it. */
+/** A non-2xx answer. `body` is the scrubbed response text, whole (empty when it could not be read); slice it where you print it. */
 export class LlmHttpError extends Error {
   readonly status: number;
   readonly body: string;
   /** The server's `Retry-After`, in milliseconds, when it sent one this module could read. */
   readonly retryAfterMs: number | undefined;
-  constructor(method: string, status: number, body: string, retryAfterMs: number | undefined) {
+  /** Why `body` could not be read (the runtime's error name and message, scrubbed). Undefined when it was read, even if empty. */
+  readonly bodyError: string | undefined;
+  constructor(
+    method: string,
+    status: number,
+    body: string,
+    retryAfterMs: number | undefined,
+    bodyError?: string,
+  ) {
     super(`${method}: HTTP ${status}`);
     this.name = "LlmHttpError";
     this.status = status;
     this.body = body;
     this.retryAfterMs = retryAfterMs;
+    this.bodyError = bodyError;
   }
 }
 
 /**
- * The request never got an answer: DNS, a reset, a refused connection, or a
- * per-attempt timeout. `message` is the runtime's message, scrubbed; `kind`
+ * The request never got a whole answer: DNS, a reset, a refused connection,
+ * or a per-attempt timeout, which can also fire while a 2xx body is being
+ * read (so the call may have been billed). `message` is the runtime's message, scrubbed; `kind`
  * is the runtime's error name; `code` is its `code` when that is a string
  * (ECONNRESET, ConnectionRefused). There is no `cause`, on purpose.
  */
