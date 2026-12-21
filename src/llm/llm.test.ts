@@ -218,35 +218,24 @@ describe("apiKeyTransport", () => {
   });
 
   test("a refusal whose body breaks or stalls keeps its status, with an empty body", async () => {
-    const refusal = (status: number, name: string) =>
-      ({
-        ok: false,
+    const refusal = (status: number, error: Error) =>
+      new Response(new ReadableStream({ start: (c) => c.error(error) }), {
         status,
-        headers: new Headers({ "retry-after": "3" }),
-        text: async () => {
-          const e = new Error("body gone");
-          e.name = name;
-          throw e;
-        },
-      }) as unknown as Response;
-    const send = (status: number, name: string) =>
-      apiKeyTransport({
-        apiKey: KEY,
-        fetch: (async () => refusal(status, name)) as unknown as typeof fetch,
-      })
-        .send({ model: "m", method: "embedContent", body: {}, timeoutMs: 1000 })
-        .catch((e: unknown) => e);
+        headers: { "retry-after": "3" },
+      });
+    const { fetch } = fakeFetch([
+      () => refusal(429, new Error("read broke")),
+      () => refusal(403, new DOMException("timed out", "TimeoutError")),
+    ]);
+    const transport = apiKeyTransport({ apiKey: KEY, fetch });
+    const send = () =>
+      transport.send({ model: "m", method: "embedContent", body: {}, timeoutMs: 1000 });
 
     // A 429 stays a status, so a retry policy still sees it.
-    const busy = (await send(429, "Error")) as LlmHttpError;
-    expect(busy).toBeInstanceOf(LlmHttpError);
-    expect(busy.status).toBe(429);
-    expect(busy.body).toBe("");
-    expect(busy.retryAfterMs).toBe(3000);
+    const kept = { name: "LlmHttpError", body: "", retryAfterMs: 3000 };
+    await expect(send()).rejects.toMatchObject({ ...kept, status: 429 });
     // A 403 whose body stalls is a 403, never a timeout to retry.
-    const denied = (await send(403, "TimeoutError")) as LlmHttpError;
-    expect(denied).toBeInstanceOf(LlmHttpError);
-    expect(denied.status).toBe(403);
+    await expect(send()).rejects.toMatchObject({ ...kept, status: 403 });
   });
 });
 
