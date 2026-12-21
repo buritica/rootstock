@@ -131,15 +131,19 @@ export function apiKeyTransport(options: ApiKeyTransportOptions): LlmTransport {
       } catch (err) {
         throw transportError(err, request.method, scrub);
       }
-      const text = await readText(res, request.method);
       if (!res.ok) {
+        // The status is the answer. A refusal whose body breaks or stalls
+        // still reports it, with an empty body: a 429 stays retryable and a
+        // 403 never becomes a timeout.
+        const refused = await res.text().catch(() => "");
         throw new LlmHttpError(
           request.method,
           res.status,
-          scrub(text),
+          scrub(refused),
           parseRetryAfter(res.headers.get("retry-after")),
         );
       }
+      const text = await readText(res, request.method);
       try {
         return JSON.parse(text) as unknown;
       } catch {

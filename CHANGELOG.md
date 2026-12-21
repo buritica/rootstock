@@ -7,6 +7,8 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+- `llm`: `apiKeyTransport` keeps a refusal's HTTP status when its body can't be read or stalls: it throws `LlmHttpError` with that status and an empty `body`, so a 429 or 503 stays retryable and a 403 never reads as a timeout. Before, it threw `LlmResponseError` or a transport timeout.
+
 ## 0.38.0 (2026-12-17)
 
 Notion reads that survive malformed JSON, and meeting notes without their raw transcript when an app asks for that.

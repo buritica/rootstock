@@ -216,6 +216,38 @@ describe("apiKeyTransport", () => {
     expect(aborted.timeout).toBe(true);
     expect(aborted.message).not.toContain(KEY);
   });
+
+  test("a refusal whose body breaks or stalls keeps its status, with an empty body", async () => {
+    const refusal = (status: number, name: string) =>
+      ({
+        ok: false,
+        status,
+        headers: new Headers({ "retry-after": "3" }),
+        text: async () => {
+          const e = new Error("body gone");
+          e.name = name;
+          throw e;
+        },
+      }) as unknown as Response;
+    const send = (status: number, name: string) =>
+      apiKeyTransport({
+        apiKey: KEY,
+        fetch: (async () => refusal(status, name)) as unknown as typeof fetch,
+      })
+        .send({ model: "m", method: "embedContent", body: {}, timeoutMs: 1000 })
+        .catch((e: unknown) => e);
+
+    // A 429 stays a status, so a retry policy still sees it.
+    const busy = (await send(429, "Error")) as LlmHttpError;
+    expect(busy).toBeInstanceOf(LlmHttpError);
+    expect(busy.status).toBe(429);
+    expect(busy.body).toBe("");
+    expect(busy.retryAfterMs).toBe(3000);
+    // A 403 whose body stalls is a 403, never a timeout to retry.
+    const denied = (await send(403, "TimeoutError")) as LlmHttpError;
+    expect(denied).toBeInstanceOf(LlmHttpError);
+    expect(denied.status).toBe(403);
+  });
 });
 
 describe("vertexTransport", () => {
