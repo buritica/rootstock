@@ -925,9 +925,11 @@ process.on("SIGTERM", async () => {
   default 0, off) keeps the JWKS route's 200 in memory: one read of the
   auth store per TTL, concurrent misses sharing it, a failed read never
   kept, each answer sent with `Cache-Control: public, max-age=<TTL s>`; a
-  rotated key reaches verifiers after at most the TTL. Better Auth 1.7.17's
-  verifier keeps a fetched JWKS for five minutes, but its `/jwks` endpoint
-  reads the store on every hit. `defineAuth`'s `cimdFetch` (0.17.0) replaces
+  rotated key reaches verifiers after at most the TTL. `defineAuth`'s own
+  verify never fetches `/jwks` from Better Auth 1.7.30 on (it reads the keys
+  in process), so the cache serves other verifiers; up to 1.7.29 it keeps a
+  fetched JWKS for five minutes, and the `/jwks` endpoint reads the store on
+  every hit. `defineAuth`'s `cimdFetch` (0.17.0) replaces
   the CIMD plugin's SSRF-safe fetcher (the default), for tests or a runtime
   with its own network boundary. `credentials` admits static bearer
   tokens ahead of OAuth. A `node:http` server that serves Better Auth itself
