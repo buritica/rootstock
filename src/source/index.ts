@@ -373,8 +373,7 @@ async function storedHashes(
 
 /** A reconcile pass: what it applied, or why it refused the whole pass. */
 export type ReconcileOutcome =
-  | ReconcileCounts
-  | { refused: "incomplete" | "empty" | "brake"; planned: number; held: number };
+  ReconcileCounts | { refused: "incomplete" | "empty" | "brake"; planned: number; held: number };
 
 /**
  * Applies `decideArchival` to one surface inside `tx`: parks and unparks

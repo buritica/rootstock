@@ -17,8 +17,7 @@ import { validateSources } from "./validate.ts";
 
 export type Entry = "deploy" | "manual";
 export type Backup =
-  | { readonly run: (plan: MigrationPlan) => Promise<void> }
-  | { readonly skip: string };
+  { readonly run: (plan: MigrationPlan) => Promise<void> } | { readonly skip: string };
 
 export interface ApplyOptions {
   readonly entry: Entry;

@@ -8,12 +8,7 @@ import { refusals } from "./errors.ts";
 import { type EmbedSlice, type VectorTable, vectorTable } from "./slice.ts";
 
 export type StaleReason =
-  | "missing"
-  | "hashDrift"
-  | "modelDrift"
-  | "chunkingDrift"
-  | "incomplete"
-  | "unstamped";
+  "missing" | "hashDrift" | "modelDrift" | "chunkingDrift" | "incomplete" | "unstamped";
 
 /** Every reason, in the order `where` ORs them. */
 const STALE_REASONS: readonly StaleReason[] = Object.freeze([
