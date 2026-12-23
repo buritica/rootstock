@@ -7,6 +7,16 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+## 0.40.0 (2026-12-23)
+
+A BM25 leg for `pg_textsearch`, the text search the bench measured best, so an app on PostgreSQL 17 or later with that extension can rank its own table by BM25.
+
+**Who should upgrade:** apps that have, or plan, a `pg_textsearch` index and want BM25 ranking (dian first, then mycel, on severo's Postgres). Others gain nothing; the Better Auth dev pin below changes no peer range.
+
+**Breaking:** none. One new export in `retrieval`; nothing existing changes.
+
+**Migrations:** none in rootstock. The app's own migration creates its `bm25` index, after a superuser preloads and creates the extension (see the line below for the deploy order).
+
 - `retrieval`: `textsearchRanked`, a BM25 leg over a `pg_textsearch` index (Timescale, PostgreSQL License): `<expr> <@> to_bm25query(query, 'index')` as a fragment over the app's own table, with the indexed expression repeated, an optional `normalize` wrapper on the query (accent folding), a scope after the index scan, and non-matches (score 0) dropped. Beside `bm25Query`, which speaks `lakebase_text`. Before first use: the extension preloaded (`shared_preload_libraries`, a restart), created in the database by a superuser or the owner (it is not trusted), and the index built and deployed before the code that queries it. `normalize` names an app-defined IMMUTABLE wrapper (`immutable_unaccent` over `unaccent`), the one the index uses. A scoped list can come back short with more rows matching and nothing says so. `bm25IndexesFound` cannot see this index. Checked against pg_textsearch 1.6.1 on PostgreSQL 18, where the index scan holds under a generic plan. This repo's tests pin the statement only.
 
 - Dev pin Better Auth 1.7.30 (`better-auth`, `@better-auth/*`, and the
