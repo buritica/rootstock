@@ -18,7 +18,10 @@
  * `limit` means that few rows matched. The inner `ORDER BY` is the index scan;
  * the outer one only drops non-matches and keeps the order, with `tiebreak`
  * after `score`. `tiebreak` does not reach the inner `LIMIT`, so which of
- * several rows tied at the cut survive it is up to the index scan.
+ * several rows tied at the cut survive it is up to the index scan. It sits in
+ * the outer statement, which sees only the subquery `bm25`: name columns as
+ * `select` outputs them (`chunk_id`), never through the `from` alias
+ * (`c.chunk_id` fails with "missing FROM-clause entry").
  *
  * The outer statement names the score bare over `SELECT *`: a `select` that
  * already returns a column named like `scoreAs` (`c.*` on a table with a
@@ -28,18 +31,31 @@
  * `to_bm25query` does with it is the extension's business, so guard an empty
  * query in the app, as with {@link bm25Query}.
  *
+ * `normalize` names a function the app owns: `immutable_unaccent` in the
+ * examples is an app-defined IMMUTABLE wrapper over `unaccent` (which is not
+ * immutable, so it cannot sit in an index expression), the same one the index
+ * uses.
+ *
  * BEFORE FIRST USE: `pg_textsearch` must be in `shared_preload_libraries`
  * (a server restart), `create extension pg_textsearch` in the database (it is
  * not a trusted extension, so a superuser or the database owner with that
  * right runs it), and the index built. Ship the index before the code that
  * queries it. This repo's Postgres test images do not ship the extension, so
  * its tests pin the statement only; the app that adopts it owns the
- * integration test.
+ * integration test. Missing pieces fail at query time, never at build time:
+ * "function to_bm25query does not exist" or "operator does not exist: text
+ * <@> ..." means the extension is not created (or not preloaded); an unknown
+ * index name errors from the extension. `bm25IndexesFound` cannot check
+ * for this index at boot: it matches an indexed column, and a `pg_textsearch`
+ * index is over an expression. Probe `pg_class` joined to `pg_am`
+ * (`amname = 'bm25'`) by index name instead.
  *
  * `where` runs after the index hands back its candidates, so a narrow scope
  * can return fewer than `limit` rows even when more rows match; prefer a
  * partial index for a fixed scope. Nothing here reports that (unlike
- * `bm25Scoped`'s `incomplete`).
+ * `bm25Scoped`'s `incomplete`): to act on it, wrap the leg in `withFallback`
+ * with a `when` that doubts a short answer (rows returned below the take) and
+ * a fallback that scans the scope exactly.
  */
 import { type Fragment, sql, trusted } from "./fragment.ts";
 // ponytail: borrows lexical's name check; move it into fragment.ts when a third builder needs it

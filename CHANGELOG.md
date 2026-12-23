@@ -7,7 +7,7 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
-- `retrieval`: `textsearchRanked`, a BM25 leg over a `pg_textsearch` index (Timescale, PostgreSQL License): `<expr> <@> to_bm25query(query, 'index')` as a fragment over the app's own table, with the indexed expression repeated, an optional `normalize` wrapper on the query (accent folding), a scope after the index scan, and non-matches (score 0) dropped. Beside `bm25Query`, which speaks `lakebase_text`. Needs the extension preloaded and created; this repo's tests pin the statement only.
+- `retrieval`: `textsearchRanked`, a BM25 leg over a `pg_textsearch` index (Timescale, PostgreSQL License): `<expr> <@> to_bm25query(query, 'index')` as a fragment over the app's own table, with the indexed expression repeated, an optional `normalize` wrapper on the query (accent folding), a scope after the index scan, and non-matches (score 0) dropped. Beside `bm25Query`, which speaks `lakebase_text`. Before first use: the extension preloaded (`shared_preload_libraries`, a restart), created in the database by a superuser or the owner (it is not trusted), and the index built and deployed before the code that queries it. `normalize` names an app-defined IMMUTABLE wrapper (`immutable_unaccent` over `unaccent`), the one the index uses. A scoped list can come back short with more rows matching and nothing says so. `bm25IndexesFound` cannot see this index. Checked against pg_textsearch 1.6.1 on PostgreSQL 18, where the index scan holds under a generic plan. This repo's tests pin the statement only.
 
 - Dev pin Better Auth 1.7.30 (`better-auth`, `@better-auth/*`, and the
   `overrides` that hold `@better-auth/core` and `oauth-provider` to it). No
