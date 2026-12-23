@@ -9,11 +9,11 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## 0.40.0 (2026-12-23)
 
-A BM25 leg for `pg_textsearch`, the text search the bench measured best, so an app on PostgreSQL 17 or later with that extension can rank its own table by BM25.
+A BM25 leg for `pg_textsearch`, the text ranking rootstock-bench measured best (68% of gold documents in the first ten results, against 52% for the best ranking without an extension), so an app whose PostgreSQL has that extension can rank its own table by BM25. Checked on PostgreSQL 18.
 
-**Who should upgrade:** apps that have, or plan, a `pg_textsearch` index and want BM25 ranking. Others gain nothing; the Better Auth dev pin below changes no peer range.
+**Who should upgrade:** apps that have, or plan, a `pg_textsearch` index and want BM25 ranking. Others gain nothing; the Better Auth dev pin below changes no peer range, and its behavior comes with an app's own Better Auth 1.7.30, whatever rootstock version it runs.
 
-**Breaking:** none. One new export in `retrieval`; nothing existing changes.
+**Breaking:** none. Two new exports in `retrieval` (`textsearchRanked`, `TextsearchRankedInput`); nothing existing changes.
 
 **Migrations:** none in rootstock. The app's own migration creates its `bm25` index, after a superuser preloads and creates the extension (see the line below for the deploy order).
 
