@@ -14,9 +14,19 @@
  * applies the same wrapper to the query text, so accents fold on both sides.
  *
  * Scores are negative, lower is better. A row that shares no term with the
- * query scores 0 and is left out, so a list shorter than `limit` means that
- * few rows matched. The inner `ORDER BY` is the index scan; the outer one
- * only drops non-matches and keeps the order, with `tiebreak` after `score`.
+ * query scores 0 and is left out, so without `where` a list shorter than
+ * `limit` means that few rows matched. The inner `ORDER BY` is the index scan;
+ * the outer one only drops non-matches and keeps the order, with `tiebreak`
+ * after `score`. `tiebreak` does not reach the inner `LIMIT`, so which of
+ * several rows tied at the cut survive it is up to the index scan.
+ *
+ * The outer statement names the score bare over `SELECT *`: a `select` that
+ * already returns a column named like `scoreAs` (`c.*` on a table with a
+ * `score` column) fails as ambiguous; pick another `scoreAs`.
+ *
+ * An empty or all-stopword `query` is not guarded here; what
+ * `to_bm25query` does with it is the extension's business, so guard an empty
+ * query in the app, as with {@link bm25Query}.
  *
  * BEFORE FIRST USE: `pg_textsearch` must be in `shared_preload_libraries`
  * (a server restart), `create extension pg_textsearch` in the database (it is
@@ -27,9 +37,12 @@
  * integration test.
  *
  * `where` runs after the index hands back its candidates, so a narrow scope
- * can return fewer than `limit` rows; prefer a partial index for a fixed scope.
+ * can return fewer than `limit` rows even when more rows match; prefer a
+ * partial index for a fixed scope. Nothing here reports that (unlike
+ * `bm25Scoped`'s `incomplete`).
  */
 import { type Fragment, sql, trusted } from "./fragment.ts";
+// ponytail: borrows lexical's name check; move it into fragment.ts when a third builder needs it
 import { checkedName as lexicalName } from "./lexical.ts";
 
 const checkedName = (what: string, name: string) => lexicalName(what, name, "textsearch");
@@ -60,8 +73,10 @@ export interface TextsearchRankedInput {
  * `SELECT * FROM (SELECT <select>, (<document> <@> q)::float8 AS <scoreAs>
  * FROM <from> [WHERE <where>] ORDER BY <document> <@> q LIMIT <limit>) bm25
  * WHERE <scoreAs> < 0 ORDER BY <scoreAs>[, tiebreak]`, where `q` is
- * `to_bm25query(<query>, '<index>')`. Ask for `limit + 1` and cut with
- * `cutLeg` to learn whether the cap cut the list.
+ * `to_bm25query(<query>, '<index>')`. Without `where`, ask for `limit + 1`
+ * and cut with `cutLeg` to learn whether the cap cut the list. With `where`,
+ * `truncated: false` does not prove the list complete: the scope may have cut
+ * it below the index's candidates.
  */
 export function textsearchRanked(input: TextsearchRankedInput): Fragment {
   if (!Number.isInteger(input.limit) || input.limit < 1) {

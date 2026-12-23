@@ -50,8 +50,25 @@ describe("textsearchRanked", () => {
     expect(f.params).toEqual(["tarifa del IVA", "es", "tarifa del IVA", 21]);
   });
 
+  test("numbers the doubled query bind around a scope, with normalize", () => {
+    const f = textsearchRanked({
+      ...base,
+      normalize: "immutable_unaccent",
+      where: sql`lang = ${"es"}`,
+    });
+    expect(f.text).toContain(
+      "(immutable_unaccent(text) <@> to_bm25query(immutable_unaccent($1::text)",
+    );
+    expect(f.text).toContain(
+      "WHERE lang = $2\n   ORDER BY immutable_unaccent(text) <@> to_bm25query(immutable_unaccent($3::text)",
+    );
+    expect(f.params).toEqual(["tarifa del IVA", "es", "tarifa del IVA", 21]);
+  });
+
   test("refuses names that are not plain, and a bad limit", () => {
-    expect(() => textsearchRanked({ ...base, index: "x'; drop" })).toThrow(/index/);
+    expect(() => textsearchRanked({ ...base, index: "x'; drop" })).toThrow(
+      /^rootstock textsearch: index/,
+    );
     expect(() => textsearchRanked({ ...base, normalize: "f(x)" })).toThrow(/normalize/);
     expect(() => textsearchRanked({ ...base, scoreAs: "Score" })).toThrow(/scoreAs/);
     expect(() => textsearchRanked({ ...base, limit: 0 })).toThrow(/limit/);
