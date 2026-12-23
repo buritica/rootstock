@@ -7,6 +7,15 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+- Dev pin Better Auth 1.7.30 (`better-auth`, `@better-auth/*`, and the
+  `overrides` that hold `@better-auth/core` and `oauth-provider` to it). No
+  peer range changes. Consumers on Better Auth 1.7.30 or later: `defineAuth`'s
+  `verify` (`requireMcpAuth`) reads the signing keys in process instead of
+  fetching `<baseURL>/jwks`, so an unreachable or failing `/jwks` no longer
+  turns a valid token into `bodies.jwksFailure` (503) with
+  `serve.auth_threw` `jwks: true`. Alerts keyed on that log line stop firing
+  for this cause; the classifier is unchanged for 1.7.17 to 1.7.29.
+
 ## 0.39.0 (2026-12-21)
 
 A model refusal keeps its HTTP status when its body can't be read, so retry policies see a 429 or 403 for what it is.
