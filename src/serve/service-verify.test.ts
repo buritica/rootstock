@@ -1,10 +1,12 @@
-// serve's JWKS classifier against the real verifier: defineAuth's verify
-// (Better Auth's requireMcpAuth) fetching its own <baseURL>/jwks from a server
-// that refuses the connection, answers an HTTP error, or never answers. The
-// classifier matches Better Auth's error texts, jose's error code and Bun 1.3's
-// fetch connection codes; the fake
-// auth layer throws hand-made copies, so only these tests see an upstream
-// patch change them (the peer range admits every 1.7.x).
+// defineAuth's verify (Better Auth's requireMcpAuth) against an auth server
+// whose own <baseURL>/jwks refuses the connection, resets it, answers an HTTP
+// error, or never answers. From Better Auth 1.7.30 (the dev pin) the verifier
+// reads the signing keys in process when no jwksUrl is given, so a token the
+// instance signed verifies without fetching /jwks at all: none of these
+// reaches serve's JWKS classifier. Up to 1.7.29 the same requests threw
+// "JWKS fetch failed" or jose's JWKSTimeout, which serve answers with
+// bodies.jwksFailure; the fake auth layer's hand-made copies keep that
+// classifier covered for consumers still on those versions.
 
 import { afterAll, describe, expect, test } from "bun:test";
 import { harness } from "./auth/auth.test-support.ts";
@@ -12,15 +14,13 @@ import { call, makeService, mcpRequest, TRANSPORT_TEXT } from "./service.test-su
 
 const both = { bearer: true, oauth: true };
 
-// Better Auth also logs each refused fetch through its own global logger
-// (stderr, outside serve's log): the noise in this file's output is expected.
 const quiet = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
 const badGateway = Bun.serve({
   port: 0,
   hostname: "127.0.0.1",
   fetch: () => new Response("bad gateway", { status: 502, statusText: "Bad Gateway" }),
 });
-// Accepts the connection and never answers: jose's 5 s JWKSTimeout.
+// Accepts the connection and never answers (up to 1.7.29: jose's 5 s JWKSTimeout).
 const stalled = Bun.listen({
   hostname: "127.0.0.1",
   port: 0,
@@ -37,9 +37,7 @@ const resets = Bun.listen({
     open() {},
   },
 });
-// Bound, then closed: a refused connection. Refused and reset are Better
-// Auth's "JWKS fetch failed" on Bun 1.4+, Bun's own codes on 1.3; both log the
-// same line.
+// Bound, then closed: a refused connection.
 const refusedPort = quiet.port;
 quiet.stop(true);
 afterAll(() => {
@@ -82,36 +80,22 @@ async function answerFor(baseURL: string) {
   };
 }
 
-describe("the real verifier's JWKS throws (Better Auth 1.7.17, jose 6)", () => {
-  test("a refused connection is unreachable: bodies.jwksFailure", async () => {
-    expect(await answerFor(`http://127.0.0.1:${refusedPort}`)).toEqual({
-      status: 503,
-      retryAfter: "5",
-      threw: [["Error", true, true]],
-    });
+describe("the real verifier reads its keys in process (Better Auth 1.7.30)", () => {
+  const ok = { status: 200, retryAfter: null, threw: [] };
+
+  test("a refused /jwks connection is never dialled: the token verifies", async () => {
+    expect(await answerFor(`http://127.0.0.1:${refusedPort}`)).toEqual(ok);
   });
 
-  test("a connection reset is unreachable: bodies.jwksFailure", async () => {
-    expect(await answerFor(`http://127.0.0.1:${resets.port}`)).toEqual({
-      status: 503,
-      retryAfter: "5",
-      threw: [["Error", true, true]],
-    });
+  test("a connection reset on /jwks is never dialled: the token verifies", async () => {
+    expect(await answerFor(`http://127.0.0.1:${resets.port}`)).toEqual(ok);
   });
 
-  test("an HTTP error from /jwks is a JWKS failure, not unreachable", async () => {
-    expect(await answerFor(`http://127.0.0.1:${badGateway.port}`)).toEqual({
-      status: 503,
-      retryAfter: "5",
-      threw: [["Error", true, false]],
-    });
+  test("an HTTP error from /jwks is never fetched: the token verifies", async () => {
+    expect(await answerFor(`http://127.0.0.1:${badGateway.port}`)).toEqual(ok);
   });
 
-  test("a /jwks that never answers times out at 5 s as unreachable", async () => {
-    expect(await answerFor(`http://127.0.0.1:${stalled.port}`)).toEqual({
-      status: 503,
-      retryAfter: "5",
-      threw: [["JWKSTimeout", true, true]],
-    });
-  }, 15_000);
+  test("a /jwks that never answers is never waited on: the token verifies", async () => {
+    expect(await answerFor(`http://127.0.0.1:${stalled.port}`)).toEqual(ok);
+  });
 });
