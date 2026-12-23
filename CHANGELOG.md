@@ -7,6 +7,8 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+- `retrieval`: `textsearchRanked`, a BM25 leg over a `pg_textsearch` index (Timescale, PostgreSQL License): `<expr> <@> to_bm25query(query, 'index')` as a fragment over the app's own table, with the indexed expression repeated, an optional `normalize` wrapper on the query (accent folding), a scope after the index scan, and non-matches (score 0) dropped. Beside `bm25Query`, which speaks `lakebase_text`. Needs the extension preloaded and created; this repo's tests pin the statement only.
+
 - Dev pin Better Auth 1.7.30 (`better-auth`, `@better-auth/*`, and the
   `overrides` that hold `@better-auth/core` and `oauth-provider` to it). No
   peer range changes. Consumers on Better Auth 1.7.30 or later: `defineAuth`'s
