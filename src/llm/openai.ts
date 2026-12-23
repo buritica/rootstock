@@ -10,13 +10,8 @@
 import type { Embedder } from "../graph/chunks.ts";
 import { isList, type Json, objectOf } from "../json.ts";
 import { type Failure, type RetryPolicy, runAttempts } from "./call.ts";
-import { LlmConfigError, LlmHttpError, LlmResponseError } from "./errors.ts";
-import {
-  INVALID_HEADER_CHARS,
-  parseRetryAfter,
-  scrubSecrets,
-  transportError,
-} from "./transport.ts";
+import { LlmConfigError, LlmResponseError } from "./errors.ts";
+import { INVALID_HEADER_CHARS, refusalError, scrubSecrets, transportError } from "./transport.ts";
 
 /** Retries 408, 429 and 5xx answers and transport failures: 3 more attempts, 0.5 s then doubling, `Retry-After` honoured up to 30 s. */
 export const OPENAI_DEFAULT_RETRY: RetryPolicy = Object.freeze({
@@ -87,12 +82,7 @@ async function post(
         throw transportError(err, method, scrub);
       }
       if (!res.ok) {
-        throw new LlmHttpError(
-          method,
-          res.status,
-          scrub(await res.text().catch(() => "")),
-          parseRetryAfter(res.headers.get("retry-after")),
-        );
+        throw await refusalError(res, method, scrub);
       }
       const text = await res.text().catch((err) => {
         throw transportError(err, method, scrub);

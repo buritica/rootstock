@@ -7,6 +7,19 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+## 0.39.0 (2026-12-21)
+
+A model refusal keeps its HTTP status when its body can't be read, so retry policies see a 429 or 403 for what it is.
+
+**Who should upgrade:** apps that call Gemini through `apiKeyTransport` (a 429 or 503 with a broken body is now retried by a policy that retries that status, and a 401 or 403 with a stalled body is no longer retried as a timeout), and apps on `apiKeyTransport` or the OpenAI-compatible clients that want to log why a refusal's body was unreadable (`LlmHttpError.bodyError`). Apps on `vertexTransport` or `clientTransport` only, or not on `llm`, gain nothing.
+
+**Breaking:** one behaviour change in `llm`. A refused call through `apiKeyTransport` whose body breaks or stalls now throws `LlmHttpError` (with the status, an empty `body` and `bodyError`); before, it threw `LlmResponseError` or a transport timeout. Code that caught those for a refusal should catch `LlmHttpError`. A `RetryPolicy` that retries transport or response failures but not the refusal's status no longer retries these calls, and one with `retryAfterCapMs` fails at once when `Retry-After` is above the cap. One type change: `LlmHttpError` has a new `bodyError: string | undefined` property, so an object literal typed as `LlmHttpError` (a test fake, say) must include it; `new LlmHttpError(...)` calls still compile.
+
+**Migrations:** none.
+
+- `llm`: `apiKeyTransport` keeps a refusal's HTTP status when its body breaks or stalls: it throws `LlmHttpError` with that status and an empty `body`. Before, it threw `LlmResponseError` or a transport timeout. Your `RetryPolicy` now sees these failures as `status`, so a 429 or 503 is retried if you retry that status, a 401 or 403 is not retried as a timeout, and `retryAfterCapMs` applies. A call whose own `deadlineMs` fires during the read still fails with `LlmDeadlineError`.
+- `llm`: `LlmHttpError.bodyError` says why a refusal's body could not be read, scrubbed, from `apiKeyTransport` and the OpenAI-compatible clients. It is undefined when the body was read, even if empty.
+
 ## 0.38.0 (2026-12-17)
 
 Notion reads that survive malformed JSON, and meeting notes without their raw transcript when an app asks for that.

@@ -99,6 +99,22 @@ describe("openAiEmbedder", () => {
     expect(bad.seen.length).toBe(1);
   });
 
+  test("a refusal whose body breaks keeps its status and says why", async () => {
+    const { f } = fakeFetch(
+      () =>
+        new Response(new ReadableStream({ start: (c) => c.error(new Error("near sk-secret")) }), {
+          status: 403,
+        }),
+    );
+    const e = openAiEmbedder({ baseUrl: "x", model: "m", dims: 1, apiKey: "sk-secret", fetch: f });
+    await expect(e.embed(["a"])).rejects.toMatchObject({
+      name: "LlmHttpError",
+      status: 403,
+      body: "",
+      bodyError: "Error: near <redacted>",
+    });
+  });
+
   test("refuses bad options", () => {
     expect(() => openAiEmbedder({ baseUrl: "x", model: "m", dims: 0 })).toThrow(LlmConfigError);
     expect(() => openAiEmbedder({ baseUrl: "x", model: "", dims: 1 })).toThrow(LlmConfigError);

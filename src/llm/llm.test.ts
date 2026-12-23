@@ -216,6 +216,47 @@ describe("apiKeyTransport", () => {
     expect(aborted.timeout).toBe(true);
     expect(aborted.message).not.toContain(KEY);
   });
+
+  test("a refusal whose body is empty has no bodyError", async () => {
+    const { fetch } = fakeFetch([() => new Response(null, { status: 503 })]);
+    await expect(
+      apiKeyTransport({ apiKey: KEY, fetch }).send({
+        model: "m",
+        method: "embedContent",
+        body: {},
+        timeoutMs: 1000,
+      }),
+    ).rejects.toMatchObject({ status: 503, body: "", bodyError: undefined });
+  });
+
+  test("a refusal whose body breaks or stalls keeps its status, and says why the body is empty", async () => {
+    const refusal = (status: number, error: Error) =>
+      new Response(new ReadableStream({ start: (c) => c.error(error) }), {
+        status,
+        headers: { "retry-after": "3" },
+      });
+    const { fetch } = fakeFetch([
+      () => refusal(429, new Error(`read broke near ${KEY}`)),
+      () => refusal(403, new DOMException("timed out", "TimeoutError")),
+    ]);
+    const transport = apiKeyTransport({ apiKey: KEY, fetch });
+    const send = () =>
+      transport.send({ model: "m", method: "embedContent", body: {}, timeoutMs: 1000 });
+
+    // A 429 stays a status, so a retry policy still sees it.
+    const kept = { name: "LlmHttpError", body: "", retryAfterMs: 3000 };
+    await expect(send()).rejects.toMatchObject({
+      ...kept,
+      status: 429,
+      bodyError: "Error: read broke near <redacted>",
+    });
+    // A 403 whose body stalls is a 403, never a timeout to retry.
+    await expect(send()).rejects.toMatchObject({
+      ...kept,
+      status: 403,
+      bodyError: "TimeoutError: timed out",
+    });
+  });
 });
 
 describe("vertexTransport", () => {
