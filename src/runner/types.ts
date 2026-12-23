@@ -304,12 +304,7 @@ export interface PlanArgs<R extends PullRef, D extends PullDoc, N> {
 }
 
 export type PlanAction =
-  | "unchanged"
-  | "duplicate"
-  | "new"
-  | "changed"
-  | "fetch-failed"
-  | "id-mismatch";
+  "unchanged" | "duplicate" | "new" | "changed" | "fetch-failed" | "id-mismatch";
 
 export interface PlanItem {
   externalId: string;

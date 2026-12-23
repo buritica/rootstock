@@ -7,8 +7,7 @@ import { partCharBudget, splitBodyWithinBudget } from "./budget.ts";
 
 /** UTF-16 offsets `[charStart, charEnd)` of a window in its body, or nulls when it could not be located. */
 export type WindowOffsets =
-  | { charStart: number; charEnd: number }
-  | { charStart: null; charEnd: null };
+  { charStart: number; charEnd: number } | { charStart: null; charEnd: null };
 
 export interface WindowBodyInput {
   /** Charged against the budget, and named in the refusal message. */
