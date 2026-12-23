@@ -52,10 +52,11 @@ export interface TsqueryOptions {
 
 const NAME = /^[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)?$/;
 
-function checkedName(what: string, name: string): string {
+/** `name` if it is a plain lowercase (optionally schema-qualified) name; throws otherwise. */
+export function checkedName(what: string, name: string, module = "lexical"): string {
   if (!NAME.test(name)) {
     throw new Error(
-      `rootstock lexical: ${what} must be a plain lowercase name, got ${JSON.stringify(name)}`,
+      `rootstock ${module}: ${what} must be a plain lowercase name, got ${JSON.stringify(name)}`,
     );
   }
   return name;

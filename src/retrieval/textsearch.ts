@@ -30,17 +30,9 @@
  * can return fewer than `limit` rows; prefer a partial index for a fixed scope.
  */
 import { type Fragment, sql, trusted } from "./fragment.ts";
+import { checkedName as lexicalName } from "./lexical.ts";
 
-const NAME = /^[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)?$/;
-
-function checkedName(what: string, name: string): string {
-  if (!NAME.test(name)) {
-    throw new Error(
-      `rootstock textsearch: ${what} must be a plain lowercase name, got ${JSON.stringify(name)}`,
-    );
-  }
-  return name;
-}
+const checkedName = (what: string, name: string) => lexicalName(what, name, "textsearch");
 
 export interface TextsearchRankedInput {
   /** The columns before the score (`chunk_id, article_id`). */
