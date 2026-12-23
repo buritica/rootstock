@@ -11,7 +11,7 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 A BM25 leg for `pg_textsearch`, the text search the bench measured best, so an app on PostgreSQL 17 or later with that extension can rank its own table by BM25.
 
-**Who should upgrade:** apps that have, or plan, a `pg_textsearch` index and want BM25 ranking (dian first, then mycel, on severo's Postgres). Others gain nothing; the Better Auth dev pin below changes no peer range.
+**Who should upgrade:** apps that have, or plan, a `pg_textsearch` index and want BM25 ranking. Others gain nothing; the Better Auth dev pin below changes no peer range.
 
 **Breaking:** none. One new export in `retrieval`; nothing existing changes.
 
