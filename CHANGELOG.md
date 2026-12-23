@@ -7,6 +7,16 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+## 0.40.0 (2026-12-23)
+
+A BM25 leg for `pg_textsearch`, the text ranking rootstock-bench measured best (its `docs/lexical-results.md`, 2026-12-12: 68% of gold documents in the first ten results, against 52% for the best ranking without an extension), so an app whose PostgreSQL has that extension can rank its own table by BM25. Checked on PostgreSQL 18.7; the extension's prebuilt package needs 18.7 and fails to load on 18.6.
+
+**Who should upgrade:** apps that have, or plan, a `pg_textsearch` index and want BM25 ranking. Others gain nothing; the Better Auth dev pin below changes no peer range, and its behavior comes with an app's own Better Auth 1.7.30, whatever rootstock version it runs.
+
+**Breaking:** none. Two new exports in `retrieval` (`textsearchRanked`, `TextsearchRankedInput`); nothing existing changes.
+
+**Migrations:** none in rootstock. The app's own migration creates its `bm25` index, after a superuser preloads and creates the extension (see the line below for the deploy order).
+
 - `retrieval`: `textsearchRanked`, a BM25 leg over a `pg_textsearch` index (Timescale, PostgreSQL License): `<expr> <@> to_bm25query(query, 'index')` as a fragment over the app's own table, with the indexed expression repeated, an optional `normalize` wrapper on the query (accent folding), a scope after the index scan, and non-matches (score 0) dropped. Beside `bm25Query`, which speaks `lakebase_text`. Before first use: the extension preloaded (`shared_preload_libraries`, a restart), created in the database by a superuser or the owner (it is not trusted), and the index built and deployed before the code that queries it. `normalize` names an app-defined IMMUTABLE wrapper (`immutable_unaccent` over `unaccent`), the one the index uses. A scoped list can come back short with more rows matching and nothing says so. `bm25IndexesFound` cannot see this index. Checked against pg_textsearch 1.6.1 on PostgreSQL 18, where the index scan holds under a generic plan. This repo's tests pin the statement only.
 
 - Dev pin Better Auth 1.7.30 (`better-auth`, `@better-auth/*`, and the
