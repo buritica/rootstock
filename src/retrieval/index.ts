@@ -90,6 +90,7 @@ export {
   type StepStrategy,
   searchPipeline,
 } from "./run-legs.ts";
+export { type TextsearchRankedInput, textsearchRanked } from "./textsearch.ts";
 export {
   type Grouped,
   groupByBest,
