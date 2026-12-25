@@ -11,7 +11,7 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 `ingestRefs`: a webhook's page ids or a push batch's docs run into the same `Loader` a connector's pull uses, as one run with its own row, quarantine and a verdict per record, so an app's live-update path stops being a second writer beside its crawl.
 
-**Who should upgrade:** apps with a webhook or push path that writes the same records their pull writes (compass's Notion webhook is the first). Others gain nothing.
+**Who should upgrade:** apps with a webhook or push path that writes the same records their pull writes (a Notion webhook that re-fetches the pages it names, for example). Others gain nothing.
 
 **Breaking:** type-only, for code that reads `PullArgs["cursors"]`: it is now `CursorTable | null`. Callers that pass a table to `runPull` are unchanged, and nothing at runtime changes for them.
 
