@@ -164,14 +164,15 @@ export class OutageStoppedError extends Error {
   }
 }
 
-const bad = (field: string, what: string, value: unknown, fn = "runConnector") =>
+/** The runner input error; `ingestRefs` shares it. */
+export const bad = (field: string, what: string, value: unknown, fn = "runConnector") =>
   new RootstockRunnerError(
     "ERR_ROOTSTOCK_RUNNER_INPUT",
     `${fn}(): ${field} ${what} — got ${String(value)}`,
   );
 
-/** The loader checks `runConnector` and `planConnector` share; no I/O. */
-function checkLoaderFits(
+/** The loader checks `runConnector`, `planConnector` and `ingestRefs` share; no I/O. */
+export function checkLoaderFits(
   fn: string,
   connector: Pick<Connector, "hashRule" | "confirm">,
   loader: Pick<Loader<unknown>, "hashRule" | "held" | "applyArchival">,
@@ -247,9 +248,8 @@ function checkListingFacts(
   }
 }
 
-function classifyOf<Ref extends PullRef, Doc extends PullDoc>(
-  c: Connector<Ref, Doc>,
-): (err: unknown) => FailureKind {
+/** The connector's classifier, `transient` when it is missing, throws or answers an unknown kind. */
+export function classifyOf(c: Pick<Connector, "classify">): (err: unknown) => FailureKind {
   return (err) => {
     if (c.classify === undefined) return "transient";
     try {

@@ -17,19 +17,18 @@ import {
   type PullRef,
   type PullReport,
   type PullSource,
-  RootstockRunnerError,
   runPull,
 } from "../runner/index.ts";
 import type { QuarantineTable, RunsSlice } from "../runs/index.ts";
-import {
-  type Connector,
-  type ConnectorListing,
-  FAILURE_KINDS,
-  type FailureKind,
-  type Loader,
-  type LoaderRun,
-  type LoaderSession,
+import type {
+  Connector,
+  ConnectorListing,
+  FailureKind,
+  Loader,
+  LoaderRun,
+  LoaderSession,
 } from "./connector.ts";
+import { checkLoaderFits, classifyOf, bad as inputError } from "./host.ts";
 
 /** What happened to one input record. `skipped` and every failure carry a reason. */
 export type VerdictStatus = "indexed" | "unchanged" | "skipped" | "retry" | "error";
@@ -110,10 +109,7 @@ export interface IngestReport extends PullReport {
 }
 
 const bad = (field: string, what: string, value: unknown) =>
-  new RootstockRunnerError(
-    "ERR_ROOTSTOCK_RUNNER_INPUT",
-    `ingestRefs(): ${field} ${what} — got ${String(value)}`,
-  );
+  inputError(field, what, value, "ingestRefs");
 
 /** A fetch failure a later attempt can outlive answers `retry`; the record's own fault answers `error`. */
 const RETRY_KINDS: ReadonlySet<FailureKind> = new Set(["transient", "throttled", "exhausted"]);
@@ -153,13 +149,7 @@ export async function ingestRefs<Ref extends PullRef, Doc extends PullDoc, N>(
       throw bad("connector", "with fetch is required with refs", c);
     if (c.surface !== loader?.surface)
       throw bad("loader.surface", `must match the connector's (${c.surface})`, loader?.surface);
-    if (loader.hashRule !== undefined && loader.hashRule?.name !== c.hashRule?.name) {
-      throw bad(
-        "loader.hashRule",
-        `must name the connector's rule (${c.hashRule?.name})`,
-        loader.hashRule?.name,
-      );
-    }
+    checkLoaderFits("ingestRefs", c, loader, undefined);
   }
   if (loader?.commit !== "batch")
     throw bad("loader.commit", 'must be "batch" (own-commit is not built yet)', loader?.commit);
@@ -191,16 +181,6 @@ export async function ingestRefs<Ref extends PullRef, Doc extends PullDoc, N>(
 
   const docOf = new Map<string, Doc>();
   if (byDoc) for (const d of distinct as Doc[]) docOf.set(d.externalId, d);
-  const classify = (err: unknown): FailureKind => {
-    const c = byDoc ? undefined : (a.connector as IngestConnector<Ref, Doc>).classify;
-    if (c === undefined) return "transient";
-    try {
-      const k = c(err);
-      return FAILURE_KINDS.includes(k) ? k : "transient";
-    } catch {
-      return "transient";
-    }
-  };
   const loadVerdict = (err: unknown): { status: "retry" | "error"; reason: string } => {
     const fallback = { status: "error" as const, reason: "load failed" };
     if (a.loadVerdict === undefined) return fallback;
@@ -234,7 +214,7 @@ export async function ingestRefs<Ref extends PullRef, Doc extends PullDoc, N>(
   let touched: string[] = [];
   /** What each touched id came to inside its batch; final once the batch commits. */
   const pending = new Map<string, Verdict>();
-  const settling: Promise<unknown>[] = [];
+  const settling: Promise<void>[] = [];
   let inFlight: string[] = [];
 
   const settleBatch = (committed: boolean): void => {
@@ -290,10 +270,11 @@ export async function ingestRefs<Ref extends PullRef, Doc extends PullDoc, N>(
       const id = ref.externalId;
       touched.push(id);
       if (byDoc) return docOf.get(id) as Doc;
+      const connector = a.connector as IngestConnector<Ref, Doc>;
       try {
-        return await (a.connector as IngestConnector<Ref, Doc>).fetch(ref as Ref);
+        return await connector.fetch(ref as Ref);
       } catch (err) {
-        const kind = classify(err);
+        const kind = classifyOf(connector)(err);
         pending.set(id, {
           id,
           status: RETRY_KINDS.has(kind) ? "retry" : "error",
@@ -319,26 +300,18 @@ export async function ingestRefs<Ref extends PullRef, Doc extends PullDoc, N>(
       pending.set(doc.externalId, { id: doc.externalId, status: "indexed" });
       inFlight.push(doc.externalId);
     },
-    ...(session.tryRepoint === undefined
-      ? {}
-      : {
-          async tryRepoint(native: N, doc: Doc, ctx, sql) {
-            const claimed = await (session.tryRepoint as NonNullable<typeof session.tryRepoint>)(
-              doc,
-              ctx,
-              {
-                sql,
-                native,
-              },
-            );
-            if (claimed === true) {
-              pending.set(doc.externalId, { id: doc.externalId, status: "unchanged" });
-              inFlight.push(doc.externalId);
-            }
-            return claimed;
-          },
-        }),
-  } as PullSource<PullRef, Doc, N>;
+  };
+  const repoint = session.tryRepoint?.bind(session);
+  if (repoint !== undefined) {
+    source.tryRepoint = async (native, doc, ctx, sql) => {
+      const claimed = await repoint(doc, ctx, { sql, native });
+      if (claimed === true) {
+        pending.set(doc.externalId, { id: doc.externalId, status: "unchanged" });
+        inFlight.push(doc.externalId);
+      }
+      return claimed;
+    };
+  }
 
   const report = await runPull<PullRef, Doc, N>(
     {

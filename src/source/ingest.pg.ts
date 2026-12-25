@@ -11,8 +11,14 @@ import {
   runRows,
 } from "../runner/fixtures.pg-support.ts";
 import type { PullRef } from "../runner/index.ts";
-import { type FailureKind, type Loader, type LoaderSession, opaque } from "./connector.ts";
-import { type IngestConnector, ingestRefs } from "./ingest.ts";
+import {
+  type FailureKind,
+  type Loader,
+  type LoaderRun,
+  type LoaderSession,
+  opaque,
+} from "./connector.ts";
+import { type IngestConnector, type IngestRefsByRef, ingestRefs } from "./ingest.ts";
 
 // ingestRefs against a real server: given refs (a webhook) and given docs (a
 // push) into a loader over a table of the case's own schema.
@@ -55,7 +61,8 @@ function world(init: Record<string, string>) {
       if (v === undefined) throw Object.assign(new Error("gone"), { kind: "gone" });
       return { externalId: ref.externalId, contentHash: v, body: `body of ${ref.externalId}` };
     },
-    classify: (err) => (err as { kind?: FailureKind }).kind ?? "transient",
+    classify: (err) =>
+      err instanceof Error && "kind" in err ? (err.kind as FailureKind) : "transient",
   };
   return { items, fetched, failing, connector };
 }
@@ -110,12 +117,20 @@ async function stored(env: Env): Promise<Record<string, string>> {
 }
 
 const JOB = "alpha-sync";
+/** A run for a session opened outside `ingestRefs`: the fixture loader reads none of it. */
+const RUN: LoaderRun = {
+  job: JOB,
+  mode: "incremental",
+  listMode: "incremental",
+  runId: "",
+  listing: null,
+};
 
 async function byRef(
   env: Env,
   w: ReturnType<typeof world>,
   refs: PullRef[],
-  over: Record<string, unknown> = {},
+  over: Partial<IngestRefsByRef<PullRef, Doc, unknown>> = {},
 ) {
   const lock = await env.acquire(JOB);
   try {
@@ -224,7 +239,7 @@ describe("ingestRefs by ref", () => {
     const poison: Loader<Doc> = withSession(env, {
       async load(doc, ctx, h) {
         if (doc.externalId === "a") throw new Error("contention");
-        return env.loader.open({} as never).load(doc, ctx, h);
+        return env.loader.open(RUN).load(doc, ctx, h);
       },
     });
     const r1 = await byRef(env, w, ids("a", "b"), { loader: poison });
@@ -269,6 +284,7 @@ describe("ingestRefs by ref", () => {
   test("refuses bad input before any I/O", async () => {
     const env = await fresh();
     const w = world({});
+    // @ts-expect-error: refs and docs together, which the types forbid and the run refuses.
     await expect(byRef(env, w, ids("a"), { docs: [] })).rejects.toThrow(/exactly one/);
     await expect(byRef(env, w, [{ externalId: "" }])).rejects.toThrow(/externalId/);
     await expect(

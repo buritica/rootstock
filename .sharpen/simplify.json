@@ -60,6 +60,11 @@
       "metric": "any_unknown",
       "path": "src/source/host.ts",
       "reason": "checkListingFacts validates a connector's runtime answer, which is unknown until checked (narrowed with typeof/in, no casts); onFetchError, classifyOf and the input-error helper carry a caught or bad value as it came, which TypeScript types as unknown."
+    },
+    {
+      "metric": "any_unknown",
+      "path": "src/source/ingest.ts",
+      "reason": "loadVerdict and onFetchError hand the app a caught load or fetch throw as it came, and the input-error helper prints a bad value as it came; TypeScript types a thrown or unchecked value as unknown, as in host.ts."
     }
   ]
 }
