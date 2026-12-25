@@ -86,6 +86,16 @@ export {
   planConnector,
   runConnector,
 } from "./host.ts";
+export {
+  type IngestConnector,
+  type IngestRefsArgs,
+  type IngestRefsByDoc,
+  type IngestRefsByRef,
+  type IngestReport,
+  ingestRefs,
+  type Verdict,
+  type VerdictStatus,
+} from "./ingest.ts";
 export { contentHashOf, type HashedFields, type SourceRecord } from "./record.ts";
 
 export interface Mapped {

@@ -220,9 +220,10 @@ skip. A holder in another language must produce the same bytes.
   names how a hash is made (`fieldsV1`, `bodySha256V1`, or `opaque(name)`
   for a version stamp); the host refuses a loader whose `hashRule` names
   another rule than the connector's. `planConnector` answers the plan and
-  listing safety's arithmetic without writing. Own-commit loaders, a run
-  over given records (`ingestRefs`) and the holder side follow
-  (`docs/connectors.md`).
+  listing safety's arithmetic without writing. `ingestRefs` runs given
+  refs or docs (a webhook, a push batch) into the same loader as one run
+  with a verdict per record, listing nothing. Own-commit loaders and the
+  holder side follow (`docs/connectors.md`).
 - **Pull door.** `graphLoader({ spec, unit, mapping, surface, ... })` is the
   target-table loader: the stored `content_hash` skips an unchanged record
   before its writes, `load` applies the mapping through the write unit and

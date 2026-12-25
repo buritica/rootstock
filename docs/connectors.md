@@ -154,8 +154,98 @@ listing carries no `contentHash` (Notion's don't) before it can skip it as
 unchanged, so on a large source at a rate limit it can take hours. `planConnector` answers what a run
 would do, writing nothing.
 
+## Given records: webhooks and push batches
+
+`ingestRefs` runs given refs (a webhook names a page; each is fetched
+through the connector) or given docs (a push batch, already in hand) into
+the same loader, as one run with its own row. Nothing is listed, no cursor
+is read or written, and nothing is archived. A failure quarantines like any
+run's, and a later write resolves it.
+
+```ts
+// "wiki:webhook" is declared in the runs config like any job: its lock and
+// its modes, "push" among them.
+const report = await ingestRefs(
+  {
+    job: "wiki:webhook", mode: "push", refs: [{ externalId: pageId }],
+    connector, loader, tx, runs, quarantine, lock, batchSize: 1,
+    screen: async (ref) => (await crawled(ref.externalId)) ? null : "not crawled",
+    onFetchError: (ref, err, kind) => log.warn({ id: ref.externalId, kind, err }),
+  },
+  { runs: { now, randomUUID } },
+);
+for (const v of report.verdicts) reply(v.id, v.status, v.reason);
+```
+
+`fetchConcurrency` defaults to 1. `onFetchError` hears each fetch failure
+for the app's log (a throw or rejection there is ignored). In docs mode
+`screen` takes the doc.
+
+One verdict per input, in input order:
+
+- `indexed`: written by a committed batch.
+- `unchanged`: the stored hash matched (after the fetch, or before it when
+  the ref carries `contentHash`), or a rename claim took it.
+- `skipped`: `screen` gave a reason (counted as excluded on the row under
+  that reason; a NUL in it becomes U+FFFD), or the id repeats another
+  input. Refs keep the first occurrence; docs keep the last, the newest in
+  a push.
+- `retry`: a fetch failure the connector classifies `transient`,
+  `throttled` or `exhausted`; a batch that rolled back; a run that stopped
+  before the record settled (lost lock, a quota stop: the breaker's batch
+  commits through the tripping record, and every record after it answers
+  `retry`); a `screen` throw (every record but duplicates and invalid ids,
+  those it already screened out included, since a retry screens them
+  again; the row reads "list failed: ingestRefs: screen threw"); a
+  committed batch whose counts disagree with an inferred `unchanged`
+  (reason "verdict unknown"); or a load throw that is write contention, a
+  `quota` error (reason "quota", tripping or not), a lost connection, or a
+  SQLSTATE a later attempt outlives (`40001`, `40P01`, `55P03` and the rest
+  `receivePush` retries) or that is the deployment's fault (classes `25`,
+  `42`, `3F`, `28`, `0A`, which `receivePush` fails whole on), or
+  `loadVerdict` said so.
+- `error`: any other fetch failure (`gone`, `denied`, `bad-record`), a
+  fetched doc for another id or none (quarantined), an id containing NUL
+  (left out of the run, counted as excluded under "invalid id"), or any
+  other load throw (`loadVerdict` can answer `retry` instead; a throwing or
+  malformed `loadVerdict` falls back to the default, its reason ending
+  " (loadVerdict failed)").
+
+Reasons are fixed-form and never carry an error's own text. Bad input
+throws before any I/O: both or neither of `refs` and `docs`, an empty id,
+a `batchSize` or `fetchConcurrency` outside `PULL_BOUNDS`, a non-batch
+loader or a `batchSize` over its `maxBatch`, and, for refs only, a loader
+that does not fit the connector (surface, hash rule). Docs mode has no
+connector, so nothing checks the hash rule: a producer must hash pushed
+docs under the loader's rule.
+
+`ingestRefs` can throw with no verdicts:
+
+- `ERR_ROOTSTOCK_RUNNER_START` (or `ERR_ROOTSTOCK_RUNNER_INPUT`): there is
+  no run row. `startRun` refused, for instance a job, mode or lock the runs
+  config does not declare: a configuration fault every retry repeats.
+  Alert; don't retry blindly.
+- Any other error after the row settled `threw` (such as a failed read of
+  the job's pending quarantine rows): answer every input `retry`.
+
+The job and its lock:
+
+- The job is the pull's own (its quarantine rows then resolve on either
+  path) or its own, `<job>:webhook`, declared in the runs config with its
+  lock and the mode you pass, like any job. On the pull's own job, webhook
+  runs sit in its run history: a freshness check on that job should filter
+  by mode, or use `<job>:webhook`.
+- Take the same lock the pull job takes, so a webhook and a crawl never
+  interleave. A crawl can hold it for hours: a webhook worker that finds it
+  busy answers the sender `retry` (or 202 and queues the refs) rather than
+  block past the sender's HTTP timeout.
+- One `ingestRefs` call per held lock at a time: concurrent calls must not
+  share one `RunLock` handle.
+
+An own-commit loader is refused, as by `runConnector`.
+
 ## Not built yet
 
-Own-commit loaders (a record written in several transactions), a run over
-given records for webhooks and push batches (`ingestRefs`), the holder side
-(`runHolder`), and the conformance kits.
+Own-commit loaders (a record written in several transactions), the push
+door rebuilt on `ingestRefs` (`receivePush` keeps its own path, and no app
+calls it today), the holder side (`runHolder`), and the conformance kits.
