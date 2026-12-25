@@ -184,19 +184,30 @@ One verdict per input, in input order:
 - `unchanged`: the stored hash matched (after the fetch, or before it when
   the ref carries `contentHash`), or a rename claim took it.
 - `skipped`: `screen` gave a reason (counted as excluded on the row under
-  that reason), or the id repeats an earlier input.
+  that reason; a NUL in it becomes U+FFFD), or the id repeats another
+  input. Refs keep the first occurrence; docs keep the last, the newest in
+  a push.
 - `retry`: a fetch failure the connector classifies `transient`,
   `throttled` or `exhausted`; a batch that rolled back; a run that stopped
-  before the record settled (lost lock, quota, a `screen` throw); or
-  `loadVerdict` said so.
-- `error`: any other fetch failure (`gone`, `denied`, `bad-record`), or a
-  load throw (`loadVerdict` can answer `retry` instead).
+  before the record settled (lost lock, a `screen` throw, a quota stop:
+  the breaker's batch commits through the tripping record, and every
+  record after it answers `retry`); or a load throw that is write
+  contention or a SQLSTATE a later attempt outlives (`40001`, `40P01`,
+  `55P03` and the rest `receivePush` retries), or `loadVerdict` said so.
+- `error`: any other fetch failure (`gone`, `denied`, `bad-record`), a
+  fetched doc for another id or none (quarantined), an id containing NUL
+  (left out of the run), or any other load throw (`loadVerdict` can answer
+  `retry` instead).
 
-Reasons are fixed-form and never carry an error's own text. Take the same
-lock the pull job takes, so a webhook and a crawl never interleave. The job
-can be the pull's own (its quarantine rows then resolve on either path) or
-its own (`<job>:webhook`). An own-commit loader is refused, as by
-`runConnector`.
+Reasons are fixed-form and never carry an error's own text. Bad input
+(both or neither of `refs` and `docs`, an empty id, a loader that does not
+fit) throws before any I/O. `ingestRefs` can also throw after the run row
+exists, with no verdicts: `ERR_ROOTSTOCK_RUNNER_START`, or an error the
+runner rethrows after settling the row `threw`. Answer every input `retry`
+then. Take the same lock the pull job takes, so a webhook and a crawl never
+interleave. The job can be the pull's own (its quarantine rows then resolve
+on either path) or its own (`<job>:webhook`). An own-commit loader is
+refused, as by `runConnector`.
 
 ## Not built yet
 

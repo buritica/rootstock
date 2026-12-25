@@ -281,6 +281,166 @@ describe("ingestRefs by ref", () => {
     expect(w.fetched).toEqual([]);
   });
 
+  test("a screen throw keeps earlier screened refs and duplicates skipped, the rest retry", async () => {
+    const env = await fresh();
+    const w = world({ a: "1", b: "1" });
+    const r = await byRef(env, w, ids("a", "b", "a"), {
+      screen: (ref: PullRef) => {
+        if (ref.externalId === "a") return "not crawled";
+        throw new Error("parent lookup failed");
+      },
+    });
+    expect(r.status).toBe("failed");
+    expect(r.verdicts).toEqual([
+      { id: "a", status: "skipped", reason: "not crawled" },
+      { id: "b", status: "retry", reason: "run failed before this record settled (list)" },
+      { id: "a", status: "skipped", reason: "duplicate id" },
+    ]);
+    expect(w.fetched).toEqual([]);
+  });
+
+  test("a quota stop mid-batch: refs after the tripping one answer retry, not unchanged", async () => {
+    const env = await fresh();
+    const w = world({ a: "1", q: "1", s: "1", z: "1" });
+    await byRef(env, w, ids("s"));
+    class QuotaError extends Error {}
+    const loader = withSession(env, {
+      async load(doc, ctx, h) {
+        if (doc.externalId === "q") throw new QuotaError("quota");
+        return env.loader.open(RUN).load(doc, ctx, h);
+      },
+    });
+    let hits = 0;
+    const r = await byRef(
+      env,
+      w,
+      [
+        { externalId: "a" },
+        { externalId: "q" },
+        { externalId: "s", contentHash: "1" },
+        { externalId: "z" },
+      ],
+      {
+        loader,
+        batchSize: 4,
+        quota: {
+          make: () => ({
+            hit() {
+              hits += 1;
+            },
+            clear() {},
+            get count() {
+              return hits;
+            },
+            get tripped() {
+              return hits >= 1;
+            },
+            check() {},
+          }),
+          isQuota: (e: unknown) => e instanceof QuotaError,
+        },
+      },
+    );
+    expect(r.status).toBe("failed");
+    expect(r.failure?.kind).toBe("quota");
+    const stop = "run failed before this record settled (quota)";
+    expect(r.verdicts).toEqual([
+      { id: "a", status: "indexed" },
+      { id: "q", status: "error", reason: "load failed" },
+      { id: "s", status: "retry", reason: stop },
+      { id: "z", status: "retry", reason: stop },
+    ]);
+    expect(await stored(env)).toEqual({ a: "1", s: "1" });
+  });
+
+  test("a ref skipped on its hash in a committed batch stays unchanged when a later batch fails", async () => {
+    const env = await fresh();
+    const w = world({ s: "1", b: "1" });
+    await byRef(env, w, ids("s"));
+    const loader = withSession(env, {
+      async existing(xs) {
+        if (xs.includes("b")) throw new Error("read failed");
+        return env.loader.open(RUN).existing(xs);
+      },
+    });
+    const r = await byRef(env, w, [{ externalId: "s", contentHash: "1" }, { externalId: "b" }], {
+      loader,
+      batchSize: 1,
+    });
+    expect(r.status).toBe("failed");
+    expect(r.verdicts).toEqual([
+      { id: "s", status: "unchanged" },
+      { id: "b", status: "retry", reason: "run failed before this record settled (batch)" },
+    ]);
+  });
+
+  test("a doc for another id, or none, answers error and quarantines", async () => {
+    const env = await fresh();
+    const w = world({ a: "1" });
+    const connector: IngestConnector<PullRef, Doc> = {
+      ...w.connector,
+      async fetch(ref) {
+        if (ref.externalId === "m") return { externalId: "other", contentHash: "1", body: "x" };
+        if (ref.externalId === "n") return null as unknown as Doc;
+        return w.connector.fetch(ref);
+      },
+    };
+    const r = await byRef(env, w, ids("m", "n", "a"), { connector });
+    expect(r.status).toBe("ok");
+    expect(r.verdicts).toEqual([
+      { id: "m", status: "error", reason: "source returned a different record" },
+      { id: "n", status: "error", reason: "source returned a different record" },
+      { id: "a", status: "indexed" },
+    ]);
+    expect((await quarantineRows(sql, env)).map((q) => q.external_id).sort()).toEqual(["m", "n"]);
+  });
+
+  test("an id containing NUL answers error and the rest still run", async () => {
+    const env = await fresh();
+    const w = world({ a: "1" });
+    const r = await byRef(env, w, ids("x\u0000y", "a"));
+    expect(r.status).toBe("ok");
+    expect(r.verdicts).toEqual([
+      { id: "x\u0000y", status: "error", reason: "invalid id" },
+      { id: "a", status: "indexed" },
+    ]);
+    expect(w.fetched).toEqual(["a"]);
+  });
+
+  test("a screen reason equal to the duplicate reason adds to its count; a NUL in one is replaced", async () => {
+    const env = await fresh();
+    const w = world({ a: "1", b: "1", c: "1" });
+    const r = await byRef(env, w, ids("a", "b", "b", "c"), {
+      screen: (ref: PullRef) =>
+        ref.externalId === "a" ? "duplicate id" : ref.externalId === "c" ? "odd\u0000page" : null,
+    });
+    expect(r.status).toBe("ok");
+    expect(r.verdicts).toEqual([
+      { id: "a", status: "skipped", reason: "duplicate id" },
+      { id: "b", status: "indexed" },
+      { id: "b", status: "skipped", reason: "duplicate id" },
+      { id: "c", status: "skipped", reason: "odd\uFFFDpage" },
+    ]);
+    expect(r.excludedReasons).toEqual([
+      { reason: "duplicate id", count: 2 },
+      { reason: "odd\uFFFDpage", count: 1 },
+    ]);
+  });
+
+  test("a load throw with a retryable SQLSTATE answers retry by default", async () => {
+    const env = await fresh();
+    const w = world({ a: "1" });
+    const loader = withSession(env, {
+      async load() {
+        throw Object.assign(new Error("could not serialize access"), { code: "40001" });
+      },
+    });
+    const r = await byRef(env, w, ids("a"), { loader });
+    expect(r.verdicts).toEqual([
+      { id: "a", status: "retry", reason: "database error (SQLSTATE 40001)" },
+    ]);
+  });
+
   test("refuses bad input before any I/O", async () => {
     const env = await fresh();
     const w = world({});
@@ -323,6 +483,17 @@ describe("ingestRefs by doc", () => {
     externalId,
     contentHash,
     body,
+  });
+
+  test("a repeated id keeps the last doc, the newest", async () => {
+    const env = await fresh();
+    const r = await byDoc(env, [doc("a", "1"), doc("b", "1"), doc("a", "2")]);
+    expect(r.verdicts).toEqual([
+      { id: "a", status: "skipped", reason: "duplicate id" },
+      { id: "b", status: "indexed" },
+      { id: "a", status: "indexed" },
+    ]);
+    expect(await stored(env)).toEqual({ a: "2", b: "1" });
   });
 
   test("writes pushed docs, skips held hashes without loading, quarantines a bad one", async () => {
