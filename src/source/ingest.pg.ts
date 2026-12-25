@@ -254,6 +254,50 @@ describe("ingestRefs by ref", () => {
     expect(r2.verdicts).toEqual([{ id: "a", status: "retry", reason: "write contention" }]);
   });
 
+  test("a throwing or malformed loadVerdict falls back to the default and says so", async () => {
+    const env = await fresh();
+    const w = world({ a: "1" });
+    const loader = withSession(env, {
+      async load() {
+        throw new Error("bad body");
+      },
+    });
+    const failed = {
+      id: "a",
+      status: "error",
+      reason: "load failed (loadVerdict failed)",
+    } as const;
+    const r1 = await byRef(env, w, ids("a"), {
+      loader,
+      loadVerdict: () => {
+        throw new Error("hook broke");
+      },
+    });
+    expect(r1.verdicts).toEqual([failed]);
+    const r2 = await byRef(env, w, ids("a"), {
+      loader,
+      loadVerdict: () => ({ status: "maybe", reason: "" }) as never,
+    });
+    expect(r2.verdicts).toEqual([failed]);
+  });
+
+  test("a load throw that is the deployment's fault answers retry by default", async () => {
+    const env = await fresh();
+    const w = world({ a: "1", b: "1" });
+    const loader = withSession(env, {
+      async load(doc) {
+        if (doc.externalId === "a")
+          throw Object.assign(new Error("relation does not exist"), { code: "42P01" });
+        throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
+      },
+    });
+    const r = await byRef(env, w, ids("a", "b"), { loader });
+    expect(r.verdicts).toEqual([
+      { id: "a", status: "retry", reason: "database error (SQLSTATE 42P01)" },
+      { id: "b", status: "retry", reason: "lost the database connection" },
+    ]);
+  });
+
   test("a rewrite after a quarantine resolves the pending row", async () => {
     const env = await fresh();
     const w = world({ a: "1" });
@@ -265,7 +309,7 @@ describe("ingestRefs by ref", () => {
     expect(r.resolved).toBe(1);
   });
 
-  test("a screen throw fails the run before any fetch: every verdict retry", async () => {
+  test("a screen throw fails the run before any fetch: every verdict retry, the row names screen", async () => {
     const env = await fresh();
     const w = world({ a: "1" });
     const r = await byRef(env, w, ids("a"), {
@@ -276,12 +320,15 @@ describe("ingestRefs by ref", () => {
     expect(r.status).toBe("failed");
     expect(r.failure?.kind).toBe("list");
     expect(r.verdicts).toEqual([
-      { id: "a", status: "retry", reason: "run failed before this record settled (list)" },
+      { id: "a", status: "retry", reason: "run failed before this record settled (screen)" },
     ]);
     expect(w.fetched).toEqual([]);
+    expect(String((await runRows(sql, env))[0]?.reason)).toContain(
+      "list failed: ingestRefs: screen threw",
+    );
   });
 
-  test("a screen throw keeps earlier screened refs and duplicates skipped, the rest retry", async () => {
+  test("a screen throw: refs screened before it retry too, duplicates keep skipped", async () => {
     const env = await fresh();
     const w = world({ a: "1", b: "1" });
     const r = await byRef(env, w, ids("a", "b", "a"), {
@@ -291,15 +338,16 @@ describe("ingestRefs by ref", () => {
       },
     });
     expect(r.status).toBe("failed");
+    const stop = "run failed before this record settled (screen)";
     expect(r.verdicts).toEqual([
-      { id: "a", status: "skipped", reason: "not crawled" },
-      { id: "b", status: "retry", reason: "run failed before this record settled (list)" },
+      { id: "a", status: "retry", reason: stop },
+      { id: "b", status: "retry", reason: stop },
       { id: "a", status: "skipped", reason: "duplicate id" },
     ]);
     expect(w.fetched).toEqual([]);
   });
 
-  test("a quota stop mid-batch: refs after the tripping one answer retry, not unchanged", async () => {
+  async function quotaRun(threshold: number) {
     const env = await fresh();
     const w = world({ a: "1", q: "1", s: "1", z: "1" });
     await byRef(env, w, ids("s"));
@@ -333,7 +381,7 @@ describe("ingestRefs by ref", () => {
               return hits;
             },
             get tripped() {
-              return hits >= 1;
+              return hits >= threshold;
             },
             check() {},
           }),
@@ -341,16 +389,33 @@ describe("ingestRefs by ref", () => {
         },
       },
     );
+    return { r, stored: await stored(env) };
+  }
+
+  test("a quota stop mid-batch: the tripping ref and those after it answer retry", async () => {
+    const { r, stored: held } = await quotaRun(1);
     expect(r.status).toBe("failed");
     expect(r.failure?.kind).toBe("quota");
     const stop = "run failed before this record settled (quota)";
     expect(r.verdicts).toEqual([
       { id: "a", status: "indexed" },
-      { id: "q", status: "error", reason: "load failed" },
+      { id: "q", status: "retry", reason: "quota" },
       { id: "s", status: "retry", reason: stop },
       { id: "z", status: "retry", reason: stop },
     ]);
-    expect(await stored(env)).toEqual({ a: "1", s: "1" });
+    expect(held).toEqual({ a: "1", s: "1" });
+  });
+
+  test("a quota error under the breaker's threshold answers retry and the run goes on", async () => {
+    const { r, stored: held } = await quotaRun(2);
+    expect(r.status).toBe("ok");
+    expect(r.verdicts).toEqual([
+      { id: "a", status: "indexed" },
+      { id: "q", status: "retry", reason: "quota" },
+      { id: "s", status: "unchanged" },
+      { id: "z", status: "indexed" },
+    ]);
+    expect(held).toEqual({ a: "1", s: "1", z: "1" });
   });
 
   test("a ref skipped on its hash in a committed batch stays unchanged when a later batch fails", async () => {
@@ -395,16 +460,38 @@ describe("ingestRefs by ref", () => {
     expect((await quarantineRows(sql, env)).map((q) => q.external_id).sort()).toEqual(["m", "n"]);
   });
 
-  test("an id containing NUL answers error and the rest still run", async () => {
+  test("an id containing NUL answers error, is counted excluded per occurrence, and the rest still run", async () => {
     const env = await fresh();
     const w = world({ a: "1" });
-    const r = await byRef(env, w, ids("x\u0000y", "a"));
+    const r = await byRef(env, w, ids("x\u0000y", "a", "x\u0000y"));
     expect(r.status).toBe("ok");
     expect(r.verdicts).toEqual([
       { id: "x\u0000y", status: "error", reason: "invalid id" },
       { id: "a", status: "indexed" },
+      { id: "x\u0000y", status: "error", reason: "invalid id" },
     ]);
     expect(w.fetched).toEqual(["a"]);
+    expect(r.excludedReasons).toEqual([{ reason: "invalid id", count: 2 }]);
+    const row = (await runRows(sql, env))[0];
+    expect(Number(row?.listed)).toBe(3);
+    expect(Number(row?.excluded)).toBe(2);
+  });
+
+  test("an async onFetchError that rejects changes nothing", async () => {
+    const env = await fresh();
+    const w = world({ a: "1" });
+    w.failing.set("a", "transient");
+    let called = 0;
+    const r = await byRef(env, w, ids("a"), {
+      onFetchError: async () => {
+        called += 1;
+        throw new Error("log sink down");
+      },
+    });
+    expect(called).toBe(1);
+    expect(r.verdicts).toEqual([
+      { id: "a", status: "retry", reason: "source read failed (transient)" },
+    ]);
   });
 
   test("a screen reason equal to the duplicate reason adds to its count; a NUL in one is replaced", async () => {
@@ -453,6 +540,23 @@ describe("ingestRefs by ref", () => {
     await expect(
       byRef(env, w, ids("a"), { loader: { ...env.loader, maxBatch: 1 } }),
     ).rejects.toThrow(/maxBatch/);
+    let opened = 0;
+    const counting: Loader<Doc> = {
+      ...env.loader,
+      open: (r) => {
+        opened += 1;
+        return env.loader.open(r);
+      },
+    };
+    for (const batchSize of [0, 1.5, 10_001, Number.NaN])
+      await expect(byRef(env, w, ids("a"), { loader: counting, batchSize })).rejects.toThrow(
+        /batchSize/,
+      );
+    for (const fetchConcurrency of [0, 65, 2.5])
+      await expect(byRef(env, w, ids("a"), { loader: counting, fetchConcurrency })).rejects.toThrow(
+        /fetchConcurrency/,
+      );
+    expect(opened).toBe(0);
     expect(await runRows(sql, env)).toHaveLength(0);
   });
 });

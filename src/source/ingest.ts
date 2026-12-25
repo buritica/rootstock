@@ -6,11 +6,12 @@
  * input order, so a webhook worker or a push door can tell its caller what
  * happened to each record.
  */
-import { pgCode, type Transactor } from "../db/index.ts";
+import { connectionLost, pgCode, type Transactor } from "../db/index.ts";
 import { WriteContentionError } from "../graph/write.ts";
-import { safeHook } from "../internal/slice.ts";
+import { intIn, safeHook } from "../internal/slice.ts";
 import type { RunLock } from "../lock/index.ts";
 import {
+  PULL_BOUNDS,
   type PullArgs,
   type PullDeps,
   type PullDoc,
@@ -50,7 +51,9 @@ export type IngestConnector<Ref extends PullRef, Doc extends PullDoc> = Pick<
 interface IngestCommon<Doc extends PullDoc, N> {
   /**
    * The runs job and quarantine job: the pull's own (its quarantine rows then
-   * resolve on either path) or one of its own (`<job>:webhook`).
+   * resolve on either path, and its run history holds these runs: filter
+   * freshness checks by mode) or one of its own (`<job>:webhook`), declared
+   * in the runs config with its lock and modes like any job.
    */
   readonly job: string;
   /** A mode the job declares. */
@@ -59,16 +62,24 @@ interface IngestCommon<Doc extends PullDoc, N> {
   readonly tx: Transactor<N>;
   readonly runs: RunsSlice;
   readonly quarantine: QuarantineTable;
+  /**
+   * The job's lock, held by the caller. One `ingestRefs` call per held lock
+   * at a time: concurrent calls must not share a handle.
+   */
   readonly lock: RunLock;
+  /** An integer in `PULL_BOUNDS.batchSize`, at most the loader's `maxBatch`. */
   readonly batchSize: number;
-  /** Default 1. */
+  /** Default 1; an integer in `PULL_BOUNDS.fetchConcurrency`. */
   readonly fetchConcurrency?: number;
   /**
    * A load throw's verdict (the doc is quarantined either way). Default:
-   * `retry` for write contention (`WriteContentionError`) or a SQLSTATE a
-   * later attempt outlives (serialization, deadlock, lock or resource waits,
-   * a timeout; the set `receivePush` retries), else `error`, reason "load
-   * failed". A throw here, or a malformed answer, falls back to the default.
+   * `retry` for write contention (`WriteContentionError`), a `quota` error
+   * (reason "quota"), a lost connection, or a SQLSTATE a later attempt
+   * outlives (serialization, deadlock, lock or resource waits, a timeout) or
+   * that is the deployment's fault (classes 25, 42, 3F, 28, 0A): the sets
+   * `receivePush` retries or fails whole. Else `error`, reason "load
+   * failed". A throw here, or a malformed answer, falls back to the default
+   * with " (loadVerdict failed)" appended to its reason.
    */
   readonly loadVerdict?: (err: unknown) => {
     readonly status: "retry" | "error";
@@ -91,13 +102,14 @@ export interface IngestRefsByRef<Ref extends PullRef, Doc extends PullDoc, N>
    * (verdict `skipped`, counted as excluded on the run row under that
    * reason; a NUL in it becomes U+FFFD, which the run row cannot hold).
    * The place for a check that is not a failure, such as a page the app does
-   * not crawl. A throw fails the run before anything is fetched: refs it
-   * already screened out keep `skipped`, duplicates and invalid ids keep
-   * theirs, and every other verdict is `retry`.
+   * not crawl. A throw fails the run before anything is fetched (the run
+   * row reads "list failed: ingestRefs: screen threw"): duplicates and
+   * invalid ids keep their verdicts, and every other verdict is `retry`,
+   * refs screened out before the throw included (a retry screens them again).
    */
   readonly screen?: (ref: Ref) => string | null | Promise<string | null>;
-  /** After a fetch threw: the app's log line. A throw here is ignored. */
-  readonly onFetchError?: (ref: Ref, err: unknown, kind: FailureKind) => void;
+  /** After a fetch threw: the app's log line. A throw or rejection here is ignored. */
+  readonly onFetchError?: (ref: Ref, err: unknown, kind: FailureKind) => void | Promise<void>;
 }
 
 /** Docs already in hand (the push batch): nothing is fetched. */
@@ -126,8 +138,9 @@ const runFailedReason = (f: PullFailure | undefined): string =>
   `run failed before this record settled (${f?.kind ?? "unknown"})`;
 
 /**
- * The SQLSTATEs `receivePush`'s `verdictOf` (`index.ts`) retries; keep the two
- * sets equal.
+ * Copies of `index.ts`'s `RETRY` and `PUSH_WIDE`, the sets `receivePush`'s
+ * `verdictOf` retries or fails the push on; keep them equal (`ingest.test.ts`
+ * checks both classify alike).
  */
 const RETRY_SQLSTATES: ReadonlySet<string> = new Set([
   "40001",
@@ -141,11 +154,23 @@ const RETRY_SQLSTATES: ReadonlySet<string> = new Set([
   "58030",
 ]);
 
-/** `loadVerdict`'s default: `verdictOf`'s retry classification, else the record's own `error`. */
-function defaultLoadVerdict(err: unknown): { status: "retry" | "error"; reason: string } {
+/** SQLSTATE classes that are the deployment's fault, not the record's (`index.ts`'s `PUSH_WIDE`). */
+const DEPLOYMENT_CLASSES: ReadonlySet<string> = new Set(["25", "42", "3F", "28", "0A"]);
+
+/**
+ * `loadVerdict`'s default: a quota error, or what `verdictOf` retries or
+ * fails the whole push on (a deployment fault is never the record's), is
+ * `retry`; anything else is the record's own `error`.
+ */
+export function defaultLoadVerdict(
+  err: unknown,
+  isQuota: (err: unknown) => boolean = () => false,
+): { status: "retry" | "error"; reason: string } {
   if (err instanceof WriteContentionError) return { status: "retry", reason: "write contention" };
+  if (isQuota(err)) return { status: "retry", reason: "quota" };
+  if (connectionLost(err)) return { status: "retry", reason: "lost the database connection" };
   const code = pgCode(err);
-  if (code !== undefined && RETRY_SQLSTATES.has(code))
+  if (code !== undefined && (RETRY_SQLSTATES.has(code) || DEPLOYMENT_CLASSES.has(code.slice(0, 2))))
     return { status: "retry", reason: `database error (SQLSTATE ${code})` };
   return { status: "error", reason: "load failed" };
 }
@@ -162,15 +187,20 @@ function defaultLoadVerdict(err: unknown): { status: "retry" | "error"; reason: 
  * stored hash matched, or a rename claim took it), `skipped` (`screen`'s
  * reason, or a duplicate id: refs keep the first occurrence, docs the last,
  * the newest in a push), `retry` (a transient fetch failure, a batch that
- * rolled back, a run that stopped first, a quota stop included, or
- * `loadVerdict` said so), `error` (a fetch failure that is the record's own,
- * a fetched doc for another id or none, an id containing NUL, which is left
- * out of the run, or a load throw `loadVerdict` did not call `retry`).
+ * rolled back, a run that stopped first, a quota stop or a `screen` throw
+ * included, a committed batch whose counts disagree with the inferred
+ * `unchanged` ("verdict unknown"), or `loadVerdict` said so), `error` (a
+ * fetch failure that is the record's own, a fetched doc for another id or
+ * none, an id containing NUL, which is left out of the run and counted as
+ * excluded "invalid id", or a load throw `loadVerdict` did not call `retry`).
  *
- * Throws before any I/O on bad input. Can also throw after the run row
- * exists, with no verdicts: `ERR_ROOTSTOCK_RUNNER_START`, or an error
- * `runPull` rethrows after settling its row `threw` (such as a failed read
- * of the job's pending quarantine rows). Treat every input as `retry` then.
+ * Throws before any I/O on bad input. Throws with no run row and no
+ * verdicts on `ERR_ROOTSTOCK_RUNNER_INPUT` or `ERR_ROOTSTOCK_RUNNER_START`
+ * (`startRun` refused, such as a job, mode or lock the runs config does not
+ * declare): a configuration fault a retry repeats, so alert rather than
+ * retry blindly. Can also throw after the run row settled `threw` (such as
+ * a failed read of the job's pending quarantine rows): treat every input as
+ * `retry` then.
  */
 export async function ingestRefs<Ref extends PullRef, Doc extends PullDoc, N>(
   a: IngestRefsArgs<Ref, Doc, N>,
@@ -194,6 +224,14 @@ export async function ingestRefs<Ref extends PullRef, Doc extends PullDoc, N>(
   }
   if (loader?.commit !== "batch")
     throw bad("loader.commit", 'must be "batch" (own-commit is not built yet)', loader?.commit);
+  // runPull's P3, here so a bad value throws before loader.open.
+  for (const [field, value] of [
+    ["batchSize", a.batchSize],
+    ["fetchConcurrency", a.fetchConcurrency ?? 1],
+  ] as const) {
+    const { lo, hi } = PULL_BOUNDS[field];
+    if (!intIn(value, lo, hi)) throw bad(field, `must be an integer in ${lo}–${hi}`, value);
+  }
   if (loader.maxBatch !== undefined && a.batchSize > loader.maxBatch) {
     throw bad(
       "batchSize",
@@ -208,6 +246,8 @@ export async function ingestRefs<Ref extends PullRef, Doc extends PullDoc, N>(
   const dupes = new Set<number>();
   /** Each distinct id's kept position. */
   const keptAt = new Map<string, number>();
+  /** Inputs whose id contains NUL, counted as excluded "invalid id". */
+  let invalid = 0;
   input.forEach((r, at) => {
     const id = (r as PullRef | undefined)?.externalId;
     if (typeof id !== "string" || id === "")
@@ -216,6 +256,7 @@ export async function ingestRefs<Ref extends PullRef, Doc extends PullDoc, N>(
     // runPull's checkListing refuses a NUL id (it could never be quarantined): this record only.
     if (id.includes("\u0000")) {
       verdicts.set(id, { id, status: "error", reason: "invalid id" });
+      invalid += 1;
       return;
     }
     const prior = keptAt.get(id);
@@ -233,9 +274,18 @@ export async function ingestRefs<Ref extends PullRef, Doc extends PullDoc, N>(
 
   const docOf = new Map<string, Doc>();
   if (byDoc) for (const d of distinct as Doc[]) docOf.set(d.externalId, d);
+  /** runPull's: a throwing isQuota reads as "not quota". */
+  const isQuota = (err: unknown): boolean => {
+    try {
+      return a.quota?.isQuota(err) === true;
+    } catch {
+      return false;
+    }
+  };
   const loadVerdict = (err: unknown): { status: "retry" | "error"; reason: string } => {
-    const fallback = defaultLoadVerdict(err);
-    if (a.loadVerdict === undefined) return fallback;
+    const base = defaultLoadVerdict(err, isQuota);
+    if (a.loadVerdict === undefined) return base;
+    const fallback = { ...base, reason: `${base.reason} (loadVerdict failed)` };
     try {
       const v = a.loadVerdict(err);
       return (v?.status === "retry" || v?.status === "error") &&
@@ -268,30 +318,42 @@ export async function ingestRefs<Ref extends PullRef, Doc extends PullDoc, N>(
   const pending = new Map<string, Verdict>();
   const settling: Promise<void>[] = [];
   let inFlight: string[] = [];
+  /** Set when `screen` threw: the unsettled records' reason names it. */
+  let screenThrew = false;
 
   /**
    * Settles the ids of batch `n` the runner reports: committed, the first
    * `size` of them (a quota trip commits through the tripping ref and stops;
    * the rest settled nothing and keep no verdict, so they answer `retry`);
-   * rolled back, all of them.
+   * rolled back (`size` null), all of them.
    */
-  const settleBatch = (n: number, size: number | null): void => {
+  const settleBatch = (n: number, size: number | null, unchanged = 0): void => {
     const start = (n - 1) * a.batchSize;
-    for (const id of listed.slice(start, start + (size ?? a.batchSize))) {
+    const ids = listed.slice(start, start + (size ?? a.batchSize));
+    // Settled by a committed batch with nothing pending: every other runner
+    // step sets `pending`, so the stored hash matched (before or after the
+    // fetch). The batch's `unchanged` counts those (steps b, g) plus rename
+    // claims (step f, pending `unchanged`); if the sum disagrees, the
+    // inference is wrong, so those ids answer `retry`, never a guess.
+    const inferred = ids.filter((id) => !pending.has(id)).length;
+    const claims = ids.filter((id) => pending.get(id)?.status === "unchanged").length;
+    const unsure = inferred + claims !== unchanged;
+    for (const id of ids) {
       const v = pending.get(id);
       // A rolled-back batch wrote nothing for any of its records, failures included.
       if (size === null) verdicts.set(id, { id, status: "retry", reason: "batch rolled back" });
       else if (v !== undefined) verdicts.set(id, v);
-      // Settled by a committed batch with nothing pending: every other runner
-      // step sets `pending`, so the stored hash matched (before or after the fetch).
+      else if (unsure) verdicts.set(id, { id, status: "retry", reason: "verdict unknown" });
       else verdicts.set(id, { id, status: "unchanged" });
     }
-    const ids = [...new Set(inFlight)];
+    const done = [...new Set(inFlight)];
     inFlight = [];
     if (session.settled === undefined) return;
     try {
       settling.push(
-        Promise.resolve(session.settled({ committed: size !== null, ids })).catch(() => undefined),
+        Promise.resolve(session.settled({ committed: size !== null, ids: done })).catch(
+          () => undefined,
+        ),
       );
     } catch {
       // Ignored: the batch already committed or rolled back.
@@ -304,23 +366,33 @@ export async function ingestRefs<Ref extends PullRef, Doc extends PullDoc, N>(
     async list() {
       const refs: PullRef[] = [];
       const reasons = new Map<string, number>();
+      // Set only once every ref is screened: on a throw, none is `skipped`.
+      const skips: Verdict[] = [];
+      const screen = a.screen as
+        | ((x: Ref | Doc) => string | null | Promise<string | null>)
+        | undefined;
       for (const r of distinct) {
-        const reason =
-          a.screen === undefined
-            ? null
-            : await (a.screen as (x: Ref | Doc) => string | null | Promise<string | null>)(r);
+        let reason: string | null = null;
+        try {
+          reason = screen === undefined ? null : await screen(r);
+        } catch (err) {
+          screenThrew = true;
+          throw new Error("ingestRefs: screen threw", { cause: err });
+        }
         const id = r.externalId;
         if (typeof reason === "string" && reason !== "") {
           // foldExclusions refuses a NUL, which would fail the whole run.
           const said = reason.replaceAll("\u0000", "\uFFFD");
-          verdicts.set(id, { id, status: "skipped", reason: said });
+          skips.push({ id, status: "skipped", reason: said });
           reasons.set(said, (reasons.get(said) ?? 0) + 1);
           continue;
         }
         refs.push(byDoc ? { externalId: id, contentHash: (r as Doc).contentHash } : (r as Ref));
       }
+      for (const v of skips) verdicts.set(v.id, v);
       if (dupes.size > 0)
         reasons.set("duplicate id", (reasons.get("duplicate id") ?? 0) + dupes.size);
+      if (invalid > 0) reasons.set("invalid id", (reasons.get("invalid id") ?? 0) + invalid);
       listed = refs.map((r) => r.externalId);
       const excluded = [...reasons].map(([reason, count]) => ({ reason, count }));
       listing = {
@@ -345,7 +417,8 @@ export async function ingestRefs<Ref extends PullRef, Doc extends PullDoc, N>(
           reason: `source read failed (${kind})`,
         });
         try {
-          (a as IngestRefsByRef<Ref, Doc, N>).onFetchError?.(ref as Ref, err, kind);
+          const hook = (a as IngestRefsByRef<Ref, Doc, N>).onFetchError;
+          if (hook !== undefined) Promise.resolve(hook(ref as Ref, err, kind)).catch(() => {});
         } catch {
           // The app's log line never changes the run.
         }
@@ -404,7 +477,7 @@ export async function ingestRefs<Ref extends PullRef, Doc extends PullDoc, N>(
         onEvent: (e) => {
           if (e.type === "runner.pull_started") runId = e.runId;
           safeHook(deps.onEvent, e);
-          if (e.type === "runner.batch_committed") settleBatch(e.batch, e.size);
+          if (e.type === "runner.batch_committed") settleBatch(e.batch, e.size, e.unchanged);
           if (e.type === "runner.batch_rolled_back") settleBatch(e.batch, null);
         },
       },
@@ -416,7 +489,10 @@ export async function ingestRefs<Ref extends PullRef, Doc extends PullDoc, N>(
   const out: Verdict[] = order.map((id, at) => {
     if (dupes.has(at)) return { id, status: "skipped", reason: "duplicate id" };
     // No verdict: no committed batch settled it (the run stopped first, a quota stop included).
-    return verdicts.get(id) ?? { id, status: "retry", reason: runFailedReason(report.failure) };
+    const reason = screenThrew
+      ? "run failed before this record settled (screen)"
+      : runFailedReason(report.failure);
+    return verdicts.get(id) ?? { id, status: "retry", reason };
   });
   return { ...report, verdicts: out };
 }
