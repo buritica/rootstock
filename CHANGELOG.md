@@ -7,6 +7,16 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+## 0.41.0 (2026-12-25)
+
+`ingestRefs`: a webhook's page ids or a push batch's docs run into the same `Loader` a connector's pull uses, as one run with its own row, quarantine and a verdict per record, so an app's live-update path stops being a second writer beside its crawl.
+
+**Who should upgrade:** apps with a webhook or push path that writes the same records their pull writes (compass's Notion webhook is the first). Others gain nothing.
+
+**Breaking:** type-only, for code that reads `PullArgs["cursors"]`: it is now `CursorTable | null`. Callers that pass a table to `runPull` are unchanged, and nothing at runtime changes for them.
+
+**Migrations:** none.
+
 - `source`: `ingestRefs`, a run over given refs (a webhook's page ids, each fetched through the connector) or given docs (a push batch) into a `Loader`, with no listing, no cursor and no archiving. It writes a run row, quarantines failures, resolves rewrites, and answers one verdict per input in input order (`indexed`, `unchanged`, `skipped` with `screen`'s reason or `duplicate id`, `retry`, `error`; reasons are fixed-form). A quota stop answers `retry` for the tripping record and those after it; a `screen` throw answers `retry` for every record but duplicates and invalid ids; a fetched doc for another id or none, and an id containing NUL (counted as excluded, "invalid id"), answer `error`; a repeated doc keeps its last occurrence; a load throw defaults to `retry` on write contention, a `quota` error, a lost connection, a retryable SQLSTATE or a deployment fault (SQLSTATE classes 25, 42, 3F, 28, 0A), else `error`. `batchSize` and `fetchConcurrency` are checked before any I/O. `ERR_ROOTSTOCK_RUNNER_START` means no run row (a job, mode or lock the runs config lacks): alert, don't retry blindly; any other throw after the row settled `threw`: treat every input as `retry`. New exports: `ingestRefs`, `IngestRefsArgs`, `IngestRefsByRef`, `IngestRefsByDoc`, `IngestConnector`, `IngestReport`, `Verdict`, `VerdictStatus`. See `docs/connectors.md`, "Given records".
 - `runner`: `runPull`'s `cursors` takes `null` for a run with no cursor (none read or written, whatever `cursorOf` or `nextCursor` say). The type widens to `CursorTable | null`: callers passing a table are unchanged, but code that reads `PullArgs["cursors"]` now sees `CursorTable | null` and must handle `null`.
 
