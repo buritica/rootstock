@@ -7,6 +7,9 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
+- `source`: `ingestRefs`, a run over given refs (a webhook's page ids, each fetched through the connector) or given docs (a push batch) into a `Loader`, with no listing, no cursor and no archiving. It writes a run row, quarantines failures, resolves rewrites, and answers one verdict per input in input order (`indexed`, `unchanged`, `skipped` with `screen`'s reason or `duplicate id`, `retry`, `error`; reasons are fixed-form). New exports: `ingestRefs`, `IngestRefsArgs`, `IngestRefsByRef`, `IngestRefsByDoc`, `IngestConnector`, `IngestReport`, `Verdict`, `VerdictStatus`. See `docs/connectors.md`, "Given records".
+- `runner`: `runPull`'s `cursors` takes `null` for a run with no cursor (none read or written, whatever `cursorOf` or `nextCursor` say). The type widens to `CursorTable | null`; existing callers are unchanged.
+
 ## 0.40.0 (2026-12-23)
 
 A BM25 leg for `pg_textsearch`, the text ranking rootstock-bench measured best (its `docs/lexical-results.md`, 2026-12-12: 68% of gold documents in the first ten results, against 52% for the best ranking without an extension), so an app whose PostgreSQL has that extension can rank its own table by BM25. Checked on PostgreSQL 18.7; the extension's prebuilt package needs 18.7 and fails to load on 18.6.

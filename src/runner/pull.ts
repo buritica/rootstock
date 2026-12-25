@@ -490,6 +490,7 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
 ): Promise<PullReport> {
   const { tx, source, lock, since } = args;
   const backfill = since !== undefined;
+  const cursors = args.cursors;
   const mismatch = guardedText(args.mismatchReason, defaultMismatchReason);
   // P2
   const breaker = makeBreaker(args.quota, args.runs, deps.runs);
@@ -529,9 +530,10 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
   }
   let listing: PullListing<R>;
   try {
-    const cursor = backfill
-      ? undefined
-      : await getCursor(tx.sql, args.cursors, source.job, deps.queueHooks);
+    const cursor =
+      backfill || cursors === null
+        ? undefined
+        : await getCursor(tx.sql, cursors, source.job, deps.queueHooks);
     listing = checkListing<R>(await source.list(cursor, since));
   } catch (error) {
     return settle({ kind: "list", error });
@@ -739,9 +741,10 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
         const last = batch[trippedAt === -1 ? batch.length - 1 : trippedAt];
         // `cursorOf` answering undefined leaves the stored cursor as it is
         // (a ref that sits outside the listing's order, such as a re-driven one).
-        const next = last === undefined || backfill ? undefined : source.cursorOf(last);
-        if (next !== undefined) {
-          await setCursor(t, args.cursors, source.job, next, deps.queueHooks);
+        const next =
+          last === undefined || backfill || cursors === null ? undefined : source.cursorOf(last);
+        if (next !== undefined && cursors !== null) {
+          await setCursor(t, cursors, source.job, next, deps.queueHooks);
         }
         // F7: the transaction's last step.
         await gateIn();
@@ -801,14 +804,14 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
   }
 
   // P8
-  if (refs.length === 0 && listing.nextCursor !== undefined && !backfill) {
+  if (refs.length === 0 && listing.nextCursor !== undefined && !backfill && cursors !== null) {
     try {
       await gate();
     } catch (error) {
       return settle({ kind: "lost-lock", error });
     }
     try {
-      await setCursor(tx.sql, args.cursors, source.job, listing.nextCursor, deps.queueHooks);
+      await setCursor(tx.sql, cursors, source.job, listing.nextCursor, deps.queueHooks);
     } catch (error) {
       return settle({ kind: "cursor", error });
     }

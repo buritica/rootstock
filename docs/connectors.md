@@ -154,8 +154,52 @@ listing carries no `contentHash` (Notion's don't) before it can skip it as
 unchanged, so on a large source at a rate limit it can take hours. `planConnector` answers what a run
 would do, writing nothing.
 
+## Given records: webhooks and push batches
+
+`ingestRefs` runs given refs (a webhook names a page; each is fetched
+through the connector) or given docs (a push batch, already in hand) into
+the same loader, as one run with its own row. Nothing is listed, no cursor
+is read or written, and nothing is archived. A failure quarantines like any
+run's, and a later write resolves it.
+
+```ts
+const report = await ingestRefs(
+  {
+    job: "wiki-webhook", mode: "push", refs: [{ externalId: pageId }],
+    connector, loader, tx, runs, quarantine, lock, batchSize: 1,
+    screen: async (ref) => (await crawled(ref.externalId)) ? null : "not crawled",
+    loadVerdict: (err) =>
+      err instanceof WriteContentionError
+        ? { status: "retry", reason: "write contention" }
+        : { status: "error", reason: "load failed" },
+  },
+  { runs: { now, randomUUID } },
+);
+for (const v of report.verdicts) reply(v.id, v.status, v.reason);
+```
+
+One verdict per input, in input order:
+
+- `indexed`: written by a committed batch.
+- `unchanged`: the stored hash matched (after the fetch, or before it when
+  the ref carries `contentHash`), or a rename claim took it.
+- `skipped`: `screen` gave a reason (counted as excluded on the row under
+  that reason), or the id repeats an earlier input.
+- `retry`: a fetch failure the connector classifies `transient`,
+  `throttled` or `exhausted`; a batch that rolled back; a run that stopped
+  before the record settled (lost lock, quota, a `screen` throw); or
+  `loadVerdict` said so.
+- `error`: any other fetch failure (`gone`, `denied`, `bad-record`), or a
+  load throw (`loadVerdict` can answer `retry` instead).
+
+Reasons are fixed-form and never carry an error's own text. Take the same
+lock the pull job takes, so a webhook and a crawl never interleave. The job
+can be the pull's own (its quarantine rows then resolve on either path) or
+its own (`<job>:webhook`). An own-commit loader is refused, as by
+`runConnector`.
+
 ## Not built yet
 
-Own-commit loaders (a record written in several transactions), a run over
-given records for webhooks and push batches (`ingestRefs`), the holder side
-(`runHolder`), and the conformance kits.
+Own-commit loaders (a record written in several transactions), the push
+door rebuilt on `ingestRefs` (`receivePush` keeps its own path, and no app
+calls it today), the holder side (`runHolder`), and the conformance kits.

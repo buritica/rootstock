@@ -136,7 +136,13 @@ export interface PullArgs<R extends PullRef, D extends PullDoc, N> {
   tx: Transactor<N>;
   runs: RunsSlice;
   quarantine: QuarantineTable;
-  cursors: CursorTable;
+  /**
+   * Where the job's cursor lives. `null`: the run has no cursor (a push or
+   * webhook ingest of given refs): none is read or written, whatever
+   * `cursorOf` or `nextCursor` say. Explicit, so a forgotten table never
+   * silently stops a pull from storing its place.
+   */
+  cursors: CursorTable | null;
   source: PullSource<R, D, N>;
   /** A mode the job declares. */
   mode: string;
