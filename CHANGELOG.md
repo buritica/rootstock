@@ -5,6 +5,18 @@ says what changed, who should upgrade, and what breaks or needs a migration.
 Changes merged to main but not yet released go under `## Unreleased`. How a
 section becomes a release is in AGENTS.md, "Docs discipline".
 
+## 0.43.0 (2026-12-27)
+
+`runHolder`: a connector runs on the holder's side of the push door, so a source only one machine can read (a folder on a laptop, a local database) follows the same contract as one the app pulls.
+
+**Who should upgrade:** apps that push a local source with a sync loop of their own. Others gain nothing.
+
+**Breaking:** none.
+
+**Migrations:** none.
+
+- `source/push`: `runHolder`, one pass of a connector whose source only this process can reach. It sends the complete listing first, then pushes the records that changed, that failed last time or that the app asks for, and stores a hash and verdict per record in the holder's own `HolderState` (with no verdict, `error`, before each batch goes, so a pass that dies mid-push still remembers what the app may hold). No body goes ahead of a manifest that owes a removal, so the app can repoint a renamed record instead of storing it twice. A first pass whose listing leaves an id unhashed sends no manifest, and the report names every record that did not land, including one the app's answer left out (`unsettled.unanswered`). New exports: `runHolder`, `memoryHolderState`, `HolderArgs`, `HolderConnector`, `HolderState`, `HolderRow`, `HolderStatus`, `HolderMark`, `HolderReport`, `HolderManifestReport`. Nothing changes for callers of `createPushClient`, and the wire is the same. See `docs/connectors.md`, "A source only a holder can reach".
+
 ## 0.42.0 (2026-12-27)
 
 A loader that writes each record in its own transactions, so a source with documents too large for one transaction (a Drive folder, a file share) can run on the connector host.

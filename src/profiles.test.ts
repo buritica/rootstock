@@ -124,8 +124,9 @@ const PURE_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   "src/source/drive/": ["../../retry/index.ts", "../index.ts", "../connector.ts", "../record.ts"],
   // The Slack layer: the retry envelope and the cursor walk it pages with.
   "src/source/slack/": ["../../retry/index.ts", "../../slack/paginate.ts"],
-  // The holder's push client imports nothing: a holder need not load the platform.
-  "src/source/push/": [],
+  // The holder's half takes the connector contract as types only, so a holder
+  // loads nothing of the platform (holder.test.ts checks they stay types).
+  "src/source/push/": ["../connector.ts", "../../runner/index.ts"],
   "src/source/": [
     "../db/index.ts",
     "../hash/index.ts",

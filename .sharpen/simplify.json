@@ -70,6 +70,11 @@
       "metric": "any_unknown",
       "path": "src/runner/pull-own.ts",
       "reason": "The own-commit path carries a thrown value as it came (asStop, the failed load, the refused gate, the bookkeeping catch), passes it to the run's isQuota and describe hooks, prints a doc's id as the source returned it (mismatch), and holds the source's cursor (cursorOf returns unknown) and a quarantined doc's payload, which the runner stores as JSON without reading; TypeScript types each as unknown and there is no narrower honest type."
+    },
+    {
+      "metric": "any_unknown",
+      "path": "src/source/push/holder.ts",
+      "reason": "onFetchError hands the app the value a connector's fetch threw, as it was thrown; TypeScript types a thrown value as unknown and there is no narrower honest type."
     }
   ]
 }

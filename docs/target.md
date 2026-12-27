@@ -272,7 +272,9 @@ skip. A holder in another language must produce the same bytes.
   locally before any request: over the ceilings, `emptied` with entries, an
   unparseable `baseUrl` or a payload that will not serialize; never retry).
   The client paces nothing and retries nothing; `batchRecords` splits a list
-  inside the ceilings.
+  inside the ceilings. `runHolder` drives it: one pass of a connector on the
+  holder's side, manifest first (`docs/connectors.md`, "A source only a
+  holder can reach").
 - **Connectors.** `@buritica/rootstock/source/notion` is the first:
   `notionConnector` lists one Notion data source by last edit from a
   watermark and fetches each row as a record (body from its blocks, or its
