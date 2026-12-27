@@ -14,7 +14,7 @@ import {
 } from "../runs/index.ts";
 import { withLoadContext } from "./context.ts";
 import { checkTransactor, input, isFn, RootstockRunnerError } from "./errors.ts";
-import { pullOwn } from "./pull-own.ts";
+import { checkCommit, pullOwn } from "./pull-own.ts";
 import { type Resolved, readPending, resolveCandidates, resolvePending } from "./resolve.ts";
 import { skipBeforeFetch, unchangedAfterFetch } from "./skip.ts";
 import type {
@@ -139,13 +139,7 @@ function checkSource(fn: string, source: unknown, since: unknown, needsLoad: boo
       throw input(fn, `source.${k}`, what, s[k]);
     }
   }
-  const commit: unknown = s.commit;
-  if (commit !== undefined && commit !== "batch" && commit !== "own") {
-    throw input(fn, "source.commit", 'must be "batch" or "own" when given', commit);
-  }
-  if (needsLoad && commit === "own" && s.tryRepoint !== undefined) {
-    throw input(fn, "source.tryRepoint", 'is not available with commit "own"', s.tryRepoint);
-  }
+  checkCommit(fn, s, needsLoad);
   if (since !== undefined) {
     if (!(since instanceof Date) || !Number.isFinite(since.getTime())) {
       throw input(fn, "since", "must be a valid Date when given", since);
@@ -597,12 +591,7 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
       counts,
       pending,
       breaker,
-      isQuota,
-      gate,
-      meter,
-      count,
-      describe,
-      mismatch,
+      hooks: { isQuota, gate, meter, count, describe, mismatch },
       emit,
       deps,
     });

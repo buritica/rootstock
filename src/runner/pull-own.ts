@@ -3,6 +3,7 @@ import type { TxSql } from "../db/index.ts";
 import { setCursor } from "../queue/index.ts";
 import { type Breaker, quarantineSafe } from "../runs/index.ts";
 import { withLoadContext } from "./context.ts";
+import { input } from "./errors.ts";
 import { type Resolved, resolveCandidates, resolvePending } from "./resolve.ts";
 import { skipBeforeFetch, unchangedAfterFetch } from "./skip.ts";
 import type {
@@ -45,14 +46,36 @@ export interface OwnPullInput<R extends PullRef, D extends PullDoc, N> {
   readonly counts: PullCounts;
   readonly pending: ReadonlySet<string> | null;
   readonly breaker: Breaker | undefined;
-  readonly isQuota: (err: unknown) => boolean;
-  readonly gate: () => Promise<void>;
-  readonly meter: LoadContext["meter"];
-  readonly count: LoadContext["count"];
-  readonly describe: (err: unknown) => string;
-  readonly mismatch: (asked: string, got: unknown) => string;
+  /** The run's guarded callbacks, the same ones the batch path uses. */
+  readonly hooks: {
+    readonly isQuota: (err: unknown) => boolean;
+    readonly gate: () => Promise<void>;
+    readonly meter: LoadContext["meter"];
+    readonly count: LoadContext["count"];
+    readonly describe: (err: unknown) => string;
+    readonly mismatch: (asked: string, got: unknown) => string;
+  };
   readonly emit: (e: RunnerEvent) => void;
   readonly deps: PullDeps;
+}
+
+/**
+ * The `commit` refusals of runPull and planPull, before any I/O: a value
+ * other than "batch" or "own", and `tryRepoint` beside `commit: "own"` in a
+ * run (the source's load owns its transaction, so there is no savepoint to
+ * repoint in).
+ */
+export function checkCommit(
+  fn: string,
+  s: { readonly commit?: string; readonly tryRepoint?: object },
+  needsLoad: boolean,
+): void {
+  if (s.commit !== undefined && s.commit !== "batch" && s.commit !== "own") {
+    throw input(fn, "source.commit", 'must be "batch" or "own" when given', s.commit);
+  }
+  if (needsLoad && s.commit === "own" && s.tryRepoint !== undefined) {
+    throw input(fn, "source.tryRepoint", 'is not available with commit "own"', s.tryRepoint);
+  }
 }
 
 type Bucket = "written" | "unchanged" | "quarantined";
@@ -82,7 +105,7 @@ export async function pullOwn<R extends PullRef, D extends PullDoc, N>(
   let lost: { error: unknown } | undefined;
   const gate = async (): Promise<void> => {
     try {
-      await o.gate();
+      await o.hooks.gate();
     } catch (error) {
       lost ??= { error };
       throw error;
@@ -117,7 +140,7 @@ export async function pullOwn<R extends PullRef, D extends PullDoc, N>(
   };
 
   let resolvedHere: { written: string[]; unchanged: string[] } = { written: [], unchanged: [] };
-  let tail: Promise<unknown> = Promise.resolve();
+  let tail: Promise<void> = Promise.resolve();
   /** Set once bookkeeping failed: a later cursor would cover the record it lost. */
   let broken: Stop | undefined;
   /**
@@ -242,10 +265,10 @@ export async function pullOwn<R extends PullRef, D extends PullDoc, N>(
         try {
           doc = await source.fetch(ref);
         } catch (error) {
-          return quarantine(at, ref, o.describe(error));
+          return quarantine(at, ref, o.hooks.describe(error));
         }
         if (doc?.externalId !== id) {
-          return quarantine(at, ref, o.mismatch(id, doc?.externalId));
+          return quarantine(at, ref, o.hooks.mismatch(id, doc?.externalId));
         }
         // The fetch may have taken minutes.
         await gateOrStop();
@@ -257,8 +280,8 @@ export async function pullOwn<R extends PullRef, D extends PullDoc, N>(
           quotaHit: () => {
             quotaHit = true;
           },
-          meter: o.meter,
-          count: o.count,
+          meter: o.hooks.meter,
+          count: o.hooks.count,
           ensureExclusive: gate,
         };
         let failed: { error: unknown } | undefined;
@@ -270,10 +293,10 @@ export async function pullOwn<R extends PullRef, D extends PullDoc, N>(
         // Before anything else: a load may wrap or swallow the refusal.
         if (lost !== undefined) throw stopLost();
         if (failed === undefined) await settle(at, "written");
-        else await quarantine(at, doc, o.describe(failed.error));
+        else await quarantine(at, doc, o.hooks.describe(failed.error));
 
         if (breaker === undefined) return;
-        if (quotaHit || (failed !== undefined && o.isQuota(failed.error))) {
+        if (quotaHit || (failed !== undefined && o.hooks.isQuota(failed.error))) {
           breaker.hit();
           if (breaker.tripped) {
             throw new Stop({ kind: "quota", count: breaker.count, externalId: id });

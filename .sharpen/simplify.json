@@ -65,6 +65,11 @@
       "metric": "any_unknown",
       "path": "src/source/ingest.ts",
       "reason": "loadVerdict and onFetchError hand the app a caught load or fetch throw as it came, and the input-error helper prints a bad value as it came; TypeScript types a thrown or unchecked value as unknown, as in host.ts."
+    },
+    {
+      "metric": "any_unknown",
+      "path": "src/runner/pull-own.ts",
+      "reason": "The own-commit path carries a thrown value as it came (asStop, the failed load, the refused gate, the bookkeeping catch), passes it to the run's isQuota and describe hooks, prints a doc's id as the source returned it (mismatch), and holds the source's cursor (cursorOf returns unknown) and a quarantined doc's payload, which the runner stores as JSON without reading; TypeScript types each as unknown and there is no narrower honest type."
     }
   ]
 }
