@@ -280,8 +280,8 @@ test("a failed batch ends the pass, and what was not answered is stored as owed"
   expect(w.calls).toEqual(["manifest a,b,c,d,e", "records a,b", "records c,d"]);
   expect(report.failure).toEqual(DOWN);
   expect(report.unsettled.unsent).toEqual(["c", "d", "e"]);
-  // The failed batch may have landed: its rows are stored as owed, so it goes again.
-  expect(await w.rows()).toEqual({ a: "indexed", b: "indexed", c: "retry", d: "retry" });
+  // The failed batch may have landed: its rows say no verdict (`error`), so it goes again.
+  expect(await w.rows()).toEqual({ a: "indexed", b: "indexed", c: "error", d: "error" });
 });
 
 test("a pass that dies after a batch landed still makes the next pass report its removal first", async () => {
@@ -298,6 +298,7 @@ test("a pass that dies after a batch landed still makes the next pass report its
   };
   await expect(w.run({ manifestEveryMs: 60_000 })).rejects.toThrow("killed");
   expect(w.app.has("a")).toBe(true);
+  expect(await w.rows()).toEqual({ keep: "indexed", a: "error" });
 
   // Renamed before the next pass: the app must hear a is gone before b arrives.
   w.state = state;

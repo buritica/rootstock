@@ -231,8 +231,8 @@ function unsendable<Ref extends PullRef>(
 
 /**
  * Runs one pass. Throws what the connector's `list`, `toRecord` or the state
- * throws; a push that fails is in the report. A batch's rows are stored as
- * owed (`retry`) before it is pushed and with the app's verdicts after, so a
+ * throws; a push that fails is in the report. A batch's rows are stored with
+ * no verdict (`error`) before it is pushed and with the app's verdicts after, so a
  * pass that dies pushes its last batch again and is told `unchanged`, and an
  * id the app may hold always has a row.
  */
@@ -395,11 +395,12 @@ async function pushSelected<
     const { batches, oversize } = batchRecords(records, limits);
     out.oversize.push(...oversize.map((r) => r.id));
     for (const [n, batch] of batches.entries()) {
-      // Before the push, as owed: a pass that dies after the app took the
-      // batch still leaves a row for every id the app may now hold, so a
-      // later removal of one is noticed and reported ahead of any body.
+      // Before the push, with no verdict (`error`, as HolderRow says): a pass
+      // that dies after the app took the batch still leaves a row for every
+      // id the app may now hold, so a later removal of one is noticed and
+      // reported ahead of any body.
       await args.state.put(
-        batch.map((r) => ({ id: r.id, contentHash: r.contentHash, status: "retry", at })),
+        batch.map((r) => ({ id: r.id, contentHash: r.contentHash, status: "error", at })),
       );
       const answer = await args.client.pushRecords(args.connector.surface, batch);
       if (!answer.ok) {

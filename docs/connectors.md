@@ -340,7 +340,7 @@ One pass:
    pass `stale` is the whole answer, and the rest is recorded as held without
    a push.
 5. Bodies are fetched and pushed a batch at a time. A batch's rows are stored
-   as owed (`retry`) before it goes and with the app's verdicts when it lands,
+   with no verdict (`error`) before it goes and with the app's verdicts when it lands,
    so every id the app may hold has a row even if the pass dies in between. A
    failed batch ends the pass.
 
@@ -351,8 +351,10 @@ instead of storing it twice. An incomplete listing can't report a removal at
 all. When it names a `gone` id the state still has, bodies wait too.
 
 `HolderState` is the holder's own store: a row per id (hash, last verdict,
-time) and two marks. Run one pass at a time over it. A small source can pass
-`memoryHolderState()` each time and let the manifest do the work.
+time) and two marks. Run one pass at a time over it. A small source whose
+connector hashes every id it lists can pass `memoryHolderState()` each time
+and let the manifest do the work. Every pass is then a first pass, so a
+listing that leaves an id unhashed would send nothing.
 
 `runHolder` alerts nobody. The report says what the manifest answered, which
 records landed, and which didn't and why (`held`, `deferred`, `unread`,
