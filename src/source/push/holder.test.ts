@@ -135,7 +135,7 @@ test("a first pass whose manifest fails sends no body and seeds nothing", async 
   w.manifestAnswer = DOWN;
   const report = await w.run();
   expect(w.calls).toEqual(["manifest a"]);
-  expect(report.manifest).toEqual({ sent: true, outcome: DOWN });
+  expect(report.manifest).toEqual({ sent: true, emptied: false, outcome: DOWN });
   expect(report.unsettled.held).toEqual(["a"]);
   expect(await w.rows()).toEqual({});
 });

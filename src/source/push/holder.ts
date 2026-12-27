@@ -125,7 +125,12 @@ export interface HolderArgs<
 }
 
 export type HolderManifestReport =
-  | { readonly sent: true; readonly outcome: ManifestOutcome }
+  | {
+      readonly sent: true;
+      /** The manifest said the source is empty. */
+      readonly emptied: boolean;
+      readonly outcome: ManifestOutcome;
+    }
   | {
       readonly sent: false;
       /** `empty`: nothing is listed and the connector did not declare the source empty. */
@@ -265,13 +270,14 @@ export async function runHolder<
 
   let manifest: HolderManifestReport = notSendable ?? { sent: false, why: "not-due" };
   if (!notSendable && due) {
+    // `present`, not `entries`: a source of unhashed records is not empty.
+    const emptied = present.size === 0;
     const outcome = await client.pushManifest(
       connector.surface,
       entries,
-      // `present`, not `entries`: a source of unhashed records is not empty.
-      present.size === 0 ? { emptied: true } : {},
+      emptied ? { emptied } : {},
     );
-    manifest = { sent: true, outcome };
+    manifest = { sent: true, emptied, outcome };
     if (outcome.ok) {
       await state.setMark("last_manifest_at", at);
       await state.setMark("manifest_owed", null);
