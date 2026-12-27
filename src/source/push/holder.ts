@@ -289,17 +289,7 @@ export async function runHolder<
   const stale = new Set(answer?.stale);
   // On a first pass a full `stale` list is everything the app lacks.
   const seeding = firstPass && answer !== null && !answer.staleTruncated;
-  const selected: string[] = [];
-  const settled: HolderRow[] = [];
-  for (const [id, { contentHash }] of refs) {
-    if (!present.has(id)) continue;
-    const row = known.get(id);
-    const changed = row === undefined || row.contentHash !== contentHash || OWED.has(row.status);
-    if (stale.has(id) || (changed && !seeding)) selected.push(id);
-    else settled.push({ id, contentHash, status: row?.status ?? "unchanged", at });
-  }
-  // The app may lack a record this pass did not look at.
-  for (const id of stale) if (present.has(id) && !refs.has(id)) selected.push(id);
+  const { selected, settled } = selectForPush({ refs, present, known, stale, seeding, at });
   await state.put(settled);
 
   const mayPush = answer !== null || !(firstPass || owed || unreported);
@@ -324,6 +314,29 @@ export async function runHolder<
       unsent: pushed.unsent,
     },
   };
+}
+
+/** The ids to push, in order, and the rows of the listed records that need no push. */
+function selectForPush(o: {
+  refs: ReadonlyMap<string, { readonly contentHash: string }>;
+  present: ReadonlySet<string>;
+  known: ReadonlyMap<string, HolderRow>;
+  stale: ReadonlySet<string>;
+  seeding: boolean;
+  at: number;
+}): { selected: string[]; settled: HolderRow[] } {
+  const selected: string[] = [];
+  const settled: HolderRow[] = [];
+  for (const [id, { contentHash }] of o.refs) {
+    if (!o.present.has(id)) continue;
+    const row = o.known.get(id);
+    const changed = row === undefined || row.contentHash !== contentHash || OWED.has(row.status);
+    if (o.stale.has(id) || (changed && !o.seeding)) selected.push(id);
+    else settled.push({ id, contentHash, status: row?.status ?? "unchanged", at: o.at });
+  }
+  // The app may lack a record this pass did not look at.
+  for (const id of o.stale) if (o.present.has(id) && !o.refs.has(id)) selected.push(id);
+  return { selected, settled };
 }
 
 interface Pushed {
