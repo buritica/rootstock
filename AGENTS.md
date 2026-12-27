@@ -36,6 +36,9 @@ before starting a wave.
   type of its own: what differs goes through generic, opt-in pieces (chunk
   segments and anchors, per-chunk language). Model clients speak the
   OpenAI-compatible format by default and pick no model; the bench pins one.
+- `source/push` runs in processes that upgrade apart from the app they push
+  to. Its wire may gain optional fields and never changes otherwise, and it
+  takes only types from the rest of the package.
 - Peer dependencies for anything a consumer also loads (better-auth, ai,
   zod, MCP SDK) so there is exactly one copy at runtime.
 

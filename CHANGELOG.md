@@ -5,6 +5,10 @@ says what changed, who should upgrade, and what breaks or needs a migration.
 Changes merged to main but not yet released go under `## Unreleased`. How a
 section becomes a release is in AGENTS.md, "Docs discipline".
 
+## Unreleased
+
+- `source/push`: `runHolder`, one pass of a connector whose source only this process can reach. It sends the complete listing first, then pushes the records that changed, that failed last time or that the app asks for, and stores a hash and verdict per record in the holder's own `HolderState`. No body goes ahead of a manifest that owes a removal, so the app can repoint a renamed record instead of storing it twice. New exports: `runHolder`, `memoryHolderState`, `HolderArgs`, `HolderConnector`, `HolderState`, `HolderRow`, `HolderStatus`, `HolderMark`, `HolderReport`, `HolderManifestReport`. Nothing changes for callers of `createPushClient`, and the wire is the same. See `docs/connectors.md`, "A source only a holder can reach".
+
 ## 0.42.0 (2026-12-27)
 
 A loader that writes each record in its own transactions, so a source with documents too large for one transaction (a Drive folder, a file share) can run on the connector host.

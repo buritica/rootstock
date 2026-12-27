@@ -302,8 +302,59 @@ What differs from a batch run:
   it unchanged. `runner.batch_rolled_back` is never emitted; the run's
   report and row carry the failure.
 
+## A source only a holder can reach
+
+Some sources live where the app can't go: a folder on someone's machine, a
+local database. The process that can read one is its holder. It runs the same
+connector with `runHolder` (`@buritica/rootstock/source/push`) in place of
+`runConnector`, and the loading happens in the app, behind the push door.
+
+```ts
+const report = await runHolder({
+  connector: notesFolder,
+  toRecord: (doc) => ({ id: doc.externalId, contentHash: doc.contentHash, updatedAt: doc.updatedAt, body: doc.body }),
+  client: createPushClient({ baseUrl, token, http: fetch, timeoutSignal: (ms) => AbortSignal.timeout(ms) }),
+  state,
+  now: () => Date.now(),
+  manifestEveryMs: 10 * 60_000,
+  maxRecords: 400,
+});
+```
+
+One pass:
+
+1. The connector lists. Every ref carries its current hash (a ref without one
+   throws). An id in `present` with no ref is there but was not looked at, and
+   stays in the manifest at the hash the state holds. That is how a pass that
+   checks only a few changed files still sends the complete listing.
+2. A state row the listing no longer has is a removal. It is marked owed, then
+   forgotten.
+3. The manifest goes out when a removal is owed, on a first pass, or when
+   `manifestEveryMs` has gone by. An incomplete listing sends none. An empty
+   one goes out only when the connector declares the source `empty`.
+4. The records to push are the changed ones, the ones whose last verdict was
+   `retry` or `error`, and whatever the app's `stale` list asks for. On a first
+   pass `stale` is the whole answer, and the rest is recorded as held without
+   a push.
+5. Bodies are fetched and pushed a batch at a time, and each verdict is stored
+   when its batch lands. A failed batch ends the pass.
+
+No body goes ahead of a manifest that owes a removal: if that manifest fails,
+the pass sends nothing more. A renamed record's new id then never arrives
+while the app still thinks the old one is current, so the app can repoint it
+instead of storing it twice. An incomplete listing can't report a removal at
+all. When it names a `gone` id the state still has, bodies wait too.
+
+`HolderState` is the holder's own store: a row per id (hash, last verdict,
+time) and two marks. Run one pass at a time over it. A small source can pass
+`memoryHolderState()` each time and let the manifest do the work.
+
+`runHolder` alerts nobody. The report says what the manifest answered, which
+records landed, and which didn't and why (`held`, `deferred`, `unread`,
+`oversize`, `unsent`). An incremental caller looks at those ids again next
+pass, `oversize` ones only once they shrink.
+
 ## Not built yet
 
 The push door rebuilt on `ingestRefs` (`receivePush` keeps its own path, and
-no app calls it today), the holder side (`runHolder`), and the conformance
-kits.
+no app calls it today), and the conformance kits.
