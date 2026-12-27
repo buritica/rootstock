@@ -190,7 +190,9 @@ skip. A holder in another language must produce the same bytes.
   app's write half: `open(run)` gives a per-run session with `existing`,
   `load`, optional `tryRepoint`, `planLoad` and `settled`; `held` and
   `applyArchival` serve listing safety). `runConnector` runs the two under
-  `runPull`. A listing **says** what it knows: `complete` (true, or false
+  `runPull`. An `OwnLoader` (`commit: "own"`) is the form for a record too large
+  for one transaction: its `load` opens its own, clears the stored hash first
+  and stores it last (`docs/connectors.md`). A listing **says** what it knows: `complete` (true, or false
   with a reason: a listing from a watermark is not complete; a connector
   whose `canBeComplete` is false that says true fails the run), `present`
   (ids shown but not in the refs, added to theirs), `gone` (ids the source

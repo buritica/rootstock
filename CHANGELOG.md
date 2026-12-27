@@ -5,7 +5,18 @@ says what changed, who should upgrade, and what breaks or needs a migration.
 Changes merged to main but not yet released go under `## Unreleased`. How a
 section becomes a release is in AGENTS.md, "Docs discipline".
 
-## Unreleased
+## 0.42.0 (2026-12-27)
+
+A loader that writes each record in its own transactions, so a source with documents too large for one transaction (a Drive folder, a file share) can run on the connector host.
+
+**Who should upgrade:** apps moving a source onto `runConnector` whose records can outgrow one transaction, or whose database ends a transaction that idles during a load. Others gain nothing.
+
+**Breaking:** type-only. `PullArgs["source"]` is now `PullSource | OwnPullSource`, and `ConnectorRunArgs["loader"]` is `Loader | OwnLoader`, so code that reads either type must handle both. Callers that pass one are unchanged, and nothing at runtime changes for them.
+
+**Migrations:** none.
+
+- `source`: own-commit loaders. `runConnector` and `planConnector` take an `OwnLoader` (`commit: "own"`), whose `load(doc, ctx)` writes one record in as many transactions as it needs, for a document too large for one. Records run through `fetchConcurrency` workers; after each load one short gated transaction writes the record's quarantine or resolve row and the cursor, which never passes a record that hasn't finished or whose quarantine row could not be written. The rules such a loader keeps (clear the stored hash first, store it last, gate every transaction last) are in `docs/connectors.md`, "Own-commit loaders". `ingestRefs` still refuses one. New exports: `OwnLoader`, `OwnLoaderSession`, `LoaderBase`.
+- `runner`: `runPull` takes an `OwnPullSource` (`commit: "own"`), which the above is built on. New exports: `OwnPullSource`, `OwnLoadContext`.
 
 ## 0.41.0 (2026-12-25)
 

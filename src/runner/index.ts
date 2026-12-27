@@ -23,6 +23,8 @@ export type {
   Exclusion,
   HeldWhy,
   LoadContext,
+  OwnLoadContext,
+  OwnPullSource,
   PlanAction,
   PlanArgs,
   PlanDeps,

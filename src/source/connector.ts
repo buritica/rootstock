@@ -9,7 +9,7 @@
  */
 import type { TxSql } from "../db/index.ts";
 import { sha256Hex } from "../hash/index.ts";
-import type { LoadContext, PullListing, PullRef } from "../runner/index.ts";
+import type { LoadContext, OwnLoadContext, PullListing, PullRef } from "../runner/index.ts";
 import {
   type ArchivalPolicy,
   decideArchival,
@@ -194,7 +194,36 @@ export interface ApplyDecision {
   readonly gone: readonly string[];
 }
 
-export interface Loader<Doc, N = unknown> {
+/**
+ * One run's view of an own-commit loader. The rules a crash between two
+ * commits asks of it are on `OwnPullSource` (`runner`): the stored hash is
+ * cleared by the load's first commit and written by its last, and each of
+ * its transactions ends with `ctx.ensureExclusive()`.
+ */
+export interface OwnLoaderSession<Doc> {
+  /** As `LoaderSession.existing`: a hash only for a record fully loaded. */
+  existing(ids: readonly string[]): Promise<ReadonlyMap<string, string | null>>;
+  /** What `load` would do, writing nothing. */
+  planLoad?(doc: Doc, ctx: LoadContext): Promise<unknown>;
+  /**
+   * Writes one doc in as many transactions as it needs. A throw quarantines
+   * the doc; what it already committed stays. With `fetchConcurrency` over 1
+   * it is called for several docs at once.
+   */
+  load(doc: Doc, ctx: OwnLoadContext): Promise<void>;
+  /**
+   * After each load, with its one id: `committed` is false when it threw.
+   * Called before the runner's own row for the record, and awaited before
+   * the run returns; a throw or rejection is ignored.
+   */
+  settled?(s: {
+    readonly committed: boolean;
+    readonly ids: readonly string[];
+  }): void | Promise<void>;
+}
+
+/** What every loader has, whichever way it commits. */
+export interface LoaderBase {
   readonly surface: string;
   /** Largest batch this loader takes; the host refuses a larger `batchSize`. */
   readonly maxBatch?: number;
@@ -203,9 +232,6 @@ export interface Loader<Doc, N = unknown> {
    * connector whose `hashRule` names a different rule.
    */
   readonly hashRule?: HashRule;
-  /** `"batch"`: every load in the runner's batch transaction. (`"own"` is not built yet.) */
-  readonly commit: "batch";
-  open(run: LoaderRun): LoaderSession<Doc, N>;
   /** What the app holds for this surface, for listing safety. Required with a listing policy. */
   held?(): Promise<readonly WeightedHeld[]>;
   /**
@@ -216,6 +242,21 @@ export interface Loader<Doc, N = unknown> {
     d: ApplyDecision,
     ctx: { ensureExclusive(): Promise<void> },
   ): Promise<ReconcileCounts>;
+}
+
+/** A loader whose every load runs in the runner's batch transaction. */
+export interface Loader<Doc, N = unknown> extends LoaderBase {
+  readonly commit: "batch";
+  open(run: LoaderRun): LoaderSession<Doc, N>;
+}
+
+/**
+ * A loader that writes each record in its own transactions, for records too
+ * large for one. Only `runConnector` and `planConnector` take one.
+ */
+export interface OwnLoader<Doc> extends LoaderBase {
+  readonly commit: "own";
+  open(run: LoaderRun): OwnLoaderSession<Doc>;
 }
 
 // ---------------------------------------------------------------------------

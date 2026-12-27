@@ -532,6 +532,9 @@ describe("runConnector", () => {
     await expect(
       run(env, connector, { loader: { ...env.loader, surface: "other" } }),
     ).rejects.toThrow("surface");
+    await expect(
+      run(env, connector, { loader: { ...env.loader, commit: "each" } as never }),
+    ).rejects.toThrow('loader.commit must be "batch" or "own"');
     const { held: _h, ...noHeld } = env.loader;
     await expect(run(env, connector, { loader: noHeld })).rejects.toThrow("held and applyArchival");
     const { confirm: _c, ...noConfirm } = connector;

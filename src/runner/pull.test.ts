@@ -161,6 +161,11 @@ describe("runPull refusals, before any I/O", () => {
       pullArgs({ runs: { breakers: {} }, quota: { breaker: "toString", isQuota: () => true } }),
     ],
     ["source.load", pullArgs({ source: { ...source, load: undefined } })],
+    ["source.commit unknown", pullArgs({ source: { ...source, commit: "each" } })],
+    [
+      "source.tryRepoint with commit own",
+      pullArgs({ source: { ...source, commit: "own", tryRepoint: async () => false } }),
+    ],
   ])("%s", async (_name, a) => {
     expect(await code(runPull(a as never, deps))).toBe("ERR_ROOTSTOCK_RUNNER_INPUT");
   });
