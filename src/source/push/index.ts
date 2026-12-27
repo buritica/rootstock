@@ -1,9 +1,9 @@
 /**
  * `@buritica/rootstock/source/push`: the HOLDER's half of the push door. A
  * holder reads a source only it can reach (a person's machine, a local
- * store) and gives it to an app: it pushes records, then sends its complete
- * listing (the manifest), and the app answers a verdict per record and its
- * reconcile counts. The app's half is `receivePush` and `receiveManifest` in
+ * store) and gives it to an app: it sends its complete listing (the
+ * manifest), then pushes the records the app lacks, and the app answers its
+ * reconcile counts and a verdict per record. The app's half is `receivePush` and `receiveManifest` in
  * `@buritica/rootstock/source`. This half loads nothing from the platform
  * layer, so a holder whose own state is not Postgres can use it:
  * `createPushClient` keeps no state, and `runHolder` keeps its in a store the

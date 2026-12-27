@@ -327,17 +327,22 @@ One pass:
    throws). An id in `present` with no ref is there but was not looked at, and
    stays in the manifest at the hash the state holds. That is how a pass that
    checks only a few changed files still sends the complete listing.
-2. A state row the listing no longer has is a removal. It is marked owed, then
-   forgotten.
+2. In a listing that may be sent, a state row the listing no longer has is a
+   removal. It is marked owed, then forgotten.
 3. The manifest goes out when a removal is owed, on a first pass, or when
    `manifestEveryMs` has gone by. An incomplete listing sends none. An empty
-   one goes out only when the connector declares the source `empty`.
+   one goes out only when the connector declares the source `empty`. On a
+   first pass, a listing with a `present` id it gives no hash for sends none
+   either: with no state, that id may be one the app holds, and leaving it out
+   would read as its removal.
 4. The records to push are the changed ones, the ones whose last verdict was
    `retry` or `error`, and whatever the app's `stale` list asks for. On a first
    pass `stale` is the whole answer, and the rest is recorded as held without
    a push.
-5. Bodies are fetched and pushed a batch at a time, and each verdict is stored
-   when its batch lands. A failed batch ends the pass.
+5. Bodies are fetched and pushed a batch at a time. A batch's rows are stored
+   as owed (`retry`) before it goes and with the app's verdicts when it lands,
+   so every id the app may hold has a row even if the pass dies in between. A
+   failed batch ends the pass.
 
 No body goes ahead of a manifest that owes a removal: if that manifest fails,
 the pass sends nothing more. A renamed record's new id then never arrives
@@ -351,7 +356,7 @@ time) and two marks. Run one pass at a time over it. A small source can pass
 
 `runHolder` alerts nobody. The report says what the manifest answered, which
 records landed, and which didn't and why (`held`, `deferred`, `unread`,
-`oversize`, `unsent`). An incremental caller looks at those ids again next
+`oversize`, `unsent`, `unanswered`). An incremental caller looks at those ids again next
 pass, `oversize` ones only once they shrink.
 
 ## Not built yet

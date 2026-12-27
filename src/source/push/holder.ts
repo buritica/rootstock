@@ -172,6 +172,8 @@ export interface HolderReport {
     readonly oversize: readonly string[];
     /** In the batch that failed, or after it. */
     readonly unsent: readonly string[];
+    /** Sent in a batch that landed, but the app's answer named no verdict for it: stored as `error`, pushed again. */
+    readonly unanswered: readonly string[];
   };
 }
 
@@ -210,20 +212,29 @@ function hashedRefs<Ref extends PullRef>(
 /** Why this listing may not be sent as the complete one, or null when it may. */
 function unsendable<Ref extends PullRef>(
   listing: ConnectorListing<Ref>,
-  presentCount: number,
+  o: { presentCount: number; unhashedCount: number; firstPass: boolean },
 ): Extract<HolderManifestReport, { sent: false }> | null {
   if (listing.complete !== true) {
     return { sent: false, why: "incomplete", detail: listing.complete.reason };
   }
-  if (presentCount === 0 && listing.empty !== "declared") return { sent: false, why: "empty" };
+  // With no state, an id the listing gives no hash for may be one the app
+  // holds: leaving it out of the manifest would read as its removal. Later,
+  // every id the app was ever answered for has a row, so one with no hash is
+  // one the app never had.
+  if (o.firstPass && o.unhashedCount > 0) {
+    const ids = o.unhashedCount === 1 ? "1 present id has" : `${o.unhashedCount} present ids have`;
+    return { sent: false, why: "incomplete", detail: `${ids} no hash on a first pass` };
+  }
+  if (o.presentCount === 0 && listing.empty !== "declared") return { sent: false, why: "empty" };
   return null;
 }
 
 /**
  * Runs one pass. Throws what the connector's `list`, `toRecord` or the state
- * throws; a push that fails is in the report. Every row is stored after the
- * app answered for it, so a pass that dies pushes its last batch again and
- * is told `unchanged`.
+ * throws; a push that fails is in the report. A batch's rows are stored as
+ * owed (`retry`) before it is pushed and with the app's verdicts after, so a
+ * pass that dies pushes its last batch again and is told `unchanged`, and an
+ * id the app may hold always has a row.
  */
 export async function runHolder<
   Ref extends PullRef,
@@ -254,7 +265,11 @@ export async function runHolder<
     if (contentHash) entries.push({ id, contentHash });
     else unhashed.push(id);
   }
-  const notSendable = unsendable(listing, present.size);
+  const notSendable = unsendable(listing, {
+    presentCount: present.size,
+    unhashedCount: unhashed.length,
+    firstPass,
+  });
   // Absence proves a removal only in a listing that may be sent; without one
   // the ids the source itself calls gone wait for the next pass, rows and all.
   const removed = notSendable ? [] : [...known.keys()].filter((id) => !present.has(id));
@@ -312,6 +327,7 @@ export async function runHolder<
       unread: pushed.unread,
       oversize: pushed.oversize,
       unsent: pushed.unsent,
+      unanswered: pushed.unanswered,
     },
   };
 }
@@ -346,6 +362,7 @@ interface Pushed {
   unread: string[];
   oversize: string[];
   unsent: string[];
+  unanswered: string[];
 }
 
 /** Fetches and pushes `ids` in order, one request's worth in memory at a time, storing each batch's verdicts as it lands. */
@@ -366,6 +383,7 @@ async function pushSelected<
     unread: [],
     oversize: [],
     unsent: [],
+    unanswered: [],
   };
   for (let i = 0; i < ids.length; i += limits.maxRecords) {
     const records: HolderRecord[] = [];
@@ -377,6 +395,12 @@ async function pushSelected<
     const { batches, oversize } = batchRecords(records, limits);
     out.oversize.push(...oversize.map((r) => r.id));
     for (const [n, batch] of batches.entries()) {
+      // Before the push, as owed: a pass that dies after the app took the
+      // batch still leaves a row for every id the app may now hold, so a
+      // later removal of one is noticed and reported ahead of any body.
+      await args.state.put(
+        batch.map((r) => ({ id: r.id, contentHash: r.contentHash, status: "retry", at })),
+      );
       const answer = await args.client.pushRecords(args.connector.surface, batch);
       if (!answer.ok) {
         // The rest would meet the same answer: a refusal is nearly always the app, not the record.
@@ -389,6 +413,7 @@ async function pushSelected<
       await args.state.put(
         batch.map((r) => {
           const word = words.get(r.id);
+          if (word === undefined) out.unanswered.push(r.id);
           return {
             id: r.id,
             contentHash: r.contentHash,

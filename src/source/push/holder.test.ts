@@ -273,14 +273,71 @@ test("skipped is remembered until the record changes; retry, error and unknown w
   expect(w.calls).toEqual(["records a,b,c,d,e"]);
 });
 
-test("a failed batch ends the pass, and only what was answered is stored", async () => {
+test("a failed batch ends the pass, and what was not answered is stored as owed", async () => {
   const w = world({ a: "1", b: "2", c: "3", d: "4", e: "5" });
   w.recordsAnswer = (batch) => (batch.some((r) => r.id === "c") ? DOWN : null);
   const report = await w.run({ limits: { maxRecords: 2, maxBodyBytes: 100 } });
   expect(w.calls).toEqual(["manifest a,b,c,d,e", "records a,b", "records c,d"]);
   expect(report.failure).toEqual(DOWN);
   expect(report.unsettled.unsent).toEqual(["c", "d", "e"]);
-  expect(await w.rows()).toEqual({ a: "indexed", b: "indexed" });
+  // The failed batch may have landed: its rows are stored as owed, so it goes again.
+  expect(await w.rows()).toEqual({ a: "indexed", b: "indexed", c: "retry", d: "retry" });
+});
+
+test("a pass that dies after a batch landed still makes the next pass report its removal first", async () => {
+  const w = world({ keep: "k" });
+  await w.run({ manifestEveryMs: 60_000 });
+  w.source.set("a", "1");
+  const state = w.state;
+  w.state = {
+    ...state,
+    put: (rows) => {
+      if (rows.some((r) => r.id === "a" && r.status === "indexed")) throw new Error("killed");
+      return state.put(rows);
+    },
+  };
+  await expect(w.run({ manifestEveryMs: 60_000 })).rejects.toThrow("killed");
+  expect(w.app.has("a")).toBe(true);
+
+  // Renamed before the next pass: the app must hear a is gone before b arrives.
+  w.state = state;
+  w.source.delete("a");
+  w.source.set("b", "1");
+  const report = await w.run({ manifestEveryMs: 60_000 });
+  expect(report.removed).toEqual(["a"]);
+  expect(w.calls).toEqual(["manifest keep,b", "records b"]);
+});
+
+test("a first pass whose listing leaves ids unhashed sends no manifest", async () => {
+  // A holder that lost its state: the app still holds b, which the connector did not look at.
+  const w = world({ a: "1", b: "2" });
+  w.app.set("b", "h:2");
+  w.looked = ["a"];
+  const report = await w.run();
+  expect(w.calls).toEqual([]);
+  expect(report.manifest).toEqual({
+    sent: false,
+    why: "incomplete",
+    detail: "1 present id has no hash on a first pass",
+  });
+  expect(report.unhashed).toEqual(["b"]);
+  expect(report.unsettled.held).toEqual(["a"]);
+  expect(w.app.has("b")).toBe(true);
+
+  w.looked = null;
+  await w.run();
+  expect(w.calls).toEqual(["manifest a,b", "records a"]);
+});
+
+test("an id the app's answer leaves out is reported and pushed again", async () => {
+  const w = world({ a: "1", b: "2" });
+  w.verdictOf = (id) => (id === "b" ? null : "indexed");
+  const report = await w.run();
+  expect(report.unsettled.unanswered).toEqual(["b"]);
+  expect(await w.rows()).toEqual({ a: "indexed", b: "error" });
+  w.verdictOf = () => "indexed";
+  await w.run();
+  expect(w.calls).toEqual(["manifest a,b", "records b"]);
 });
 
 test("a record over the ceiling alone is reported and does not stop the others", async () => {
