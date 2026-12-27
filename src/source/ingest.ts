@@ -223,7 +223,11 @@ export async function ingestRefs<Ref extends PullRef, Doc extends PullDoc, N>(
     checkLoaderFits("ingestRefs", c, loader, undefined);
   }
   if (loader?.commit !== "batch")
-    throw bad("loader.commit", 'must be "batch" (own-commit is not built yet)', loader?.commit);
+    throw bad(
+      "loader.commit",
+      'must be "batch" (an own-commit loader runs under runConnector only)',
+      loader?.commit,
+    );
   // runPull's P3, here so a bad value throws before loader.open.
   for (const [field, value] of [
     ["batchSize", a.batchSize],

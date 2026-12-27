@@ -14,7 +14,9 @@ import {
 } from "../runs/index.ts";
 import { withLoadContext } from "./context.ts";
 import { checkTransactor, input, isFn, RootstockRunnerError } from "./errors.ts";
+import { pullOwn } from "./pull-own.ts";
 import { type Resolved, readPending, resolveCandidates, resolvePending } from "./resolve.ts";
+import { skipBeforeFetch, unchangedAfterFetch } from "./skip.ts";
 import type {
   BeforeSettleContext,
   Exclusion,
@@ -117,23 +119,6 @@ export function defaultReason(
   }
 }
 
-/** "Set" means a non-empty string (F17). */
-const hasHash = (h: unknown): h is string => typeof h === "string" && h !== "";
-
-/** P7.3: the listing's hash matches the stored one, so the ref is skipped before any fetch. */
-const skipBeforeFetch = (ref: PullRef, known: ReadonlyMap<string, string | null>): boolean =>
-  hasHash(ref.contentHash) && known.get(ref.externalId) === ref.contentHash;
-
-/** P7.5 g: only the fetch knew the hash, and it matches the stored one. */
-const unchangedAfterFetch = (
-  ref: PullRef,
-  doc: PullDoc,
-  known: ReadonlyMap<string, string | null>,
-): boolean =>
-  !hasHash(ref.contentHash) &&
-  hasHash(doc.contentHash) &&
-  known.get(doc.externalId) === doc.contentHash;
-
 /**
  * Shape checks shared by runPull and planPull; every refusal is before any
  * I/O. `load` is required by a run, optional in a plan.
@@ -153,6 +138,13 @@ function checkSource(fn: string, source: unknown, since: unknown, needsLoad: boo
       const what = required ? "must be a function" : "must be a function when given";
       throw input(fn, `source.${k}`, what, s[k]);
     }
+  }
+  const commit: unknown = s.commit;
+  if (commit !== undefined && commit !== "batch" && commit !== "own") {
+    throw input(fn, "source.commit", 'must be "batch" or "own" when given', commit);
+  }
+  if (needsLoad && commit === "own" && s.tryRepoint !== undefined) {
+    throw input(fn, "source.tryRepoint", 'is not available with commit "own"', s.tryRepoint);
   }
   if (since !== undefined) {
     if (!(since instanceof Date) || !Number.isFinite(since.getTime())) {
@@ -555,7 +547,67 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
   // the query when no candidate is pending or quarantined earlier in the run.
   const pending = refs.length > 0 ? await readPending(tx.sql, args.quarantine, source.job) : null;
 
+  /** P8 and P9: an empty listing's cursor, then `beforeSettle`, then the settle. */
+  const finishPull = async (): Promise<PullReport> => {
+    // P8
+    if (refs.length === 0 && listing.nextCursor !== undefined && !backfill && cursors !== null) {
+      try {
+        await gate();
+      } catch (error) {
+        return settle({ kind: "lost-lock", error });
+      }
+      try {
+        await setCursor(tx.sql, cursors, source.job, listing.nextCursor, deps.queueHooks);
+      } catch (error) {
+        return settle({ kind: "cursor", error });
+      }
+    }
+
+    // P9
+    if (args.beforeSettle !== undefined && balancedCounts(counts)) {
+      try {
+        await gate();
+      } catch (error) {
+        return settle({ kind: "lost-lock", error });
+      }
+      const outcome = await runBeforeSettle(args.beforeSettle, {
+        run,
+        gate,
+        job: source.job,
+        mode: args.mode,
+        backfill,
+        counts,
+        emit,
+        now: deps.runs.now,
+        setReason,
+      });
+      if (outcome !== undefined) return settle(outcome, BEFORE_SETTLE_PHASE);
+    }
+    return settle();
+  };
+
   // P7
+  if (source.commit === "own") {
+    const stopped = await pullOwn({
+      args,
+      source,
+      cursors: backfill ? null : cursors,
+      runId: run.id,
+      refs,
+      counts,
+      pending,
+      breaker,
+      isQuota,
+      gate,
+      meter,
+      count,
+      describe,
+      mismatch,
+      emit,
+      deps,
+    });
+    return stopped === undefined ? finishPull() : settle(stopped);
+  }
   let batchNo = 0;
   for (let at = 0; at < refs.length; at += args.batchSize) {
     const batch = refs.slice(at, at + args.batchSize);
@@ -803,41 +855,7 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
     }
   }
 
-  // P8
-  if (refs.length === 0 && listing.nextCursor !== undefined && !backfill && cursors !== null) {
-    try {
-      await gate();
-    } catch (error) {
-      return settle({ kind: "lost-lock", error });
-    }
-    try {
-      await setCursor(tx.sql, cursors, source.job, listing.nextCursor, deps.queueHooks);
-    } catch (error) {
-      return settle({ kind: "cursor", error });
-    }
-  }
-
-  // P9
-  if (args.beforeSettle !== undefined && balancedCounts(counts)) {
-    try {
-      await gate();
-    } catch (error) {
-      return settle({ kind: "lost-lock", error });
-    }
-    const outcome = await runBeforeSettle(args.beforeSettle, {
-      run,
-      gate,
-      job: source.job,
-      mode: args.mode,
-      backfill,
-      counts,
-      emit,
-      now: deps.runs.now,
-      setReason,
-    });
-    if (outcome !== undefined) return settle(outcome, BEFORE_SETTLE_PHASE);
-  }
-  return settle();
+  return finishPull();
 }
 
 /** The row's phase for a run the hook failed, so it reads apart from a batch's lost lock. */

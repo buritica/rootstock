@@ -105,6 +105,43 @@ export interface PullSource<R extends PullRef, D extends PullDoc, N> {
    * before load.
    */
   planLoad?(native: N, doc: D, ctx: LoadContext, sql: TxSql<N>): Promise<unknown>;
+  /** Absent or `"batch"`: `load` writes inside the batch transaction. */
+  readonly commit?: "batch";
+}
+
+/** What an own-commit `load` gets besides the usual context. */
+export interface OwnLoadContext extends LoadContext {
+  /**
+   * The lock's gate: call it as the LAST statement of each of the load's own
+   * transactions. A refusal ends the run `lost-lock`, even when the load
+   * catches it; let it throw so the transaction rolls back.
+   */
+  ensureExclusive(): Promise<void>;
+}
+
+/**
+ * A pull source whose `load` opens its own transactions, for a record too
+ * large for one (a document split into thousands of parts). The rules `load`
+ * keeps, since a crash can land between any two of its commits:
+ *
+ * - `existing` answers a hash only for a record fully loaded: the load's
+ *   FIRST commit clears the stored hash and its LAST stores the new one. The
+ *   clear may be skipped only when a source's hash never returns to an
+ *   earlier value (an edit time), since a half-written record then can't
+ *   match again;
+ * - each of its transactions ends with `ctx.ensureExclusive()`;
+ * - running it twice on the same doc is safe.
+ */
+export interface OwnPullSource<R extends PullRef, D extends PullDoc, N>
+  extends Omit<PullSource<R, D, N>, "commit" | "load" | "tryRepoint"> {
+  readonly commit: "own";
+  /** Not available: a rename claim needs the batch transaction. */
+  readonly tryRepoint?: never;
+  /**
+   * Writes one doc in its own transactions, outside any of the runner's. A
+   * throw quarantines the doc; what the load already committed stays.
+   */
+  load(doc: D, ctx: OwnLoadContext): Promise<void>;
 }
 
 /**
@@ -113,7 +150,7 @@ export interface PullSource<R extends PullRef, D extends PullDoc, N> {
  */
 export type PlanSource<R extends PullRef, D extends PullDoc, N> = Omit<
   PullSource<R, D, N>,
-  "load"
+  "commit" | "load"
 > &
   Partial<Pick<PullSource<R, D, N>, "load">>;
 
@@ -143,16 +180,21 @@ export interface PullArgs<R extends PullRef, D extends PullDoc, N> {
    * silently stops a pull from storing its place.
    */
   cursors: CursorTable | null;
-  source: PullSource<R, D, N>;
+  /** An `OwnPullSource` (`commit: "own"`) loads outside the runner's transactions. */
+  source: PullSource<R, D, N> | OwnPullSource<R, D, N>;
   /** A mode the job declares. */
   mode: string;
   /** A backfill window: passed to list, and the cursor is neither read nor written. */
   since?: Date;
   /** Held by the caller, keepalive started by the caller; the runner gates it and never releases it. */
   lock: RunLock;
-  /** 1–10 000. */
+  /** 1–10 000. With `commit: "own"`, only how many refs `existing` is asked about at a time. */
   batchSize: number;
-  /** 1–64: fetches in flight at once within a batch. */
+  /**
+   * 1–64: fetches in flight at once within a batch. With `commit: "own"`,
+   * records in flight at once, each fetched and then loaded, so records can
+   * finish out of listing order; 1 keeps the order.
+   */
   fetchConcurrency: number;
   /**
    * Optional quota breaker, one per run: made by `make(deps.runs)`, or, with

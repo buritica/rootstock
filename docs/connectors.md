@@ -242,10 +242,65 @@ The job and its lock:
 - One `ingestRefs` call per held lock at a time: concurrent calls must not
   share one `RunLock` handle.
 
-An own-commit loader is refused, as by `runConnector`.
+An own-commit loader is refused: it runs under `runConnector` only.
+
+## Own-commit loaders
+
+A record too large for one transaction (a document split into thousands of
+parts) takes an `OwnLoader`: `commit: "own"`, and a `load(doc, ctx)` that
+opens its own transactions. `runConnector` and `planConnector` take one
+wherever they take a `Loader`.
+
+```ts
+const loader: OwnLoader<Doc> = {
+  surface: "files",
+  commit: "own",
+  open: (run) => ({
+    existing: (ids) => storedHashes(ids), // null while a load is half done
+    load: async (doc, ctx) => {
+      await tx.begin(async (t) => { /* clear the stored hash */ await ctx.ensureExclusive(); });
+      for (const part of partsOf(doc))
+        await tx.begin(async (t) => { /* write part */ await ctx.ensureExclusive(); });
+      await tx.begin(async (t) => { /* store doc.contentHash */ await ctx.ensureExclusive(); });
+    },
+  }),
+};
+```
+
+The run can die between any two of the load's commits, so a loader keeps
+these rules:
+
+- **Clear the hash first, store it last.** Otherwise a source that goes back
+  to its earlier version matches a half-written record, which is then
+  skipped as unchanged for good. A loader may skip the clear only when the
+  source's hash never returns to an earlier value (an edit time).
+- **`ctx.ensureExclusive()` is the last statement of every transaction.** A
+  refusal ends the run `lost-lock`, even when the load catches it.
+- **Loading the same doc twice is safe.** A half-loaded record is loaded
+  again from the start.
+
+What differs from a batch run:
+
+- `fetchConcurrency` is the number of records in flight, each fetched and
+  then loaded by one worker, so a slow record holds up no other and only
+  that many docs are in memory. Several loads run at once: a loader that
+  can't take that is run with 1. `batchSize` is only how many ids
+  `existing` is asked about at a time.
+- After each record's load, one short transaction writes its quarantine or
+  resolve row and the cursor. The cursor covers the longest finished run of
+  records from the start of the listing, so a record that finishes early
+  never moves it past a slower one.
+- A load that throws is quarantined; what it had already committed stays.
+- `settled` hears each load, not each batch. `tryRepoint` is not available.
+- The outage breaker and the quota breaker count "in a row" in the order
+  records finish.
+- If the runner's own transaction for a record fails, the run fails
+  (`batch`) with that record loaded but not counted, and the next run finds
+  it unchanged. `runner.batch_rolled_back` is never emitted; the run's
+  report and row carry the failure.
 
 ## Not built yet
 
-Own-commit loaders (a record written in several transactions), the push
-door rebuilt on `ingestRefs` (`receivePush` keeps its own path, and no app
-calls it today), the holder side (`runHolder`), and the conformance kits.
+The push door rebuilt on `ingestRefs` (`receivePush` keeps its own path, and
+no app calls it today), the holder side (`runHolder`), and the conformance
+kits.

@@ -12,6 +12,7 @@ import type { RunLock } from "../lock/index.ts";
 import type { CursorTable } from "../queue/index.ts";
 import {
   type BeforeSettleContext,
+  type OwnPullSource,
   type PullArgs,
   type PullDeps,
   type PullDoc,
@@ -34,10 +35,13 @@ import {
   type ListingPolicy,
   type ListMode,
   type Loader,
+  type LoaderBase,
   type LoaderRun,
   type LoaderSession,
   type OutageBreaker,
   type OutageState,
+  type OwnLoader,
+  type OwnLoaderSession,
 } from "./connector.ts";
 
 export interface ConnectorRunArgs<Ref extends PullRef, Doc extends PullDoc, N> {
@@ -48,7 +52,8 @@ export interface ConnectorRunArgs<Ref extends PullRef, Doc extends PullDoc, N> {
   /** Default `"incremental"`. A sweep lists from no cursor and stores none. */
   readonly listMode?: ListMode;
   readonly connector: Connector<Ref, Doc>;
-  readonly loader: Loader<Doc, N>;
+  /** An `OwnLoader` writes each record in its own transactions (`docs/connectors.md`). */
+  readonly loader: Loader<Doc, N> | OwnLoader<Doc>;
   /** Absent: nothing is archived. Present: the loader must have `held` and `applyArchival`. */
   readonly policy?: ListingPolicy;
   readonly tx: Transactor<N>;
@@ -175,7 +180,7 @@ export const bad = (field: string, what: string, value: unknown, fn = "runConnec
 export function checkLoaderFits(
   fn: string,
   connector: Pick<Connector, "hashRule" | "confirm">,
-  loader: Pick<Loader<unknown>, "hashRule" | "held" | "applyArchival">,
+  loader: Pick<LoaderBase, "hashRule" | "held" | "applyArchival">,
   policy: ListingPolicy | undefined,
 ): void {
   if (loader?.hashRule !== undefined && loader.hashRule?.name !== connector?.hashRule?.name) {
@@ -261,6 +266,59 @@ export function classifyOf(c: Pick<Connector, "classify">): (err: unknown) => Fa
   };
 }
 
+type Opened<Doc, N> =
+  | { readonly commit: "batch"; readonly session: LoaderSession<Doc, N> }
+  | { readonly commit: "own"; readonly session: OwnLoaderSession<Doc> };
+
+type CommonSource<Ref extends PullRef, Doc extends PullDoc, N> = Omit<
+  PullSource<Ref, Doc, N>,
+  "commit" | "load" | "tryRepoint" | "planLoad"
+>;
+
+function batchSource<Ref extends PullRef, Doc extends PullDoc, N>(
+  common: CommonSource<Ref, Doc, N>,
+  session: LoaderSession<Doc, N>,
+  took: (id: string) => void,
+): PullSource<Ref, Doc, N> {
+  const tryRepoint = session.tryRepoint?.bind(session);
+  return {
+    ...common,
+    async load(native, doc, ctx, sql) {
+      await session.load(doc, ctx, { sql, native });
+      took(doc.externalId);
+    },
+    ...(tryRepoint === undefined
+      ? {}
+      : {
+          async tryRepoint(native, doc, ctx, sql) {
+            const claimed = await tryRepoint(doc, ctx, { sql, native });
+            if (claimed === true) took(doc.externalId);
+            return claimed;
+          },
+        }),
+  };
+}
+
+function ownSource<Ref extends PullRef, Doc extends PullDoc, N>(
+  common: CommonSource<Ref, Doc, N>,
+  session: OwnLoaderSession<Doc>,
+  settle: (committed: boolean, ids: readonly string[]) => void,
+): OwnPullSource<Ref, Doc, N> {
+  return {
+    ...common,
+    commit: "own",
+    async load(doc, ctx) {
+      let committed = false;
+      try {
+        await session.load(doc, ctx);
+        committed = true;
+      } finally {
+        settle(committed, [doc.externalId]);
+      }
+    },
+  };
+}
+
 /**
  * Runs a connector into a loader (`docs/connectors.md`). Per batch the runner
  * skips, fetches, loads and quarantines as `runPull` does; after the last
@@ -269,7 +327,9 @@ export function classifyOf(c: Pick<Connector, "classify">): (err: unknown) => Fa
  * hears each batch's outcome (`settled`), after the app's `deps.onEvent`
  * heard the batch event; the run awaits a pending `settled` before it
  * returns. A `settled` throw or rejection is ignored: it changes neither the
- * run nor the report.
+ * run nor the report. With an own-commit loader (`commit: "own"`) records go
+ * one by one through `fetchConcurrency` workers, `settled` hears each load,
+ * and the breaker's "in a row" is by the order fetches finish.
  */
 export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
   a: ConnectorRunArgs<Ref, Doc, N>,
@@ -286,8 +346,9 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
       loader?.surface,
     );
   }
-  if (loader.commit !== "batch")
-    throw bad("loader.commit", 'must be "batch" (own-commit is not built yet)', loader.commit);
+  const commit: unknown = loader.commit;
+  if (commit !== "batch" && commit !== "own")
+    throw bad("loader.commit", 'must be "batch" or "own"', commit);
   if (loader.maxBatch !== undefined && a.batchSize > loader.maxBatch) {
     throw bad(
       "batchSize",
@@ -319,7 +380,10 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
       return listing;
     },
   };
-  const session: LoaderSession<Doc, N> = loader.open(run);
+  const opened: Opened<Doc, N> =
+    loader.commit === "own"
+      ? { commit: "own", session: loader.open(run) }
+      : { commit: "batch", session: loader.open(run) };
   /** Ids loaded or claimed since the last batch settled. */
   let inFlight: string[] = [];
   /** `settled` calls still running, awaited before the run returns. */
@@ -329,7 +393,23 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
   let decision: ListingDecision | undefined;
   let applied: ReconcileCounts | undefined;
 
-  const source: PullSource<Ref, Doc, N> = {
+  const settle = (committed: boolean, ids: readonly string[]): void => {
+    const { session } = opened;
+    if (session.settled === undefined) return;
+    try {
+      settling.push(Promise.resolve(session.settled({ committed, ids })).catch(() => undefined));
+    } catch {
+      // Ignored: the batch already committed or rolled back.
+    }
+  };
+  const settleBatch = (committed: boolean): void => {
+    if (opened.commit === "own") return;
+    const ids = [...new Set(inFlight)];
+    inFlight = [];
+    settle(committed, ids);
+  };
+
+  const common: CommonSource<Ref, Doc, N> = {
     job: a.job,
     // A sweep never moves the cursor; a re-driven ref sits outside the listing's order.
     // Once the breaker has stopped, the cursor holds: the refs it skipped are listed again.
@@ -392,36 +472,12 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
         throw err;
       }
     },
-    existing: (ids) => session.existing(ids),
-    async load(native, doc, ctx, sql) {
-      await session.load(doc, ctx, { sql, native });
-      inFlight.push(doc.externalId);
-    },
-    ...(session.tryRepoint === undefined
-      ? {}
-      : {
-          async tryRepoint(native: N, doc: Doc, ctx, sql) {
-            const claimed = await (session.tryRepoint as NonNullable<typeof session.tryRepoint>)(
-              doc,
-              ctx,
-              { sql, native },
-            );
-            if (claimed === true) inFlight.push(doc.externalId);
-            return claimed;
-          },
-        }),
-  } as PullSource<Ref, Doc, N>;
-
-  const settle = (committed: boolean): void => {
-    const ids = [...new Set(inFlight)];
-    inFlight = [];
-    if (session.settled === undefined) return;
-    try {
-      settling.push(Promise.resolve(session.settled({ committed, ids })).catch(() => undefined));
-    } catch {
-      // Ignored: the batch already committed or rolled back.
-    }
+    existing: (ids) => opened.session.existing(ids),
   };
+  const source =
+    opened.commit === "own"
+      ? ownSource<Ref, Doc, N>(common, opened.session, settle)
+      : batchSource<Ref, Doc, N>(common, opened.session, (id) => inFlight.push(id));
 
   const report = await runPull<Ref, Doc, N>(
     {
@@ -447,7 +503,7 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
         }
         if (a.policy === undefined || listing === null) return;
         const policy = a.policy;
-        const held = await (loader.held as NonNullable<Loader<Doc, N>["held"]>)();
+        const held = await (loader.held as NonNullable<LoaderBase["held"]>)();
         decision = await decideListing({
           held,
           listing,
@@ -467,7 +523,7 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
         }
         // ponytail: the host counts nothing on the run row (apps count in onDecision); add host counters if an archival goes unexplained on a row
         if (hasWrites(decision)) {
-          const apply = loader.applyArchival as NonNullable<Loader<Doc, N>["applyArchival"]>;
+          const apply = loader.applyArchival as NonNullable<LoaderBase["applyArchival"]>;
           wrote = await apply(decision.apply, { ensureExclusive: () => ctx.ensureExclusive() });
           applied = wrote;
         }
@@ -484,8 +540,8 @@ export async function runConnector<Ref extends PullRef, Doc extends PullDoc, N>(
         if (e.type === "runner.pull_started") runId = e.runId;
         // The app hears the batch first: a failing `settled` never hides it.
         safeHook(deps.onEvent, e);
-        if (e.type === "runner.batch_committed") settle(true);
-        if (e.type === "runner.batch_rolled_back") settle(false);
+        if (e.type === "runner.batch_committed") settleBatch(true);
+        if (e.type === "runner.batch_rolled_back") settleBatch(false);
       },
     },
   );
@@ -539,7 +595,8 @@ export async function planConnector<Ref extends PullRef, Doc extends PullDoc, N>
   const listMode = a.listMode ?? "incremental";
   checkLoaderFits("planConnector", a.connector, a.loader, a.policy);
   let listing: ConnectorListing<Ref> | null = null;
-  const session = a.loader.open({
+  const { loader } = a;
+  const planRun: LoaderRun = {
     job: a.job,
     runId: "",
     mode: "plan",
@@ -547,7 +604,20 @@ export async function planConnector<Ref extends PullRef, Doc extends PullDoc, N>
     get listing() {
       return listing;
     },
-  });
+  };
+  let existing: LoaderSession<Doc, N>["existing"];
+  let planLoad: PullSource<Ref, Doc, N>["planLoad"];
+  if (loader.commit === "own") {
+    const session = loader.open(planRun);
+    existing = (ids) => session.existing(ids);
+    const plan = session.planLoad?.bind(session);
+    if (plan !== undefined) planLoad = (_native, doc, ctx) => plan(doc, ctx);
+  } else {
+    const session = loader.open(planRun);
+    existing = (ids) => session.existing(ids);
+    const plan = session.planLoad?.bind(session);
+    if (plan !== undefined) planLoad = (native, doc, ctx, sql) => plan(doc, ctx, { sql, native });
+  }
   const pull = await planPull<Ref, Doc, N>({
     tx: a.tx,
     cursors: a.cursors,
@@ -565,20 +635,15 @@ export async function planConnector<Ref extends PullRef, Doc extends PullDoc, N>
         return forMode(got, got.refs, listMode);
       },
       fetch: (ref) => a.connector.fetch(ref),
-      existing: (ids) => session.existing(ids),
-      ...(session.planLoad === undefined
-        ? {}
-        : {
-            planLoad: (native: N, doc: Doc, ctx, sql) =>
-              (session.planLoad as NonNullable<typeof session.planLoad>)(doc, ctx, { sql, native }),
-          }),
+      existing,
+      ...(planLoad === undefined ? {} : { planLoad }),
     },
   });
   const l = listing as ConnectorListing<Ref> | null;
   if (l === null) throw new Error("planConnector: the plan never listed");
   if (a.policy === undefined) return { pull, complete: l.complete };
   const decision = await decideListing({
-    held: await (a.loader.held as NonNullable<Loader<Doc, N>["held"]>)(),
+    held: await (a.loader.held as NonNullable<LoaderBase["held"]>)(),
     listing: l,
     policy: { ...a.policy, confirm: false },
     nowMs: a.now(),
