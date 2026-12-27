@@ -10,6 +10,7 @@ import {
   runnerEnv,
 } from "../runner/fixtures.pg-support.ts";
 import type { OwnLoadContext } from "../runner/index.ts";
+import { quarantineTable } from "../runs/index.ts";
 import {
   type Connector,
   type ConnectorRef,
@@ -372,6 +373,28 @@ describe("own-commit loads", () => {
     const again = await run(env, w.connector);
     expect(again).toMatchObject({ status: "ok", quarantined: 0 });
     expect(await hashes(env)).toEqual({ a: "1", b: "1", c: "1", d: "1" });
+  });
+
+  test("a quarantine row that cannot be written ends the run before the cursor passes it", async () => {
+    const env = await fresh();
+    // An id so long that neither the payload nor its truncated fallback fits the cap.
+    const long = `b${"x".repeat(1_100)}`;
+    const w = world({ a: "1", [long]: "1", c: "1" });
+    w.failing.add(long);
+    const quarantine = quarantineTable({
+      table: { schema: env.sc },
+      maxPayloadBytes: 1_024,
+      maxReasonChars: 500,
+    });
+    const r = await run(env, w.connector, { quarantine });
+    expect(r.failure?.kind).toBe("batch");
+    expect(await cursorOf(sql, env)).toBe("a");
+    expect(await quarantineRows(sql, env)).toEqual([]);
+
+    w.failing.clear();
+    const again = await run(env, w.connector, { quarantine });
+    expect(again).toMatchObject({ status: "ok", written: 2 });
+    expect(await cursorOf(sql, env)).toBe("c");
   });
 
   test("a repeated id is never loaded twice at once, and counts as a duplicate", async () => {

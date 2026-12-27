@@ -93,7 +93,9 @@ type Bucket = "written" | "unchanged" | "quarantined";
  * - A refused gate, the runner's or one the load called, ends the run
  *   `lost-lock` and quarantines nothing.
  * - A bookkeeping transaction that fails ends the run (`batch`). The record's
- *   load has committed by then: the next run finds it unchanged.
+ *   load has committed by then: the next run finds it unchanged. A quarantine
+ *   row that can't be written fails it too, so the cursor never passes a
+ *   record with no row.
  */
 export async function pullOwn<R extends PullRef, D extends PullDoc, N>(
   o: OwnPullInput<R, D, N>,
@@ -170,18 +172,12 @@ export async function pullOwn<R extends PullRef, D extends PullDoc, N>(
       let resolved: Resolved = { written: [], unchanged: [] };
       await args.tx.begin(async (t: TxSql<N>) => {
         if (a.put !== undefined) {
-          await quarantineSafe(
-            t,
-            args.quarantine,
-            {
-              job,
-              externalId: a.put.id,
-              payload: a.put.payload,
-              reason: a.put.reason,
-              runId,
-            },
-            deps.runs,
-          );
+          const { id: externalId, payload, reason } = a.put;
+          const row = { job, externalId, payload, reason, runId };
+          // False: no row landed (runs.record_failed says why), so the cursor must not pass it.
+          if (!(await quarantineSafe(t, args.quarantine, row, deps.runs))) {
+            throw new Error(`no quarantine row for ${JSON.stringify(a.put.id)}: run stopped there`);
+          }
         }
         if (c.candidates.length > 0) {
           try {

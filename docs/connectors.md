@@ -291,6 +291,9 @@ What differs from a batch run:
   records from the start of the listing, so a record that finishes early
   never moves it past a slower one.
 - A load that throws is quarantined; what it had already committed stays.
+  When even the truncated quarantine row can't be written
+  (`runs.record_failed`), the run fails (`batch`) there, so the cursor never
+  passes a record with no row.
 - `settled` hears each load, not each batch. `tryRepoint` is not available.
 - The outage breaker and the quota breaker count "in a row" in the order
   records finish.

@@ -15,7 +15,7 @@ A loader that writes each record in its own transactions, so a source with docum
 
 **Migrations:** none.
 
-- `source`: own-commit loaders. `runConnector` and `planConnector` take an `OwnLoader` (`commit: "own"`), whose `load(doc, ctx)` writes one record in as many transactions as it needs, for a document too large for one. Records run through `fetchConcurrency` workers; after each load one short gated transaction writes the record's quarantine or resolve row and the cursor, which never passes a record that hasn't finished. The rules such a loader keeps (clear the stored hash first, store it last, gate every transaction last) are in `docs/connectors.md`, "Own-commit loaders". `ingestRefs` still refuses one. New exports: `OwnLoader`, `OwnLoaderSession`, `LoaderBase`.
+- `source`: own-commit loaders. `runConnector` and `planConnector` take an `OwnLoader` (`commit: "own"`), whose `load(doc, ctx)` writes one record in as many transactions as it needs, for a document too large for one. Records run through `fetchConcurrency` workers; after each load one short gated transaction writes the record's quarantine or resolve row and the cursor, which never passes a record that hasn't finished or whose quarantine row could not be written. The rules such a loader keeps (clear the stored hash first, store it last, gate every transaction last) are in `docs/connectors.md`, "Own-commit loaders". `ingestRefs` still refuses one. New exports: `OwnLoader`, `OwnLoaderSession`, `LoaderBase`.
 - `runner`: `runPull` takes an `OwnPullSource` (`commit: "own"`), which the above is built on. New exports: `OwnPullSource`, `OwnLoadContext`.
 
 ## 0.41.0 (2026-12-25)
