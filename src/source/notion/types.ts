@@ -151,4 +151,36 @@ export interface NotionClient {
 export interface NotionHttpClient extends Required<NotionClient> {
   /** One page of a data source's rows, newest edit first, each row's page normalized. */
   queryEdited(dataSourceId: string, cursor: string | null): Promise<NotionEditedQueryPage>;
+  /**
+   * One page of a data source query with the app's own body (`filter`,
+   * `sorts`, `page_size`), rows as Notion sent them. The cursor replaces
+   * any `start_cursor` in `body`, a null one included (page one).
+   */
+  queryRaw(
+    dataSourceId: string,
+    body: Readonly<Record<string, unknown>>,
+    cursor: string | null,
+  ): Promise<NotionRawListing>;
+  /**
+   * A page object as Notion sent it (properties unnormalized). A trashed
+   * page is returned too, with `in_trash` set; only a missing one is a
+   * `NotionNotFoundError`.
+   */
+  fetchPageRaw(pageId: string): Promise<Record<string, unknown>>;
+  /** One page of a block's top-level children as Notion sent them; no recursion, no rendering. */
+  listChildrenRaw(blockId: string, cursor: string | null): Promise<NotionRawListing>;
+  /** One page of the workspace's users (people and bots) as Notion sent them. */
+  listUsers(cursor: string | null): Promise<NotionRawListing>;
+}
+
+/**
+ * One page of a raw listing. `results` keeps only entries that are objects;
+ * `malformed` counts the rest. A listing that says `has_more` with no
+ * cursor throws rather than read as the end.
+ */
+export interface NotionRawListing {
+  results: Record<string, unknown>[];
+  malformed: number;
+  hasMore: boolean;
+  nextCursor: string | null;
 }

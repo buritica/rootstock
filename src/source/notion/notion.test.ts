@@ -831,3 +831,83 @@ describe("notionConnector", () => {
     expect(p.body).toBe("Use: design");
   });
 });
+
+describe("raw reads", () => {
+  test("queryRaw sends the app's body with our cursor and returns rows as sent", async () => {
+    const row = { id: "p1", properties: { Name: { type: "title", title: [] } }, extra: 1 };
+    const h = harness(() => json({ results: [row, null, 7], has_more: true, next_cursor: "c2" }));
+    const body = { filter: { timestamp: "last_edited_time" }, sorts: [], start_cursor: "stale" };
+    const page = await h.client.queryRaw("ds", body, "c1");
+    expect(h.requests[0]).toEqual({
+      method: "POST",
+      path: "/data_sources/ds/query",
+      body: { filter: { timestamp: "last_edited_time" }, sorts: [], start_cursor: "c1" },
+    });
+    expect(page).toEqual({ results: [row], malformed: 2, hasMore: true, nextCursor: "c2" });
+    // Dropped entries are not silent: one log line names the listing and page.
+    expect(h.logs).toContainEqual([
+      "notion.raw_malformed",
+      { path: "/data_sources/ds/query", cursor: "c1", droppedEntries: 2 },
+    ]);
+    // The caller's body is not mutated, so it can be reused across a cursor loop.
+    expect(body.start_cursor).toBe("stale");
+    await h.client.queryRaw("ds", { page_size: 10 }, null);
+    expect(h.requests[1]?.body).toEqual({ page_size: 10 });
+    // A null cursor is page one, even when the app's body still names a cursor.
+    await h.client.queryRaw("ds", body, null);
+    expect(h.requests[2]?.body).toEqual({ filter: { timestamp: "last_edited_time" }, sorts: [] });
+  });
+
+  test("a has_more with no cursor throws, as does a non-list results", async () => {
+    for (const next_cursor of [null, "", 7]) {
+      const h = harness(() => json({ results: [], has_more: true, next_cursor }));
+      await expect(h.client.listChildrenRaw("b", "c9")).rejects.toThrow(
+        "no next_cursor (asked with cursor c9)",
+      );
+    }
+    // The end is the end: a stray cursor beside has_more false is not handed on.
+    const end = harness(() => json({ results: [], has_more: false, next_cursor: "stray" }));
+    expect(await end.client.listUsers(null)).toEqual({
+      results: [],
+      malformed: 0,
+      hasMore: false,
+      nextCursor: null,
+    });
+    const broken = harness(() => json({ results: "x" }));
+    await expect(broken.client.queryRaw("ds", {}, null)).rejects.toThrow("not a list");
+    await expect(broken.client.listUsers(null)).rejects.toThrow("not a list");
+  });
+
+  test("children and users page with a cursor; ids are one encoded path segment", async () => {
+    const h = harness(() => json({ results: [{ id: "u", type: "person" }], has_more: false }));
+    await h.client.listChildrenRaw("b1", "a b");
+    await h.client.listUsers("n/1");
+    await h.client.fetchPageRaw("../users?x=1");
+    expect(h.requests.map((r) => r.path)).toEqual([
+      "/blocks/b1/children?page_size=100&start_cursor=a%20b",
+      "/users?page_size=100&start_cursor=n%2F1",
+      "/pages/..%2Fusers%3Fx%3D1",
+    ]);
+    await expect(h.client.fetchPageRaw("")).rejects.toThrow("names no object");
+    for (const dots of [".", ".."]) {
+      await expect(h.client.fetchPageRaw(dots)).rejects.toThrow("names no object");
+      await expect(h.client.listChildrenRaw(dots, null)).rejects.toThrow("names no object");
+    }
+  });
+
+  test("fetchPageRaw returns the page as sent; a 404 is NotionNotFoundError", async () => {
+    const page = { id: "p", properties: { Status: { select: { name: "Done" } } } };
+    expect(await harness(() => json(page)).client.fetchPageRaw("p")).toEqual(page);
+    await expect(harness(() => json([1])).client.fetchPageRaw("p")).rejects.toThrow(
+      "not an object",
+    );
+    const gone = harness(() => json({ message: "gone" }, 404)).client.fetchPageRaw("p");
+    await expect(gone).rejects.toBeInstanceOf(NotionNotFoundError);
+    await expect(gone).rejects.toThrow("wrong id, or the integration cannot see it");
+  });
+
+  test("a 403 on /users names the missing capability, not sharing", async () => {
+    const denied = harness(() => json({ message: "no" }, 403)).client.listUsers(null);
+    await expect(denied).rejects.toThrow("Read user information");
+  });
+});

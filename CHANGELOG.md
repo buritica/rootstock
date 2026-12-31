@@ -5,6 +5,10 @@ says what changed, who should upgrade, and what breaks or needs a migration.
 Changes merged to main but not yet released go under `## Unreleased`. How a
 section becomes a release is in AGENTS.md, "Docs discipline".
 
+## Unreleased
+
+- `source/notion`: four raw reads on `createNotionClient`'s client (`NotionHttpClient`), for an app that keeps its own reading of Notion's JSON: `queryRaw(dataSourceId, body, cursor)` sends the app's own query body (`filter`, `sorts`, `page_size`) with the cursor set by the client, `fetchPageRaw(pageId)` returns the page object unnormalized, `listChildrenRaw(blockId, cursor)` lists one page of a block's top-level children without recursing or rendering, and `listUsers(cursor)` lists one page of `/users`. `queryRaw` drops any `start_cursor` in the body, so a null cursor is page one. Each listing answers `NotionRawListing` (new type): entries that are not objects are dropped, counted in `malformed` and logged once per page (`notion.raw_malformed`); a `results` that is not a list, or a `has_more` with no cursor, throws; `has_more: false` ends the listing (`nextCursor: null`) even if Notion sent a cursor. `fetchPageRaw` returns a trashed page as sent (`in_trash`); a 403 on `/users` names the missing "Read user information" capability. Ids go into the path encoded, as one segment; an empty id, `.` or `..` throws. Same pacing, retries, timeout and 404 (`NotionNotFoundError`) as the other calls. They are on `NotionHttpClient` and not on `NotionClient`, so a fake typed `NotionClient` (or a `Pick` of it) need not grow them. Code that implements the whole `NotionHttpClient` must add the four methods to compile. Nothing changes at runtime for existing callers.
+
 ## 0.44.0 (2026-12-31)
 
 The pull runner's batch path no longer loses a ref whose quarantine row can't be written: the run fails at that batch instead, and the README now says what 1.0 promises (`rerank` and `rerank/scorers` are under it).
