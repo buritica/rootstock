@@ -42,8 +42,9 @@ main that are not released yet. `CHANGELOG.md` has what each release changed.
 bumps the major version. Some pieces stay **experimental** and outside that
 promise, because no app runs them yet: `eval`, `extract`, and in `source` the
 server half of the push door (`receivePush`, `receiveManifest`) and
-`reconcileListing`. The holder half, `runHolder`, is under the promise: an
-app runs it. They may change in a minor release until an app adopts them. Until 1.0, a breaking change bumps the minor version, as before.
+`reconcileListing`. These may change in a minor release until an app adopts
+them. The holder half, `runHolder`, is under the promise: an app runs it.
+Until 1.0, a breaking change bumps the minor version, as before.
 
 | Subpath | Status | What it does |
 |---|---|---|
