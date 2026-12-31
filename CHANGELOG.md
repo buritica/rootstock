@@ -7,11 +7,11 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## 0.44.0 (2026-12-31)
 
-The pull runner's batch path no longer loses a ref whose quarantine row can't be written: the run fails at that batch instead, and the README now says what 1.0 promises.
+The pull runner's batch path no longer loses a ref whose quarantine row can't be written: the run fails at that batch instead, and the README now says what 1.0 promises (`rerank` and `rerank/scorers` are under it).
 
 **Who should upgrade:** apps on `runPull`, `runConnector` with a batch `Loader`, or `ingestRefs`, so a ref with no quarantine row can no longer be skipped quietly. Others gain only docs.
 
-**Breaking:** in behaviour only, no API change. A run that used to settle `ok` with a lost ref now fails at that batch, and keeps failing until the row fits (see the first line below). Before upgrading, look for listed ids near the quarantine's `maxPayloadBytes`.
+**Breaking:** in behaviour only, no API change. A run that used to settle `ok` with a lost ref now fails at that batch, and keeps failing until the row fits (see the first line below). With `quota`, such a ref fails the run as `batch`, not `quota`, so a backoff keyed on `quota` doesn't fire. Before upgrading, look for listed ids near the quarantine's `maxPayloadBytes`.
 
 **Migrations:** none.
 
