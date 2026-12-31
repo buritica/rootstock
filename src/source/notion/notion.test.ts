@@ -844,6 +844,11 @@ describe("raw reads", () => {
       body: { filter: { timestamp: "last_edited_time" }, sorts: [], start_cursor: "c1" },
     });
     expect(page).toEqual({ results: [row], malformed: 2, hasMore: true, nextCursor: "c2" });
+    // Dropped entries are not silent: one log line names the listing and page.
+    expect(h.logs).toContainEqual([
+      "notion.raw_malformed",
+      { path: "/data_sources/ds/query", cursor: "c1", droppedEntries: 2 },
+    ]);
     // The caller's body is not mutated, so it can be reused across a cursor loop.
     expect(body.start_cursor).toBe("stale");
     await h.client.queryRaw("ds", { page_size: 10 }, null);
@@ -856,9 +861,12 @@ describe("raw reads", () => {
   test("a has_more with no cursor throws, as does a non-list results", async () => {
     for (const next_cursor of [null, "", 7]) {
       const h = harness(() => json({ results: [], has_more: true, next_cursor }));
-      await expect(h.client.listChildrenRaw("b", null)).rejects.toThrow("no next_cursor");
+      await expect(h.client.listChildrenRaw("b", "c9")).rejects.toThrow(
+        "no next_cursor (asked with cursor c9)",
+      );
     }
-    const end = harness(() => json({ results: [], has_more: false, next_cursor: "" }));
+    // The end is the end: a stray cursor beside has_more false is not handed on.
+    const end = harness(() => json({ results: [], has_more: false, next_cursor: "stray" }));
     expect(await end.client.listUsers(null)).toEqual({
       results: [],
       malformed: 0,
@@ -895,6 +903,11 @@ describe("raw reads", () => {
     );
     const gone = harness(() => json({ message: "gone" }, 404)).client.fetchPageRaw("p");
     await expect(gone).rejects.toBeInstanceOf(NotionNotFoundError);
-    await expect(gone).rejects.toThrow("not shared with the integration");
+    await expect(gone).rejects.toThrow("wrong id, or the integration cannot see it");
+  });
+
+  test("a 403 on /users names the missing capability, not sharing", async () => {
+    const denied = harness(() => json({ message: "no" }, 403)).client.listUsers(null);
+    await expect(denied).rejects.toThrow("Read user information");
   });
 });

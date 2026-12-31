@@ -243,19 +243,23 @@ function idSegment(id: string): string {
  * counted, and `results` that is not a list throws (see `listOf`). A
  * `has_more` with no usable cursor throws too: reading it as the end would
  * pass a truncated listing off as a complete one, and asking again with no
- * cursor would loop on page one.
+ * cursor would loop on page one. `has_more: false` ends the listing even
+ * when Notion leaves a cursor beside it.
  */
 function rawListing(
   page: { results?: unknown; has_more?: boolean; next_cursor?: string | null },
-  path: string,
+  where: { name: string; path: string; cursor: string | null },
 ): NotionRawListing {
-  const listed = listOf(page.results, path);
+  const listed = listOf(page.results, where.path);
   const results = listed.filter(isRecord);
-  const nextCursor =
-    typeof page.next_cursor === "string" && page.next_cursor ? page.next_cursor : null;
   const hasMore = page.has_more === true;
+  // Past the end there is no next page, whatever cursor Notion left beside it.
+  const nextCursor =
+    hasMore && typeof page.next_cursor === "string" && page.next_cursor ? page.next_cursor : null;
   if (hasMore && nextCursor === null) {
-    throw new Error(`notion: ${path} said has_more with no next_cursor`);
+    throw new Error(
+      `${where.name}: ${where.path} said has_more with no next_cursor (asked with cursor ${where.cursor ?? "none"})`,
+    );
   }
   return { results, malformed: listed.length - results.length, hasMore, nextCursor };
 }
@@ -298,20 +302,21 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
   const skipTranscripts = o.blocks?.transcripts === "skip";
   const log: LogEvent = o.log ?? (() => {});
 
-  function hintFor(status: number, notFound: string | undefined): string {
-    if (status === 404) return notFound ?? hints[404];
-    if (status === 401 || status === 403) return hints[status];
+  function hintFor(status: number, own: { notFound?: string; forbidden?: string }): string {
+    if (status === 404) return own.notFound ?? hints[404];
+    if (status === 403) return own.forbidden ?? hints[403];
+    if (status === 401) return hints[401];
     return "unexpected status — the body excerpt below is Notion's own explanation";
   }
 
   async function request<T>(
     path: string,
     init: RequestInit = {},
-    opts: { notFound?: string } = {},
+    opts: { notFound?: string; forbidden?: string } = {},
   ): Promise<T> {
     const method = init.method ?? "GET";
     const failure = (status: number, statusText: string, body: string): Error => {
-      const message = `notion ${method} ${path} failed: ${status} ${statusText} — ${hintFor(status, opts.notFound)}. Notion said: ${body.slice(0, 400)}`;
+      const message = `notion ${method} ${path} failed: ${status} ${statusText} — ${hintFor(status, opts)}. Notion said: ${body.slice(0, 400)}`;
       // A 404 is an answer, not a malfunction: a caller that archives on
       // "gone" must be able to tell it from every other failure.
       if (status === 404) {
@@ -392,6 +397,14 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
 
   type Listing<T> = { results?: T[]; has_more?: boolean; next_cursor?: string | null };
   const startCursor = (cursor: string | null) => (cursor ? { start_cursor: cursor } : {});
+  /** A raw listing, with the entries it dropped logged once per page. */
+  const listing = (page: Listing<unknown>, path: string, cursor: string | null) => {
+    const read = rawListing(page, { name, path, cursor });
+    if (read.malformed > 0) {
+      log("notion.raw_malformed", { path, cursor, droppedEntries: read.malformed });
+    }
+    return read;
+  };
   /** `startCursor` for a GET listing: the query string of one page of 100. */
   const pageQuery = (cursor: string | null) =>
     `?page_size=100${cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : ""}`;
@@ -561,18 +574,14 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
           ...startCursor(cursor),
         }),
       });
-      return rawListing(page, path);
+      return listing(page, path, cursor);
     },
 
     async fetchPageRaw(pageId) {
       const path = `/pages/${idSegment(pageId)}`;
-      const page = await request<unknown>(
-        path,
-        {},
-        {
-          notFound: `page ${pageId} cannot be fetched — trashed, deleted, or not shared with the integration`,
-        },
-      );
+      // The default 404 hint fits: an app's id may be wrong or name no page.
+      // A trashed page is not a 404; it comes back as sent, with `in_trash`.
+      const page = await request<unknown>(path);
       if (!isRecord(page)) throw new Error(`notion: ${path} returned a page that is not an object`);
       return page;
     },
@@ -580,12 +589,19 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
     async listChildrenRaw(blockId, cursor): Promise<NotionRawListing> {
       const path = `/blocks/${idSegment(blockId)}/children`;
       const page = await request<Listing<unknown>>(`${path}${pageQuery(cursor)}`);
-      return rawListing(page, path);
+      return listing(page, path, cursor);
     },
 
     async listUsers(cursor): Promise<NotionRawListing> {
-      const page = await request<Listing<unknown>>(`/users${pageQuery(cursor)}`);
-      return rawListing(page, "/users");
+      const page = await request<Listing<unknown>>(
+        `/users${pageQuery(cursor)}`,
+        {},
+        {
+          forbidden:
+            'the integration lacks the "Read user information" capability — turn it on in the integration\'s Capabilities settings',
+        },
+      );
+      return listing(page, "/users", cursor);
     },
 
     async fetchBlockParent(blockId) {

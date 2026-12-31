@@ -161,7 +161,11 @@ export interface NotionHttpClient extends Required<NotionClient> {
     body: Readonly<Record<string, unknown>>,
     cursor: string | null,
   ): Promise<NotionRawListing>;
-  /** A page object as Notion sent it (properties unnormalized). */
+  /**
+   * A page object as Notion sent it (properties unnormalized). A trashed
+   * page is returned too, with `in_trash` set; only a missing one is a
+   * `NotionNotFoundError`.
+   */
   fetchPageRaw(pageId: string): Promise<Record<string, unknown>>;
   /** One page of a block's top-level children as Notion sent them; no recursion, no rendering. */
   listChildrenRaw(blockId: string, cursor: string | null): Promise<NotionRawListing>;
