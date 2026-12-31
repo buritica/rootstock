@@ -66,7 +66,9 @@ export interface OwnPullInput<R extends PullRef, D extends PullDoc, N> {
  */
 export async function quarantineOrStop(...a: Parameters<typeof quarantineSafe>): Promise<void> {
   if (!(await quarantineSafe(...a))) {
-    throw new Error(`no quarantine row for ${JSON.stringify(a[2].externalId)}: run stopped there`);
+    throw new Error(
+      `no quarantine row for ${JSON.stringify(a[2].externalId)}: run stopped there (raise the quarantine's maxPayloadBytes or keep the ref out of the listing)`,
+    );
   }
 }
 

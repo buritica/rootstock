@@ -7,9 +7,9 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
-- `runner`: `runPull`'s batch path now stops when a quarantine row can't be written even in its truncated form (`runs.record_failed`): the batch rolls back and the run fails (`batch`) there. Before, the batch committed and its cursor could pass a ref that had no row, so that ref was never retried. The own-commit path already behaved this way.
-- `retrieval`: `textsearchRanked`'s docs said a `where` could leave a scoped list short with more rows matching. It can't: `pg_textsearch` keeps scoring until the limit is filled or the matches run out, so `truncated` holds with `where` too. Docs only.
-- README: a **Stability** note. From 1.0 the release line follows semver; `eval`, `extract` and the push door's server half (`receivePush`, `receiveManifest`, `reconcileListing`) stay experimental, outside that promise, until an app adopts them.
+- `runner`: `runPull`'s batch path now stops when a quarantine row can't be written even in its truncated form (`runs.record_failed`): the batch rolls back and the run fails (`batch`) there. Before, the batch committed and its cursor could pass a ref that had no row, so that ref was never retried. The own-commit path already behaved this way. Breaking in behaviour: a run that used to settle `ok` with a lost ref now fails, and keeps failing at that batch until the row fits (an id over the cap never does: raise the quarantine's `maxPayloadBytes` or keep the ref out of the listing). Also with `quota`: a tripping ref whose row can't be written rolls its batch back (`batch`, not `quota`).
+- `retrieval`: `textsearchRanked`'s docs said a `where` could leave a scoped list short with more rows matching. By `pg_textsearch`'s README (1.6.1) it can't: the scan keeps scoring until the limit is filled or the matches run out, so `truncated` holds with `where` too. Not tested here (the tests pin the statement only), so the docs still name `withFallback` for an app that hasn't checked it on its own index. Docs only.
+- README: a **Stability** note. From 1.0 the release line follows semver; `eval`, `extract` and the push door's server half (`receivePush`, `receiveManifest`, `reconcileListing`) stay experimental, outside that promise, until an app adopts them. `rerank` and `rerank/scorers` drop their "experimental" label: an app runs them.
 
 ## 0.43.0 (2026-12-27)
 

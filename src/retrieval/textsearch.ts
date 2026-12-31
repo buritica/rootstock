@@ -51,12 +51,14 @@
  * (`amname = 'bm25'`) by index name instead.
  *
  * `where` is a post-filter on the ordered index scan, and `pg_textsearch`
- * grows its internal scoring batch until the `LIMIT` is filled or the matches
- * run out (its README, "Pre-filtering and Post-filtering", v1.6.1). So a scoped
- * list is short only when fewer rows in the scope match, and `cutLeg`'s
- * `truncated` holds with `where` as without it. A narrow scope makes the scan
- * score deeper before it fills the list; a partial index keeps a fixed scope
- * cheap. (`bm25Query`'s `lakebase_text` index is different: it caps its
+ * says it grows its internal scoring batch until the `LIMIT` is filled or the
+ * matches run out (its README, "Pre-filtering and Post-filtering", v1.6.1).
+ * By that account a scoped list is short only when fewer rows in the scope
+ * match, and `cutLeg`'s `truncated` holds with `where` as without it. This
+ * repo's tests pin the statement only, not that behaviour: an app that has
+ * not checked it on its own index can wrap the leg in `withFallback` with a
+ * `when` that doubts a short answer. A narrow scope makes the scan score
+ * deeper before it fills the list; a partial index keeps a fixed scope cheap. (`bm25Query`'s `lakebase_text` index is different: it caps its
  * candidates first, which is why `bm25Scoped` reports `incomplete`.)
  */
 import { type Fragment, sql, trusted } from "./fragment.ts";
@@ -92,8 +94,8 @@ export interface TextsearchRankedInput {
  * FROM <from> [WHERE <where>] ORDER BY <document> <@> q LIMIT <limit>) bm25
  * WHERE <scoreAs> < 0 ORDER BY <scoreAs>[, tiebreak]`, where `q` is
  * `to_bm25query(<query>, '<index>')`. Ask for `limit + 1` and cut with
- * `cutLeg` to learn whether the cap cut the list; with `where` too, since the
- * scan keeps scoring until the limit is filled or the matches run out.
+ * `cutLeg` to learn whether the cap cut the list; with `where` too, by
+ * `pg_textsearch`'s own account (see above; not tested here).
  */
 export function textsearchRanked(input: TextsearchRankedInput): Fragment {
   if (!Number.isInteger(input.limit) || input.limit < 1) {

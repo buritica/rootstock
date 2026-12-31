@@ -243,7 +243,13 @@ describe("RP2b a quarantine row that cannot be written", () => {
     ]);
     const report = await pull(env, src, { batchSize: 10 });
     expect(report.status).toBe("failed");
+    expect(report.failure?.kind).toBe("batch");
     expect(report).toMatchObject({ written: 0, quarantined: 0 });
+    expect(env.events.find((e) => e.type === "runner.batch_rolled_back")).toMatchObject({
+      runId: report.runId,
+      batch: 1,
+      kind: "batch",
+    });
     expect(await quarantineRows(sql, env)).toEqual([]);
     expect(await cursorOf(sql, env)).toBeUndefined();
     expect(await docs(sql, env)).toEqual([]);
