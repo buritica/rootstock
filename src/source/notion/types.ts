@@ -153,8 +153,8 @@ export interface NotionHttpClient extends Required<NotionClient> {
   queryEdited(dataSourceId: string, cursor: string | null): Promise<NotionEditedQueryPage>;
   /**
    * One page of a data source query with the app's own body (`filter`,
-   * `sorts`, `page_size`), rows as Notion sent them. The cursor overrides
-   * any `start_cursor` in `body`.
+   * `sorts`, `page_size`), rows as Notion sent them. The cursor replaces
+   * any `start_cursor` in `body`, a null one included (page one).
    */
   queryRaw(
     dataSourceId: string,
@@ -171,7 +171,8 @@ export interface NotionHttpClient extends Required<NotionClient> {
 
 /**
  * One page of a raw listing. `results` keeps only entries that are objects;
- * `malformed` counts the rest. `hasMore` is false when Notion sent no cursor.
+ * `malformed` counts the rest. A listing that says `has_more` with no
+ * cursor throws rather than read as the end.
  */
 export interface NotionRawListing {
   results: Record<string, unknown>[];

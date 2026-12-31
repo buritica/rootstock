@@ -4,7 +4,8 @@
  * Notion asks (its own budget); a 5xx or a dropped connection backs off and
  * retries (it costs an attempt); any other status fails on the first try
  * with a message that says what to do about it. Retrying is safe because
- * nothing here writes: the one POST pages a listing.
+ * nothing here writes: every POST is a query or a search, read-only whatever
+ * body an app sends to `queryRaw`.
  *
  * `fetchBlocks` walks a page's block tree depth first, so nested text lands
  * in reading order. Child pages and databases contribute their title only
@@ -227,17 +228,22 @@ function listOf(results: unknown, path: string): unknown[] {
 /**
  * An id as one path segment, encoded: a raw method takes the app's id as
  * given, and an id with `/` or `?` in it must not reach another endpoint.
+ * `.` and `..` stay dot-segments after encoding, which the URL parser
+ * resolves, so they are refused like an empty id.
  */
 function idSegment(id: string): string {
-  if (!id) throw new Error("notion: an empty id names no object");
+  if (!id || id === "." || id === "..") {
+    throw new Error(`notion: the id ${JSON.stringify(id)} names no object`);
+  }
   return encodeURIComponent(id);
 }
 
 /**
  * A listing as Notion sent it: entries that are not objects are dropped and
- * counted, `results` that is not a list throws (see `listOf`), and a
- * `has_more` with no cursor reads as the end, so a caller's loop never asks
- * for page one again.
+ * counted, and `results` that is not a list throws (see `listOf`). A
+ * `has_more` with no usable cursor throws too: reading it as the end would
+ * pass a truncated listing off as a complete one, and asking again with no
+ * cursor would loop on page one.
  */
 function rawListing(
   page: { results?: unknown; has_more?: boolean; next_cursor?: string | null },
@@ -247,12 +253,11 @@ function rawListing(
   const results = listed.filter(isRecord);
   const nextCursor =
     typeof page.next_cursor === "string" && page.next_cursor ? page.next_cursor : null;
-  return {
-    results,
-    malformed: listed.length - results.length,
-    hasMore: page.has_more === true && nextCursor !== null,
-    nextCursor,
-  };
+  const hasMore = page.has_more === true;
+  if (hasMore && nextCursor === null) {
+    throw new Error(`notion: ${path} said has_more with no next_cursor`);
+  }
+  return { results, malformed: listed.length - results.length, hasMore, nextCursor };
 }
 
 /** A `/search` data source row, as `searchDataSources` reads it. */
@@ -549,15 +554,25 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
       const path = `/data_sources/${idSegment(dataSourceId)}/query`;
       const page = await request<Listing<unknown>>(path, {
         method: "POST",
-        // The app's own filter and sorts, sent as given; only the cursor is ours.
-        body: JSON.stringify({ ...body, ...startCursor(cursor) }),
+        // The app's own filter and sorts, sent as given; only the cursor is
+        // ours, so a `start_cursor` left in the body never survives a null one.
+        body: JSON.stringify({
+          ...Object.fromEntries(Object.entries(body).filter(([k]) => k !== "start_cursor")),
+          ...startCursor(cursor),
+        }),
       });
       return rawListing(page, path);
     },
 
     async fetchPageRaw(pageId) {
       const path = `/pages/${idSegment(pageId)}`;
-      const page = await request<unknown>(path);
+      const page = await request<unknown>(
+        path,
+        {},
+        {
+          notFound: `page ${pageId} cannot be fetched — trashed, deleted, or not shared with the integration`,
+        },
+      );
       if (!isRecord(page)) throw new Error(`notion: ${path} returned a page that is not an object`);
       return page;
     },

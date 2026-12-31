@@ -848,11 +848,18 @@ describe("raw reads", () => {
     expect(body.start_cursor).toBe("stale");
     await h.client.queryRaw("ds", { page_size: 10 }, null);
     expect(h.requests[1]?.body).toEqual({ page_size: 10 });
+    // A null cursor is page one, even when the app's body still names a cursor.
+    await h.client.queryRaw("ds", body, null);
+    expect(h.requests[2]?.body).toEqual({ filter: { timestamp: "last_edited_time" }, sorts: [] });
   });
 
-  test("a has_more with no cursor is the end, and a non-list results throws", async () => {
-    const h = harness(() => json({ results: [], has_more: true, next_cursor: null }));
-    expect(await h.client.listChildrenRaw("b", null)).toEqual({
+  test("a has_more with no cursor throws, as does a non-list results", async () => {
+    for (const next_cursor of [null, "", 7]) {
+      const h = harness(() => json({ results: [], has_more: true, next_cursor }));
+      await expect(h.client.listChildrenRaw("b", null)).rejects.toThrow("no next_cursor");
+    }
+    const end = harness(() => json({ results: [], has_more: false, next_cursor: "" }));
+    expect(await end.client.listUsers(null)).toEqual({
       results: [],
       malformed: 0,
       hasMore: false,
@@ -873,7 +880,11 @@ describe("raw reads", () => {
       "/users?page_size=100&start_cursor=n%2F1",
       "/pages/..%2Fusers%3Fx%3D1",
     ]);
-    await expect(h.client.fetchPageRaw("")).rejects.toThrow("empty id");
+    await expect(h.client.fetchPageRaw("")).rejects.toThrow("names no object");
+    for (const dots of [".", ".."]) {
+      await expect(h.client.fetchPageRaw(dots)).rejects.toThrow("names no object");
+      await expect(h.client.listChildrenRaw(dots, null)).rejects.toThrow("names no object");
+    }
   });
 
   test("fetchPageRaw returns the page as sent; a 404 is NotionNotFoundError", async () => {
@@ -882,8 +893,8 @@ describe("raw reads", () => {
     await expect(harness(() => json([1])).client.fetchPageRaw("p")).rejects.toThrow(
       "not an object",
     );
-    await expect(
-      harness(() => json({ message: "gone" }, 404)).client.fetchPageRaw("p"),
-    ).rejects.toBeInstanceOf(NotionNotFoundError);
+    const gone = harness(() => json({ message: "gone" }, 404)).client.fetchPageRaw("p");
+    await expect(gone).rejects.toBeInstanceOf(NotionNotFoundError);
+    await expect(gone).rejects.toThrow("not shared with the integration");
   });
 });
