@@ -61,6 +61,7 @@ export type {
   NotionPropertyValue,
   NotionQueryPage,
   NotionQueryResultItem,
+  NotionRawListing,
   NotionSearchPage,
   NotionSearchResultItem,
 } from "./types.ts";

@@ -5,6 +5,10 @@ says what changed, who should upgrade, and what breaks or needs a migration.
 Changes merged to main but not yet released go under `## Unreleased`. How a
 section becomes a release is in AGENTS.md, "Docs discipline".
 
+## Unreleased
+
+- `source/notion`: four raw reads on `createNotionClient`'s client (`NotionHttpClient`), for an app that keeps its own reading of Notion's JSON: `queryRaw(dataSourceId, body, cursor)` sends the app's own query body (`filter`, `sorts`, `page_size`) with the cursor set by the client, `fetchPageRaw(pageId)` returns the page object unnormalized, `listChildrenRaw(blockId, cursor)` lists one page of a block's top-level children without recursing or rendering, and `listUsers(cursor)` lists one page of `/users`. Each listing answers `NotionRawListing` (new type): entries that are not objects are dropped and counted in `malformed`, a `results` that is not a list throws, and a `has_more` with no cursor reads as the end. Ids go into the path encoded, as one segment. Same pacing, retries, timeout and 404 (`NotionNotFoundError`) as the other calls. Not on the `NotionClient` interface, so test fakes need not grow them. Not breaking.
+
 ## 0.44.0 (2026-12-31)
 
 The pull runner's batch path no longer loses a ref whose quarantine row can't be written: the run fails at that batch instead, and the README now says what 1.0 promises (`rerank` and `rerank/scorers` are under it).

@@ -49,6 +49,7 @@ import type {
   NotionPage,
   NotionParent,
   NotionQueryPage,
+  NotionRawListing,
   NotionSearchPage,
 } from "./types.ts";
 
@@ -221,6 +222,37 @@ function listOf(results: unknown, path: string): unknown[] {
     throw new Error(`notion: ${path} returned a results that is not a list`);
   }
   return results;
+}
+
+/**
+ * An id as one path segment, encoded: a raw method takes the app's id as
+ * given, and an id with `/` or `?` in it must not reach another endpoint.
+ */
+function idSegment(id: string): string {
+  if (!id) throw new Error("notion: an empty id names no object");
+  return encodeURIComponent(id);
+}
+
+/**
+ * A listing as Notion sent it: entries that are not objects are dropped and
+ * counted, `results` that is not a list throws (see `listOf`), and a
+ * `has_more` with no cursor reads as the end, so a caller's loop never asks
+ * for page one again.
+ */
+function rawListing(
+  page: { results?: unknown; has_more?: boolean; next_cursor?: string | null },
+  path: string,
+): NotionRawListing {
+  const listed = listOf(page.results, path);
+  const results = listed.filter(isRecord);
+  const nextCursor =
+    typeof page.next_cursor === "string" && page.next_cursor ? page.next_cursor : null;
+  return {
+    results,
+    malformed: listed.length - results.length,
+    hasMore: page.has_more === true && nextCursor !== null,
+    nextCursor,
+  };
 }
 
 /** A `/search` data source row, as `searchDataSources` reads it. */
@@ -508,6 +540,38 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
         { ...page, url: page.url ?? `https://www.notion.so/${pageId.replace(/-/g, "")}` },
         page.last_edited_time ?? new Date(o.nowMs()).toISOString(),
       );
+    },
+
+    async queryRaw(dataSourceId, body, cursor): Promise<NotionRawListing> {
+      const path = `/data_sources/${idSegment(dataSourceId)}/query`;
+      const page = await request<Listing<unknown>>(path, {
+        method: "POST",
+        // The app's own filter and sorts, sent as given; only the cursor is ours.
+        body: JSON.stringify({ ...body, ...startCursor(cursor) }),
+      });
+      return rawListing(page, path);
+    },
+
+    async fetchPageRaw(pageId) {
+      const path = `/pages/${idSegment(pageId)}`;
+      const page = await request<unknown>(path);
+      if (!isRecord(page)) throw new Error(`notion: ${path} returned a page that is not an object`);
+      return page;
+    },
+
+    async listChildrenRaw(blockId, cursor): Promise<NotionRawListing> {
+      const path = `/blocks/${idSegment(blockId)}/children`;
+      const page = await request<Listing<unknown>>(
+        `${path}?page_size=100${cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : ""}`,
+      );
+      return rawListing(page, path);
+    },
+
+    async listUsers(cursor): Promise<NotionRawListing> {
+      const page = await request<Listing<unknown>>(
+        `/users?page_size=100${cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : ""}`,
+      );
+      return rawListing(page, "/users");
     },
 
     async fetchBlockParent(blockId) {

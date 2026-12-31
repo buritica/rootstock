@@ -831,3 +831,59 @@ describe("notionConnector", () => {
     expect(p.body).toBe("Use: design");
   });
 });
+
+describe("raw reads", () => {
+  test("queryRaw sends the app's body with our cursor and returns rows as sent", async () => {
+    const row = { id: "p1", properties: { Name: { type: "title", title: [] } }, extra: 1 };
+    const h = harness(() => json({ results: [row, null, 7], has_more: true, next_cursor: "c2" }));
+    const body = { filter: { timestamp: "last_edited_time" }, sorts: [], start_cursor: "stale" };
+    const page = await h.client.queryRaw("ds", body, "c1");
+    expect(h.requests[0]).toEqual({
+      method: "POST",
+      path: "/data_sources/ds/query",
+      body: { filter: { timestamp: "last_edited_time" }, sorts: [], start_cursor: "c1" },
+    });
+    expect(page).toEqual({ results: [row], malformed: 2, hasMore: true, nextCursor: "c2" });
+    // The caller's body is not mutated, so it can be reused across a cursor loop.
+    expect(body.start_cursor).toBe("stale");
+    await h.client.queryRaw("ds", { page_size: 10 }, null);
+    expect(h.requests[1]?.body).toEqual({ page_size: 10 });
+  });
+
+  test("a has_more with no cursor is the end, and a non-list results throws", async () => {
+    const h = harness(() => json({ results: [], has_more: true, next_cursor: null }));
+    expect(await h.client.listChildrenRaw("b", null)).toEqual({
+      results: [],
+      malformed: 0,
+      hasMore: false,
+      nextCursor: null,
+    });
+    const broken = harness(() => json({ results: "x" }));
+    await expect(broken.client.queryRaw("ds", {}, null)).rejects.toThrow("not a list");
+    await expect(broken.client.listUsers(null)).rejects.toThrow("not a list");
+  });
+
+  test("children and users page with a cursor; ids are one encoded path segment", async () => {
+    const h = harness(() => json({ results: [{ id: "u", type: "person" }], has_more: false }));
+    await h.client.listChildrenRaw("b1", "a b");
+    await h.client.listUsers("n/1");
+    await h.client.fetchPageRaw("../users?x=1");
+    expect(h.requests.map((r) => r.path)).toEqual([
+      "/blocks/b1/children?page_size=100&start_cursor=a%20b",
+      "/users?page_size=100&start_cursor=n%2F1",
+      "/pages/..%2Fusers%3Fx%3D1",
+    ]);
+    await expect(h.client.fetchPageRaw("")).rejects.toThrow("empty id");
+  });
+
+  test("fetchPageRaw returns the page as sent; a 404 is NotionNotFoundError", async () => {
+    const page = { id: "p", properties: { Status: { select: { name: "Done" } } } };
+    expect(await harness(() => json(page)).client.fetchPageRaw("p")).toEqual(page);
+    await expect(harness(() => json([1])).client.fetchPageRaw("p")).rejects.toThrow(
+      "not an object",
+    );
+    await expect(
+      harness(() => json({ message: "gone" }, 404)).client.fetchPageRaw("p"),
+    ).rejects.toBeInstanceOf(NotionNotFoundError);
+  });
+});
