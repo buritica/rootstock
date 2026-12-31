@@ -14,8 +14,8 @@
  * applies the same wrapper to the query text, so accents fold on both sides.
  *
  * Scores are negative, lower is better. A row that shares no term with the
- * query scores 0 and is left out, so without `where` a list shorter than
- * `limit` means that few rows matched. The inner `ORDER BY` is the index scan;
+ * query scores 0 and is left out, so a list shorter than `limit` means that
+ * few rows matched (with `where`, see below). The inner `ORDER BY` is the index scan;
  * the outer one only drops non-matches and keeps the order, with `tiebreak`
  * after `score`. `tiebreak` does not reach the inner `LIMIT`, so which of
  * several rows tied at the cut survive it is up to the index scan. It sits in
@@ -58,8 +58,9 @@
  * repo's tests pin the statement only, not that behaviour: an app that has
  * not checked it on its own index can wrap the leg in `withFallback` with a
  * `when` that doubts a short answer. A narrow scope makes the scan score
- * deeper before it fills the list; a partial index keeps a fixed scope cheap. (`bm25Query`'s `lakebase_text` index is different: it caps its
- * candidates first, which is why `bm25Scoped` reports `incomplete`.)
+ * deeper before it fills the list; a partial index keeps a fixed scope cheap.
+ * (`bm25Query`'s `lakebase_text` index is different: it caps its candidates
+ * first, which is why `bm25Scoped` reports `incomplete`.)
  */
 import { type Fragment, sql, trusted } from "./fragment.ts";
 // ponytail: borrows lexical's name check; move it into fragment.ts when a third builder needs it

@@ -6,7 +6,7 @@ This is what a GraphRAG app built on rootstock looks like: the tables it
 has, the words it uses, how rows change, how sources arrive, how text is
 chunked and searched, and which MCP tools it serves. Every section has code
 under `src/` and runs in `examples/minimal` on synthetic data in CI, except
-the opt-in, experimental Rerank step (§6), which has only its unit tests. An app
+the opt-in Rerank step (§6), which has only its unit tests. An app
 keeps only its vocabulary beyond the core, its mappings from source records
 to graph writes, its prompts and rules, its policy numbers, its domain tools
 and its eval questions.

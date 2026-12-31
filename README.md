@@ -39,11 +39,11 @@ Status is the last release that changed the subpath; `next` means changes on
 main that are not released yet. `CHANGELOG.md` has what each release changed.
 
 **Stability.** From 1.0 the release line follows semver: a breaking change
-bumps the major version. Three pieces stay **experimental** and outside that
-promise, because no app runs them yet: `eval`, `extract`, and the server half
-of the push door in `source` (`receivePush`, `receiveManifest`,
-`reconcileListing`). They may change in a minor release until an app adopts
-them. Until 1.0, a breaking change bumps the minor version, as before.
+bumps the major version. Some pieces stay **experimental** and outside that
+promise, because no app runs them yet: `eval`, `extract`, and in `source` the
+server half of the push door (`receivePush`, `receiveManifest`) and
+`reconcileListing`. The holder half, `runHolder`, is under the promise: an
+app runs it. They may change in a minor release until an app adopts them. Until 1.0, a breaking change bumps the minor version, as before.
 
 | Subpath | Status | What it does |
 |---|---|---|
@@ -363,9 +363,14 @@ forward on 0.8.x only: an older line can never ship a migration there.
   written (`runs.record_failed`), the batch rolls back and the run fails
   (`batch`) there, so the cursor never passes a ref with no row (the
   own-commit path already did this). Such a ref stops every run at its
-  batch until it fits: an id longer than the cap does, since even the
+  batch until it fits: an id longer than the cap never does, since even the
   truncated row carries it. Raise the quarantine's `maxPayloadBytes`, or
-  keep the ref out of the listing.
+  keep the ref out of the listing. Each such run fetches and loads the
+  batch again before it rolls back, so what `load` pays for outside the
+  database is paid again; alert on a job's consecutive failed runs. The
+  failure's error and `runs.record_failed` name the ref, and the error
+  carries why it was being quarantined. A transient database error on the
+  quarantine write stops the batch the same way and clears on the next run.
 - **A killed run converges.** The cursor moves with the batch that covers
   it, so a run killed mid-batch leaves that batch uncommitted and the next
   run lists it again. That needs `list(cursorOf(r))` to return every ref
@@ -387,7 +392,9 @@ forward on 0.8.x only: an older line can never ship a migration there.
   it, and the run settles `failed` (`quota`), even when that ref was the
   listing's last. Nothing already paid for is rolled back, unless that
   ref's quarantine row can't be written: then the batch rolls back and the
-  run fails (`batch`), as above. `quota: {
+  run fails (`batch`), as above, and the breaker never counts that ref (no
+  `runs.breaker_tripped`), so an app that backs off on `quota` won't here.
+  `quota: {
   breaker: "<name>", isQuota }` is shorthand for a `make` that builds
   `consecutiveBreaker(name, runs, deps.runs)`; either way each run gets a
   fresh breaker.

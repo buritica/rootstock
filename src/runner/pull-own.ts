@@ -62,14 +62,27 @@ export interface OwnPullInput<R extends PullRef, D extends PullDoc, N> {
 /**
  * `quarantineSafe` in a batch's transaction, or a throw that rolls the batch
  * back: false means no row landed (`runs.record_failed` says why), and the
- * cursor must not pass a ref that has no row. Both commit paths use it.
+ * cursor must not pass a ref that has no row. Both commit paths use it. The
+ * message carries the quarantine reason, since the row that held it is gone,
+ * and caps the id: the usual trigger is an id over the payload cap.
  */
 export async function quarantineOrStop(...a: Parameters<typeof quarantineSafe>): Promise<void> {
   if (!(await quarantineSafe(...a))) {
+    const { externalId, reason } = a[2];
     throw new Error(
-      `no quarantine row for ${JSON.stringify(a[2].externalId)}: run stopped there (raise the quarantine's maxPayloadBytes or keep the ref out of the listing)`,
+      `no quarantine row for ${capped(externalId, 120)}: run stopped there. ` +
+        `Quarantined for: ${capped(reason, 200)}. runs.record_failed says why the row failed: ` +
+        "an id over the quarantine's maxPayloadBytes never fits (raise it, or keep the ref out " +
+        "of the listing); a transient database error clears on the next run",
     );
   }
+}
+
+/** `JSON.stringify(s)`, cut to `max` characters with its full length named. */
+function capped(s: string, max: number): string {
+  return s.length <= max
+    ? JSON.stringify(s)
+    : `${JSON.stringify(s.slice(0, max))}… (${s.length} characters)`;
 }
 
 /**

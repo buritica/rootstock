@@ -253,7 +253,13 @@ describe("RP2b a quarantine row that cannot be written", () => {
     expect(await quarantineRows(sql, env)).toEqual([]);
     expect(await cursorOf(sql, env)).toBeUndefined();
     expect(await docs(sql, env)).toEqual([]);
-    expect(env.events.some((e) => e.type === "runs.record_failed")).toBe(true);
+    expect(env.events.find((e) => e.type === "runs.record_failed")).toMatchObject({
+      externalId: long,
+    });
+    const error = (report.failure as { error?: unknown }).error;
+    expect(String(error)).toContain(`"${long.slice(0, 120)}"… (${long.length} characters)`);
+    expect(String(error)).toContain("Quarantined for: ");
+    expect(String(error)).toContain("maxPayloadBytes");
   });
 });
 
