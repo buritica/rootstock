@@ -5,7 +5,15 @@ says what changed, who should upgrade, and what breaks or needs a migration.
 Changes merged to main but not yet released go under `## Unreleased`. How a
 section becomes a release is in AGENTS.md, "Docs discipline".
 
-## Unreleased
+## 0.44.0 (2026-12-31)
+
+The pull runner's batch path no longer loses a ref whose quarantine row can't be written: the run fails at that batch instead, and the README now says what 1.0 promises.
+
+**Who should upgrade:** apps on `runPull`, `runConnector` with a batch `Loader`, or `ingestRefs`, so a ref with no quarantine row can no longer be skipped quietly. Others gain only docs.
+
+**Breaking:** in behaviour only, no API change. A run that used to settle `ok` with a lost ref now fails at that batch, and keeps failing until the row fits (see the first line below). Before upgrading, look for listed ids near the quarantine's `maxPayloadBytes`.
+
+**Migrations:** none.
 
 - `runner`, `source`: `runPull`'s batch path (and so `runConnector` with a batch `Loader`, and `ingestRefs`) now stops when a quarantine row can't be written even in its truncated form (`runs.record_failed`): the batch rolls back and the run fails (`batch`) there. Before, the batch committed and its cursor could pass a ref that had no row, so that ref was never retried. The own-commit path already behaved this way. Breaking in behaviour: a run that used to settle `ok` with a lost ref now fails, and keeps failing at that batch until the row fits (an id over the cap never does: raise the quarantine's `maxPayloadBytes` or keep the ref out of the listing). Each such run fetches and loads that batch again before it rolls back, so what `load` pays for outside the database is paid again; alert on consecutive failed runs. Before upgrading, look for listed ids near the cap. A transient database error on the quarantine write now stops the batch too, and clears on the next run (before, the ref was lost). Also with `quota`: a tripping ref whose row can't be written rolls its batch back (`batch`, not `quota`), and the breaker never counts it. The error names the ref (capped) and why it was being quarantined.
 - `retrieval`: `textsearchRanked`'s docs said a `where` could leave a scoped list short with more rows matching. By `pg_textsearch`'s README (1.6.1) it can't: the scan keeps scoring until the limit is filled or the matches run out, so `truncated` holds with `where` too. Not tested here (the tests pin the statement only), so the docs still name `withFallback` for an app that hasn't checked it on its own index. Docs only.
