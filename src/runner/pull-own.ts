@@ -60,6 +60,17 @@ export interface OwnPullInput<R extends PullRef, D extends PullDoc, N> {
 }
 
 /**
+ * `quarantineSafe` in a batch's transaction, or a throw that rolls the batch
+ * back: false means no row landed (`runs.record_failed` says why), and the
+ * cursor must not pass a ref that has no row. Both commit paths use it.
+ */
+export async function quarantineOrStop(...a: Parameters<typeof quarantineSafe>): Promise<void> {
+  if (!(await quarantineSafe(...a))) {
+    throw new Error(`no quarantine row for ${JSON.stringify(a[2].externalId)}: run stopped there`);
+  }
+}
+
+/**
  * The `commit` refusals of runPull and planPull, before any I/O: a value
  * other than "batch" or "own", and `tryRepoint` beside `commit: "own"` in a
  * run (the source's load owns its transaction, so there is no savepoint to
@@ -174,10 +185,7 @@ export async function pullOwn<R extends PullRef, D extends PullDoc, N>(
         if (a.put !== undefined) {
           const { id: externalId, payload, reason } = a.put;
           const row = { job, externalId, payload, reason, runId };
-          // False: no row landed (runs.record_failed says why), so the cursor must not pass it.
-          if (!(await quarantineSafe(t, args.quarantine, row, deps.runs))) {
-            throw new Error(`no quarantine row for ${JSON.stringify(a.put.id)}: run stopped there`);
-          }
+          await quarantineOrStop(t, args.quarantine, row, deps.runs);
         }
         if (c.candidates.length > 0) {
           try {
