@@ -55,6 +55,11 @@ Rules a connector keeps:
   stored hash skips the record and resolves its quarantine row.
 - **`list(cursorOf(r))` returns every ref after `r`**, including ties at a
   truncated timestamp.
+- **An id must fit the quarantine's cap.** When even the truncated
+  quarantine row can't be written, the batch rolls back and the run fails
+  (`batch`) there, with a batch `Loader` as with an `OwnLoader`. An id longer
+  than `maxPayloadBytes` never fits, so every run stops at that batch: raise
+  the cap or keep the ref out of the listing (README, runner invariants).
 
 ## The loader
 

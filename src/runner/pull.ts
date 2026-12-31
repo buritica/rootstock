@@ -6,7 +6,6 @@ import { getCursor, setCursor } from "../queue/index.ts";
 import {
   type Breaker,
   consecutiveBreaker,
-  quarantineSafe,
   type Run,
   type RunsDeps,
   type RunsSlice,
@@ -14,7 +13,7 @@ import {
 } from "../runs/index.ts";
 import { withLoadContext } from "./context.ts";
 import { checkTransactor, input, isFn, RootstockRunnerError } from "./errors.ts";
-import { checkCommit, pullOwn } from "./pull-own.ts";
+import { checkCommit, pullOwn, quarantineOrStop } from "./pull-own.ts";
 import { type Resolved, readPending, resolveCandidates, resolvePending } from "./resolve.ts";
 import { skipBeforeFetch, unchangedAfterFetch } from "./skip.ts";
 import type {
@@ -645,12 +644,8 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
         const written: string[] = [];
         const unchanged: string[] = [];
         const put = async (externalId: string, payload: unknown, reason: string): Promise<void> => {
-          await quarantineSafe(
-            t,
-            args.quarantine,
-            { job: source.job, externalId, payload, reason, runId: run.id },
-            deps.runs,
-          );
+          const row = { job: source.job, externalId, payload, reason, runId: run.id };
+          await quarantineOrStop(t, args.quarantine, row, deps.runs);
           b.quarantined += 1;
           quarantinedHere.add(externalId);
         };

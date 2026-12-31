@@ -7,7 +7,7 @@ import {
 } from "../db/transactor.pg-support.ts";
 import { locksHeld, type RunLock } from "../lock/index.ts";
 import { schemaFactory } from "../migrate/fixtures.pg-support.ts";
-import { consecutiveBreaker, quarantine } from "../runs/index.ts";
+import { consecutiveBreaker, quarantine, quarantineTable } from "../runs/index.ts";
 import { quarantineStatements } from "../runs/quarantine.ts";
 import { currentLoadContext, meterCurrent } from "./context.ts";
 import { runnerErrorCode } from "./errors.ts";
@@ -219,6 +219,47 @@ describe("RP2 each branch counts", () => {
     expect(q.find((r) => r.external_id === "wi")?.reason).toBe(
       "fetched a doc for a different externalId: asked for wi, got wi-other",
     );
+  });
+});
+
+describe("RP2b a quarantine row that cannot be written", () => {
+  test("stops the run at that batch: the batch rolls back and the cursor does not pass the ref", async () => {
+    const base = await fresh();
+    // The smallest cap: a ref whose id alone is over it fits neither the
+    // full payload nor quarantineSafe's minimal one, so no row can land.
+    const env: RunnerEnv = {
+      ...base,
+      quarantine: quarantineTable({
+        table: { schema: base.sc },
+        maxPayloadBytes: 1_024,
+        maxReasonChars: 500,
+      }),
+    };
+    const long = `x${"y".repeat(1_100)}`;
+    const src = memSource(env, main.transactor, [
+      { id: "first", hash: "1" },
+      { id: long, hash: "2", failFetch: true },
+      { id: "after", hash: "3" },
+    ]);
+    const report = await pull(env, src, { batchSize: 10 });
+    expect(report.status).toBe("failed");
+    expect(report.failure?.kind).toBe("batch");
+    expect(report).toMatchObject({ written: 0, quarantined: 0 });
+    expect(env.events.find((e) => e.type === "runner.batch_rolled_back")).toMatchObject({
+      runId: report.runId,
+      batch: 1,
+      kind: "batch",
+    });
+    expect(await quarantineRows(sql, env)).toEqual([]);
+    expect(await cursorOf(sql, env)).toBeUndefined();
+    expect(await docs(sql, env)).toEqual([]);
+    expect(env.events.find((e) => e.type === "runs.record_failed")).toMatchObject({
+      externalId: long,
+    });
+    const error = (report.failure as { error?: unknown }).error;
+    expect(String(error)).toContain(`"${long.slice(0, 120)}"… (${long.length} characters)`);
+    expect(String(error)).toContain("Quarantined for: ");
+    expect(String(error)).toContain("maxPayloadBytes");
   });
 });
 

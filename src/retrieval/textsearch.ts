@@ -14,8 +14,8 @@
  * applies the same wrapper to the query text, so accents fold on both sides.
  *
  * Scores are negative, lower is better. A row that shares no term with the
- * query scores 0 and is left out, so without `where` a list shorter than
- * `limit` means that few rows matched. The inner `ORDER BY` is the index scan;
+ * query scores 0 and is left out, so a list shorter than `limit` means that
+ * few rows matched (with `where`, see below). The inner `ORDER BY` is the index scan;
  * the outer one only drops non-matches and keeps the order, with `tiebreak`
  * after `score`. `tiebreak` does not reach the inner `LIMIT`, so which of
  * several rows tied at the cut survive it is up to the index scan. It sits in
@@ -50,12 +50,17 @@
  * index is over an expression. Probe `pg_class` joined to `pg_am`
  * (`amname = 'bm25'`) by index name instead.
  *
- * `where` runs after the index hands back its candidates, so a narrow scope
- * can return fewer than `limit` rows even when more rows match; prefer a
- * partial index for a fixed scope. Nothing here reports that (unlike
- * `bm25Scoped`'s `incomplete`): to act on it, wrap the leg in `withFallback`
- * with a `when` that doubts a short answer (rows returned below the take) and
- * a fallback that scans the scope exactly.
+ * `where` is a post-filter on the ordered index scan, and `pg_textsearch`
+ * says it grows its internal scoring batch until the `LIMIT` is filled or the
+ * matches run out (its README, "Pre-filtering and Post-filtering", v1.6.1).
+ * By that account a scoped list is short only when fewer rows in the scope
+ * match, and `cutLeg`'s `truncated` holds with `where` as without it. This
+ * repo's tests pin the statement only, not that behaviour: an app that has
+ * not checked it on its own index can wrap the leg in `withFallback` with a
+ * `when` that doubts a short answer. A narrow scope makes the scan score
+ * deeper before it fills the list; a partial index keeps a fixed scope cheap.
+ * (`bm25Query`'s `lakebase_text` index is different: it caps its candidates
+ * first, which is why `bm25Scoped` reports `incomplete`.)
  */
 import { type Fragment, sql, trusted } from "./fragment.ts";
 // ponytail: borrows lexical's name check; move it into fragment.ts when a third builder needs it
@@ -76,7 +81,7 @@ export interface TextsearchRankedInput {
   readonly query: string;
   /** A function applied to the query text first (the index expression's wrapper). A plain name, checked. */
   readonly normalize?: string;
-  /** More predicates, after the index scan. Starts with neither `AND` nor `WHERE`. */
+  /** More predicates, applied as the index scan goes (it keeps scoring until `limit` is filled). Starts with neither `AND` nor `WHERE`. */
   readonly where?: Fragment;
   /** The score column's name. Default `score`. */
   readonly scoreAs?: string;
@@ -89,10 +94,9 @@ export interface TextsearchRankedInput {
  * `SELECT * FROM (SELECT <select>, (<document> <@> q)::float8 AS <scoreAs>
  * FROM <from> [WHERE <where>] ORDER BY <document> <@> q LIMIT <limit>) bm25
  * WHERE <scoreAs> < 0 ORDER BY <scoreAs>[, tiebreak]`, where `q` is
- * `to_bm25query(<query>, '<index>')`. Without `where`, ask for `limit + 1`
- * and cut with `cutLeg` to learn whether the cap cut the list. With `where`,
- * `truncated: false` does not prove the list complete: the scope may have cut
- * it below the index's candidates.
+ * `to_bm25query(<query>, '<index>')`. Ask for `limit + 1` and cut with
+ * `cutLeg` to learn whether the cap cut the list; with `where` too, by
+ * `pg_textsearch`'s own account (see above; not tested here).
  */
 export function textsearchRanked(input: TextsearchRankedInput): Fragment {
   if (!Number.isInteger(input.limit) || input.limit < 1) {

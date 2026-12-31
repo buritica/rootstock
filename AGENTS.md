@@ -67,7 +67,10 @@ publishes, as before.
 Tags are immutable (repo ruleset), so a bad release is fixed by a new version,
 never a moved tag. Consumers exact-pin the npm version and install with
 `--frozen-lockfile`. While on 0.x, a breaking change bumps the minor version
-and says so in the release notes.
+and says so in the release notes. From 1.0 a breaking change bumps the major
+version, except in the subpaths and exports the README's **Stability** note
+marks experimental (no app runs them yet); moving a piece out of that list
+needs an app that adopts it.
 
 ### Docs discipline
 
