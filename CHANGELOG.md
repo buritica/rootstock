@@ -5,6 +5,12 @@ says what changed, who should upgrade, and what breaks or needs a migration.
 Changes merged to main but not yet released go under `## Unreleased`. How a
 section becomes a release is in AGENTS.md, "Docs discipline".
 
+## Unreleased
+
+- `runner`: `runPull`'s batch path now stops when a quarantine row can't be written even in its truncated form (`runs.record_failed`): the batch rolls back and the run fails (`batch`) there. Before, the batch committed and its cursor could pass a ref that had no row, so that ref was never retried. The own-commit path already behaved this way.
+- `retrieval`: `textsearchRanked`'s docs said a `where` could leave a scoped list short with more rows matching. It can't: `pg_textsearch` keeps scoring until the limit is filled or the matches run out, so `truncated` holds with `where` too. Docs only.
+- README: a **Stability** note. From 1.0 the release line follows semver; `eval`, `extract` and the push door's server half (`receivePush`, `receiveManifest`, `reconcileListing`) stay experimental, outside that promise, until an app adopts them.
+
 ## 0.43.0 (2026-12-27)
 
 `runHolder`: a connector runs on the holder's side of the push door, so a source only one machine can read (a folder on a laptop, a local database) follows the same contract as one the app pulls.

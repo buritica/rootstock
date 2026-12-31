@@ -645,12 +645,13 @@ async function pullLocked<R extends PullRef, D extends PullDoc, N>(
         const written: string[] = [];
         const unchanged: string[] = [];
         const put = async (externalId: string, payload: unknown, reason: string): Promise<void> => {
-          await quarantineSafe(
-            t,
-            args.quarantine,
-            { job: source.job, externalId, payload, reason, runId: run.id },
-            deps.runs,
-          );
+          const row = { job: source.job, externalId, payload, reason, runId: run.id };
+          // False: no row landed (runs.record_failed says why), so the cursor must not pass it.
+          if (!(await quarantineSafe(t, args.quarantine, row, deps.runs))) {
+            throw new Error(
+              `no quarantine row for ${JSON.stringify(externalId)}: run stopped there`,
+            );
+          }
           b.quarantined += 1;
           quarantinedHere.add(externalId);
         };
