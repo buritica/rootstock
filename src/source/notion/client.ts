@@ -387,6 +387,9 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
 
   type Listing<T> = { results?: T[]; has_more?: boolean; next_cursor?: string | null };
   const startCursor = (cursor: string | null) => (cursor ? { start_cursor: cursor } : {});
+  /** `startCursor` for a GET listing: the query string of one page of 100. */
+  const pageQuery = (cursor: string | null) =>
+    `?page_size=100${cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : ""}`;
 
   return {
     async listDataSources(collectionId) {
@@ -561,16 +564,12 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
 
     async listChildrenRaw(blockId, cursor): Promise<NotionRawListing> {
       const path = `/blocks/${idSegment(blockId)}/children`;
-      const page = await request<Listing<unknown>>(
-        `${path}?page_size=100${cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : ""}`,
-      );
+      const page = await request<Listing<unknown>>(`${path}${pageQuery(cursor)}`);
       return rawListing(page, path);
     },
 
     async listUsers(cursor): Promise<NotionRawListing> {
-      const page = await request<Listing<unknown>>(
-        `/users?page_size=100${cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : ""}`,
-      );
+      const page = await request<Listing<unknown>>(`/users${pageQuery(cursor)}`);
       return rawListing(page, "/users");
     },
 
@@ -613,7 +612,7 @@ export function createNotionClient(o: NotionClientOptions): NotionHttpClient {
         let cursor: string | null = null;
         for (;;) {
           const response: Listing<unknown> = await request(
-            `/blocks/${parentId}/children?page_size=100${cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : ""}`,
+            `/blocks/${parentId}/children${pageQuery(cursor)}`,
           );
           for (const raw of listOf(response.results, `/blocks/${parentId}/children`)) {
             const block = listedBlock(raw);
