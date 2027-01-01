@@ -27,6 +27,8 @@ import {
   rootstockSource,
   sqlFolderFrom,
 } from "../../src/migrate/index.ts";
+import type { RerankOutcome } from "../../src/rerank/index.ts";
+import { httpReranker } from "../../src/rerank/scorers/index.ts";
 import { sql, trusted } from "../../src/retrieval/index.ts";
 import type { CallRecord } from "../../src/serve/index.ts";
 import { contentHashOf, receiveManifest, receivePush } from "../../src/source/index.ts";
@@ -42,6 +44,7 @@ import {
   type PackDeps,
   poolExtraLeg,
   readTool,
+  type SearchStrategies,
   searchTool,
 } from "../../src/tools/index.ts";
 import {
@@ -59,6 +62,7 @@ import {
   unit,
 } from "./app.ts";
 import { CHAT, NOTES, pushRecordOf } from "./corpus.ts";
+import { rerankSearch } from "./rerank.ts";
 import { callTool, minimalService } from "./serve.ts";
 
 const db = openTestTransactor();
@@ -376,6 +380,63 @@ describe("day one", () => {
         .flat()
         .some((h) => h.slug === "notes-inventory-md"),
     ).toBe(false);
+  });
+
+  test("9d. opt-in rerank: a local cross-encoder reorders search's page, and a dead one keeps the fused order", async () => {
+    const args = { query: "ventilation fan shelving quotes", limit: 5 };
+    const slugs = async (strategies?: SearchStrategies) =>
+      (await searchTool(packDeps(tx, c), args, strategies)).fused.map((h) => h.slug);
+    const plainHits = (await searchTool(packDeps(tx, c), args)).fused;
+    const plain = plainHits.map((h) => h.slug);
+    expect(plain.length).toBeGreaterThan(1);
+    // A fake TEI server that scores the fused list in reverse.
+    const sent: { query: string; texts: string[]; truncate: boolean }[] = [];
+    const tei = (async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as (typeof sent)[number];
+      sent.push(body);
+      return Response.json(body.texts.map((_t, index) => ({ index, score: index })));
+    }) as typeof fetch;
+    const scorer = httpReranker({
+      fetch: tei,
+      shape: "tei",
+      url: "http://127.0.0.1:1/rerank",
+      truncate: true,
+    });
+    const outcomes: RerankOutcome[] = [];
+    const searches: { query: string; size: number }[] = [];
+    const record = (o: RerankOutcome, s: { query: string; size: number }) => {
+      outcomes.push(o);
+      searches.push(s);
+    };
+    expect(await slugs(rerankSearch(scorer, record))).toEqual([...plain].reverse());
+    expect(sent[0]).toMatchObject({ query: args.query, truncate: true });
+    // The scorer reads each hit's passage, or its name when it has none.
+    expect(sent[0]?.texts).toEqual(plainHits.map((h) => h.passage?.text ?? h.name));
+    expect(sent[0]?.texts.every((t) => t.length > 0)).toBe(true);
+    expect(outcomes[0]).toMatchObject({ applied: true, scored: plain.length });
+    expect(searches[0]).toEqual({ query: args.query, size: plain.length });
+    // A scorer that fails keeps the fused order, and the outcome says why.
+    const down = httpReranker({
+      fetch: (async (_url: string) => new Response("down", { status: 503 })) as typeof fetch,
+      shape: "tei",
+      url: "http://127.0.0.1:1/rerank",
+    });
+    expect(await slugs(rerankSearch(down, record))).toEqual(plain);
+    expect(outcomes[1]).toMatchObject({ applied: false, reason: "scorer_error" });
+    // A logger that throws or rejects never fails the search; onLogError hears it.
+    const heard: string[] = [];
+    const hear = (e: unknown) => heard.push(String(e));
+    const loud = () => {
+      throw new Error("log sink down");
+    };
+    const late = async () => {
+      throw new Error("async sink down");
+    };
+    expect(await slugs(rerankSearch(scorer, loud, hear))).toEqual([...plain].reverse());
+    expect(await slugs(rerankSearch(scorer, late, hear))).toEqual([...plain].reverse());
+    expect(await slugs(rerankSearch(scorer, loud))).toEqual([...plain].reverse());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(heard).toEqual(["Error: log sink down", "Error: async sink down"]);
   });
 
   test("9b. search hands back short documents whole; read pages a long body", async () => {

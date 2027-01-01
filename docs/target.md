@@ -490,6 +490,9 @@ only sign of a revoked key or a dead server. There is no breaker: while a
 scorer hangs, every search waits out `timeoutMs`. The pack's own
 `SearchStrategies.rerank` step (§7) can call this, but it gets a list already
 cut to the search `limit`, so a larger `depth` reaches nothing more there.
+`examples/minimal/rerank.ts` is that strategy (`rerankSearch`), outside the
+app's day-one size budget since it is opt-in; `minimal.pg.ts` test 9d runs it
+through `searchTool` against a fake TEI server and one that answers 503.
 
 **Builders for an app's own tables** (`@buritica/rootstock/retrieval`). An
 app that has not moved onto the target schema still builds its legs from
