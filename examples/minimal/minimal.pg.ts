@@ -382,7 +382,7 @@ describe("day one", () => {
     ).toBe(false);
   });
 
-  test("9c. opt-in rerank: a local cross-encoder reorders search's page, and a dead one keeps the fused order", async () => {
+  test("9d. opt-in rerank: a local cross-encoder reorders search's page, and a dead one keeps the fused order", async () => {
     const args = { query: "ventilation fan shelving quotes", limit: 5 };
     const slugs = async (strategies?: SearchStrategies) =>
       (await searchTool(packDeps(tx, c), args, strategies)).fused.map((h) => h.slug);
@@ -403,27 +403,40 @@ describe("day one", () => {
       truncate: true,
     });
     const outcomes: RerankOutcome[] = [];
-    expect(await slugs(rerankSearch(scorer, (o) => outcomes.push(o)))).toEqual(
-      [...plain].reverse(),
-    );
+    const searches: { query: string; size: number }[] = [];
+    const record = (o: RerankOutcome, s: { query: string; size: number }) => {
+      outcomes.push(o);
+      searches.push(s);
+    };
+    expect(await slugs(rerankSearch(scorer, record))).toEqual([...plain].reverse());
     expect(sent[0]).toMatchObject({ query: args.query, truncate: true });
     // The scorer reads each hit's passage, or its name when it has none.
     expect(sent[0]?.texts).toEqual(plainHits.map((h) => h.passage?.text ?? h.name));
     expect(sent[0]?.texts.every((t) => t.length > 0)).toBe(true);
     expect(outcomes[0]).toMatchObject({ applied: true, scored: plain.length });
+    expect(searches[0]).toEqual({ query: args.query, size: plain.length });
     // A scorer that fails keeps the fused order, and the outcome says why.
     const down = httpReranker({
       fetch: (async (_url: string) => new Response("down", { status: 503 })) as typeof fetch,
       shape: "tei",
       url: "http://127.0.0.1:1/rerank",
     });
-    expect(await slugs(rerankSearch(down, (o) => outcomes.push(o)))).toEqual(plain);
+    expect(await slugs(rerankSearch(down, record))).toEqual(plain);
     expect(outcomes[1]).toMatchObject({ applied: false, reason: "scorer_error" });
-    // A logger that throws never fails the search.
+    // A logger that throws or rejects never fails the search; onLogError hears it.
+    const heard: string[] = [];
+    const hear = (e: unknown) => heard.push(String(e));
     const loud = () => {
       throw new Error("log sink down");
     };
+    const late = async () => {
+      throw new Error("async sink down");
+    };
+    expect(await slugs(rerankSearch(scorer, loud, hear))).toEqual([...plain].reverse());
+    expect(await slugs(rerankSearch(scorer, late, hear))).toEqual([...plain].reverse());
     expect(await slugs(rerankSearch(scorer, loud))).toEqual([...plain].reverse());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(heard).toEqual(["Error: log sink down", "Error: async sink down"]);
   });
 
   test("9b. search hands back short documents whole; read pages a long body", async () => {
