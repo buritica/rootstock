@@ -394,7 +394,7 @@ describe("day one", () => {
       const body = JSON.parse(String(init.body)) as (typeof sent)[number];
       sent.push(body);
       return Response.json(body.texts.map((_t, index) => ({ index, score: index })));
-    }) as unknown as typeof fetch;
+    }) as typeof fetch;
     const scorer = httpReranker({
       fetch: tei,
       shape: "tei",
@@ -410,7 +410,7 @@ describe("day one", () => {
     expect(outcomes[0]).toMatchObject({ applied: true, scored: plain.length });
     // A scorer that fails keeps the fused order, and the outcome says why.
     const down = httpReranker({
-      fetch: (async () => new Response("down", { status: 503 })) as unknown as typeof fetch,
+      fetch: (async (_url: string) => new Response("down", { status: 503 })) as typeof fetch,
       shape: "tei",
       url: "http://127.0.0.1:1/rerank",
     });
