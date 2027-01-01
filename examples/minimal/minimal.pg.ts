@@ -44,6 +44,7 @@ import {
   type PackDeps,
   poolExtraLeg,
   readTool,
+  type SearchStrategies,
   searchTool,
 } from "../../src/tools/index.ts";
 import {
@@ -381,15 +382,10 @@ describe("day one", () => {
     ).toBe(false);
   });
 
-  test("9c. opt-in rerank: a local cross-encoder reorders search's page, and a dead one keeps fusion order", async () => {
+  test("9c. opt-in rerank: a local cross-encoder reorders search's page, and a dead one keeps the fused order", async () => {
     const args = { query: "ventilation fan shelving quotes", limit: 5 };
-    type Answer = { fused: { slug: string }[] };
-    const slugs = async (extend?: Parameters<typeof minimalService>[2]) =>
-      (
-        (await callTool(minimalService(packDeps(tx, c), [], extend), "lib_search", args)) as {
-          result: { structuredContent: Answer };
-        }
-      ).result.structuredContent.fused.map((h) => h.slug);
+    const slugs = async (strategies?: SearchStrategies) =>
+      (await searchTool(packDeps(tx, c), args, strategies)).fused.map((h) => h.slug);
     const plain = await slugs();
     expect(plain.length).toBeGreaterThan(1);
     // A fake TEI server that scores the fused list in reverse.

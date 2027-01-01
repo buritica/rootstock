@@ -8,12 +8,7 @@ import {
   type McpService,
   type ServeProfile,
 } from "../../src/serve/index.ts";
-import {
-  contractInstructions,
-  type PackDeps,
-  type PackOptions,
-  TOOL_NAMES,
-} from "../../src/tools/index.ts";
+import { contractInstructions, type PackDeps, TOOL_NAMES } from "../../src/tools/index.ts";
 import { CONTRACT, registerTools, TOOL_PREFIX } from "./app.ts";
 
 const PROFILE: ServeProfile = {
@@ -44,11 +39,7 @@ const PROFILE: ServeProfile = {
   shutdown: { drainMs: 200, forceMs: 50, poolEndTimeoutS: 1, flushMs: 50 },
 };
 
-export function minimalService(
-  deps: PackDeps,
-  records: CallRecord[],
-  extend?: PackOptions["extend"],
-): McpService {
+export function minimalService(deps: PackDeps, records: CallRecord[]): McpService {
   const clock = { now: () => Date.now(), monotonic: () => performance.now() };
   let n = 0;
   return createMcpService({
@@ -56,7 +47,7 @@ export function minimalService(
     serverInfo: { name: "minimal", version: "0.0.0" },
     instructions: contractInstructions(CONTRACT),
     registerTools: (server) => {
-      registerTools(server, deps, extend);
+      registerTools(server, deps);
     },
     credentials: () => ({ name: "local", kind: "local", scopes: new Set(["read"]) }),
     toolScopes: defineToolScopes({
