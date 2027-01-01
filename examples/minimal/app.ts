@@ -45,6 +45,7 @@ import {
   answerContract,
   dateRangeFilter,
   type PackDeps,
+  type PackOptions,
   registerGraphTools,
   TOOL_NAMES,
 } from "../../src/tools/index.ts";
@@ -364,12 +365,13 @@ export const TOOL_PREFIX = "lib";
 export const CONTRACT = { prefix: TOOL_PREFIX, paging: true };
 
 /** What `serve`'s `registerTools` calls: the whole pack under the app's prefix. */
-export const registerTools = (server: McpServer, deps: PackDeps) =>
+export const registerTools = (server: McpServer, deps: PackDeps, extend?: PackOptions["extend"]) =>
   registerGraphTools(server, {
     prefix: TOOL_PREFIX,
     tools: TOOL_NAMES,
     deps,
     contract: answerContract(CONTRACT),
+    extend,
   });
 
 // --- eval: three questions, each answered by the pack's search ---------------

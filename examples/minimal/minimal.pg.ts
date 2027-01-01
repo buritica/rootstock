@@ -27,6 +27,8 @@ import {
   rootstockSource,
   sqlFolderFrom,
 } from "../../src/migrate/index.ts";
+import type { RerankOutcome } from "../../src/rerank/index.ts";
+import { httpReranker } from "../../src/rerank/scorers/index.ts";
 import { sql, trusted } from "../../src/retrieval/index.ts";
 import type { CallRecord } from "../../src/serve/index.ts";
 import { contentHashOf, receiveManifest, receivePush } from "../../src/source/index.ts";
@@ -59,6 +61,7 @@ import {
   unit,
 } from "./app.ts";
 import { CHAT, NOTES, pushRecordOf } from "./corpus.ts";
+import { rerankSearch } from "./rerank.ts";
 import { callTool, minimalService } from "./serve.ts";
 
 const db = openTestTransactor();
@@ -376,6 +379,47 @@ describe("day one", () => {
         .flat()
         .some((h) => h.slug === "notes-inventory-md"),
     ).toBe(false);
+  });
+
+  test("9c. opt-in rerank: a local cross-encoder reorders search's page, and a dead one keeps fusion order", async () => {
+    const args = { query: "ventilation fan shelving quotes", limit: 5 };
+    type Answer = { fused: { slug: string }[] };
+    const slugs = async (extend?: Parameters<typeof minimalService>[2]) =>
+      (
+        (await callTool(minimalService(packDeps(tx, c), [], extend), "lib_search", args)) as {
+          result: { structuredContent: Answer };
+        }
+      ).result.structuredContent.fused.map((h) => h.slug);
+    const plain = await slugs();
+    expect(plain.length).toBeGreaterThan(1);
+    // A fake TEI server that scores the fused list in reverse.
+    const sent: { query: string; texts: string[]; truncate: boolean }[] = [];
+    const tei = (async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as (typeof sent)[number];
+      sent.push(body);
+      return Response.json(body.texts.map((_t, index) => ({ index, score: index })));
+    }) as unknown as typeof fetch;
+    const scorer = httpReranker({
+      fetch: tei,
+      shape: "tei",
+      url: "http://127.0.0.1:1/rerank",
+      truncate: true,
+    });
+    const outcomes: RerankOutcome[] = [];
+    expect(await slugs(rerankSearch(scorer, (o) => outcomes.push(o)))).toEqual(
+      [...plain].reverse(),
+    );
+    expect(sent[0]).toMatchObject({ query: args.query, truncate: true });
+    expect(sent[0]?.texts).toHaveLength(plain.length);
+    expect(outcomes[0]).toMatchObject({ applied: true, scored: plain.length });
+    // A scorer that fails keeps the fused order, and the outcome says why.
+    const down = httpReranker({
+      fetch: (async () => new Response("down", { status: 503 })) as unknown as typeof fetch,
+      shape: "tei",
+      url: "http://127.0.0.1:1/rerank",
+    });
+    expect(await slugs(rerankSearch(down, (o) => outcomes.push(o)))).toEqual(plain);
+    expect(outcomes[1]).toMatchObject({ applied: false, reason: "scorer_error" });
   });
 
   test("9b. search hands back short documents whole; read pages a long body", async () => {

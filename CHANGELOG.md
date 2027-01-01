@@ -5,6 +5,10 @@ says what changed, who should upgrade, and what breaks or needs a migration.
 Changes merged to main but not yet released go under `## Unreleased`. How a
 section becomes a release is in AGENTS.md, "Docs discipline".
 
+## Unreleased
+
+- `examples/minimal`: opt-in rerank. `rerank.ts` (`rerankSearch`) reorders search's page through `extend.search.strategies.rerank` with any `Scorer` and hands every outcome to a log callback; `registerTools` and `minimalService` take an optional `extend`. Test 9c runs it over the served `lib_search` with `httpReranker` against a fake TEI server (the page comes back in the server's order) and a failing one (fusion order kept, `scorer_error`). Outside the 500-line day-one budget, which counts `app.ts` and `serve.ts` only. No package change.
+
 ## 0.45.0 (2026-12-31)
 
 `source/notion` gains four raw reads, so an app that keeps its own reading of Notion's JSON (its own query filters, raw page properties, a block's children, the users list) can drop its own HTTP client for rootstock's.
