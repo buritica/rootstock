@@ -18,7 +18,11 @@ const timers: Timers = {
  * to `searchTool` as its strategies. The scorer is `httpReranker` for a
  * locally served cross-encoder, or `jevScorer`. A failed or late scorer
  * keeps the fused order, and that fallback is silent to the caller, so
- * `log` gets every outcome: it is the only sign of a dead scorer.
+ * `log` gets every outcome: it is the only sign of a dead scorer. An empty
+ * page logs `applied: true, scored: 0`; leave it out of a success rate. A
+ * throwing `log` is ignored, so logging never fails a search. The strategy
+ * gets no abort signal: `rerank`'s own `timeoutMs` (1,500 ms by default) is
+ * what bounds a slow scorer.
  */
 export const rerankSearch = (
   scorer: Scorer,
@@ -31,7 +35,11 @@ export const rerankSearch = (
       candidate: (hit) => ({ id: hit.slug, text: hit.passage?.text ?? hit.name }),
       timers,
     });
-    log(r.outcome);
+    try {
+      log(r.outcome);
+    } catch {
+      // The outcome is advice; the reordered (or fused) page is the answer.
+    }
     return r.items;
   },
 });

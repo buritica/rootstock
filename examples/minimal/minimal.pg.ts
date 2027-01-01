@@ -386,7 +386,8 @@ describe("day one", () => {
     const args = { query: "ventilation fan shelving quotes", limit: 5 };
     const slugs = async (strategies?: SearchStrategies) =>
       (await searchTool(packDeps(tx, c), args, strategies)).fused.map((h) => h.slug);
-    const plain = await slugs();
+    const plainHits = (await searchTool(packDeps(tx, c), args)).fused;
+    const plain = plainHits.map((h) => h.slug);
     expect(plain.length).toBeGreaterThan(1);
     // A fake TEI server that scores the fused list in reverse.
     const sent: { query: string; texts: string[]; truncate: boolean }[] = [];
@@ -406,7 +407,9 @@ describe("day one", () => {
       [...plain].reverse(),
     );
     expect(sent[0]).toMatchObject({ query: args.query, truncate: true });
-    expect(sent[0]?.texts).toHaveLength(plain.length);
+    // The scorer reads each hit's passage, or its name when it has none.
+    expect(sent[0]?.texts).toEqual(plainHits.map((h) => h.passage?.text ?? h.name));
+    expect(sent[0]?.texts.every((t) => t.length > 0)).toBe(true);
     expect(outcomes[0]).toMatchObject({ applied: true, scored: plain.length });
     // A scorer that fails keeps the fused order, and the outcome says why.
     const down = httpReranker({
@@ -416,6 +419,11 @@ describe("day one", () => {
     });
     expect(await slugs(rerankSearch(down, (o) => outcomes.push(o)))).toEqual(plain);
     expect(outcomes[1]).toMatchObject({ applied: false, reason: "scorer_error" });
+    // A logger that throws never fails the search.
+    const loud = () => {
+      throw new Error("log sink down");
+    };
+    expect(await slugs(rerankSearch(scorer, loud))).toEqual([...plain].reverse());
   });
 
   test("9b. search hands back short documents whole; read pages a long body", async () => {

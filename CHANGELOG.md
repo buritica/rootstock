@@ -7,7 +7,7 @@ section becomes a release is in AGENTS.md, "Docs discipline".
 
 ## Unreleased
 
-- `examples/minimal`: opt-in rerank. `rerank.ts` (`rerankSearch(scorer, log)`) is search's `rerank` strategy: it reorders the page with any `Scorer` and hands every outcome to `log`, since the fallback is silent to the caller. Register it as `extend: { search: { strategies } }`. Test 9c runs it through `searchTool` with `httpReranker` against a fake TEI server (the page comes back in the server's order) and a failing one (fused order kept, `scorer_error`). It sits outside the 500-line day-one budget, which counts `app.ts` and `serve.ts`. No package change.
+- `examples/minimal`: opt-in rerank. `rerank.ts` (`rerankSearch(scorer, log)`) is search's `rerank` strategy: it reorders the page with any `Scorer` and logs every outcome, the only sign of a dead scorer. Register it as `extend: { search: { strategies } }`. Example only: no package change.
 
 ## 0.45.0 (2026-12-31)
 
